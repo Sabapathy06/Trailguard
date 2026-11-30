@@ -1,0 +1,448 @@
+<!DOCTYPE html>
+
+<html class="dark" lang="en"><head><meta charset="utf-8"/><meta content="width=device-width, initial-scale=1.0" name="viewport"/><meta content="web_dashboard" name="shell-type"/><link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@20..48,100..700,0..1,-50..200" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@100..900&family=JetBrains+Mono:wght@100..900&display=swap" rel="stylesheet"/><style>@layer base{html,body{margin:0;padding:0;}body{overscroll-behavior:none;}main>:first-child{margin-top:0!important;}main>:last-child{margin-bottom:0!important;}}::-webkit-scrollbar{display:none;}</style><script src="https://cdn.tailwindcss.com"></script><script id="tailwind-config">tailwind.config={darkMode:"class",theme:{extend:{"colors":{"text-primary":"#e5edf5","text-secondary":"#8295a8","primary-container":"#00d2b4","tertiary":"#ffcca5","on-primary":"#00382e","on-secondary-fixed-variant":"#004e5f","on-error-container":"#ffdad6","surface-dim":"#101418","on-surface-variant":"#bacac4","on-background":"#e0e3e8","on-primary-container":"#005547","secondary-fixed-dim":"#4cd6fb","primary-fixed":"#57fbdb","surface-card":"#11171d","outline":"#85948f","on-tertiary":"#4d2700","on-primary-fixed":"#00201a","surface-container-lowest":"#0b0f13","border-active":"#273640","on-error":"#690005","surface-container":"#1c2024","on-tertiary-fixed-variant":"#6d3900","status-operational":"#00d2b4","surface":"#101418","text-muted":"#4b5d6e","on-secondary-container":"#003f4e","on-primary-fixed-variant":"#005144","secondary":"#4cd6fb","severity-critical":"#ef4444","severity-high":"#f97316","on-secondary":"#003642","inverse-primary":"#006b5b","inverse-on-surface":"#2d3135","secondary-fixed":"#b3ebff","primary":"#46efcf","severity-low":"#10b981","surface-tint":"#2adec0","severity-medium":"#eab308","tertiary-fixed-dim":"#ffb77c","surface-container-low":"#181c20","border-subtle":"#1c2732","on-secondary-fixed":"#001f27","surface-hover":"#17202a","on-surface":"#e0e3e8","tertiary-container":"#ffa657","background":"#101418","outline-variant":"#3b4a45","tertiary-fixed":"#ffdcc2","surface-variant":"#31353a","surface-container-high":"#262a2f","on-tertiary-fixed":"#2e1500","error-container":"#93000a","surface-bright":"#363a3e","error":"#ffb4ab","surface-container-highest":"#31353a","inverse-surface":"#e0e3e8","primary-fixed-dim":"#2adec0","secondary-container":"#00b2d6","on-tertiary-container":"#723c00"},"borderRadius":{"DEFAULT":"0.125rem","lg":"0.25rem","xl":"0.5rem","full":"0.75rem"},"spacing":{"space-md":"0.75rem","space-lg":"1.25rem","space-sm":"0.5rem","margin":"1.5rem","gutter":"1rem","space-xl":"2rem","space-xs":"0.25rem"},"fontFamily":{"label-mono-md":["JetBrains Mono"],"headline-xl":["Inter"],"body-sm":["Inter"],"body-md":["Inter"],"label-mono-lg":["JetBrains Mono"],"headline-md":["Inter"],"eyebrow-caps":["JetBrains Mono"],"headline-xl-mobile":["Inter"],"headline-lg":["Inter"]},"fontSize":{"label-mono-md":["11px",{"lineHeight":"14px","letterSpacing":"0.02em","fontWeight":"500"}],"headline-xl":["32px",{"lineHeight":"40px","letterSpacing":"-0.02em","fontWeight":"600"}],"body-sm":["12px",{"lineHeight":"16px","fontWeight":"400"}],"body-md":["14px",{"lineHeight":"20px","fontWeight":"400"}],"label-mono-lg":["13px",{"lineHeight":"18px","letterSpacing":"-0.01em","fontWeight":"500"}],"headline-md":["16px",{"lineHeight":"24px","letterSpacing":"0em","fontWeight":"600"}],"eyebrow-caps":["10px",{"lineHeight":"12px","letterSpacing":"0.08em","fontWeight":"600"}],"headline-xl-mobile":["24px",{"lineHeight":"32px","letterSpacing":"-0.01em","fontWeight":"600"}],"headline-lg":["20px",{"lineHeight":"28px","letterSpacing":"-0.01em","fontWeight":"600"}]}}}};</script></head><body class="bg-surface-container-lowest font-body-md text-body-md text-text-primary antialiased"><aside class="fixed left-0 top-0 h-full w-64 bg-surface-card z-50 flex flex-col justify-between select-none"><div class="flex flex-col"><div class="px-space-lg pt-space-lg pb-space-md"><div class="flex items-center gap-space-sm"><span class="material-symbols-outlined text-primary text-[24px]">shield</span><div class="flex flex-col"><span class="font-headline-md text-headline-md tracking-tight font-bold text-text-primary lowercase leading-none">trailguard</span><span class="font-eyebrow-caps text-eyebrow-caps tracking-widest text-text-muted mt-space-xs">SECURITY OPERATIONS</span></div></div><div class="mt-space-lg"><button class="w-full flex items-center justify-between px-space-md py-space-sm bg-surface-container-low rounded-lg hover:bg-surface-hover transition-colors" type="button"><div class="flex items-center gap-space-sm min-w-0"><span class="material-symbols-outlined text-secondary text-[16px]">corporate_fare</span><span class="font-label-mono-md text-label-mono-md text-text-secondary truncate">TG TECHgium SOC</span></div><span class="material-symbols-outlined text-text-muted text-[16px]">unfold_more</span></button></div></div><nav class="px-space-md flex flex-col gap-space-xs overflow-y-auto max-h-[calc(100vh-250px)]" data-active-classes="bg-surface-hover text-primary font-medium shadow-[inset_2px_0_0_0_#46efcf]"><div class="px-space-sm pt-space-md pb-space-xs font-eyebrow-caps text-eyebrow-caps text-text-muted uppercase">OVERVIEW</div><a class="flex items-center gap-space-md px-space-md py-space-sm rounded-lg text-text-secondary hover:bg-surface-hover hover:text-text-primary transition-all" data-path="dashboard" href="#"><span class="material-symbols-outlined text-[18px]">grid_view</span><span class="font-body-sm text-body-sm">Dashboard</span></a><a class="flex items-center gap-space-md px-space-md py-space-sm rounded-lg text-text-secondary hover:bg-surface-hover hover:text-text-primary transition-all" data-path="threat-detection" href="#"><span class="material-symbols-outlined text-[18px]">security</span><span class="font-body-sm text-body-sm">Threat detection</span></a><a class="flex items-center gap-space-md px-space-md py-space-sm rounded-lg text-text-secondary hover:bg-surface-hover hover:text-text-primary transition-all" data-path="incidents" href="#"><span class="material-symbols-outlined text-[18px]">notifications_active</span><span class="font-body-sm text-body-sm">Incidents</span></a><a aria-current="page" class="flex items-center gap-space-md px-space-md py-space-sm rounded-lg transition-all bg-surface-hover text-primary font-medium shadow-[inset_2px_0_0_0_#46efcf]" data-path="ai-investigation" href="#"><span class="material-symbols-outlined text-[18px]">auto_awesome</span><span class="font-body-sm text-body-sm">AI investigation</span></a><div class="px-space-sm pt-space-md pb-space-xs font-eyebrow-caps text-eyebrow-caps text-text-muted uppercase">OPERATIONS</div><a class="flex items-center gap-space-md px-space-md py-space-sm rounded-lg text-text-secondary hover:bg-surface-hover hover:text-text-primary transition-all" data-path="simulation-lab" href="#"><span class="material-symbols-outlined text-[18px]">science</span><span class="font-body-sm text-body-sm">Simulation lab</span></a><a class="flex items-center gap-space-md px-space-md py-space-sm rounded-lg text-text-secondary hover:bg-surface-hover hover:text-text-primary transition-all" data-path="response-queue" href="#"><span class="material-symbols-outlined text-[18px]">inbox</span><span class="font-body-sm text-body-sm">Response queue</span></a><a class="flex items-center gap-space-md px-space-md py-space-sm rounded-lg text-text-secondary hover:bg-surface-hover hover:text-text-primary transition-all" data-path="log-management" href="#"><span class="material-symbols-outlined text-[18px]">database</span><span class="font-body-sm text-body-sm">Log management</span></a><a class="flex items-center gap-space-md px-space-md py-space-sm rounded-lg text-text-secondary hover:bg-surface-hover hover:text-text-primary transition-all" data-path="performance" href="#"><span class="material-symbols-outlined text-[18px]">pulse_alert</span><span class="font-body-sm text-body-sm">Performance</span></a><a class="flex items-center gap-space-md px-space-md py-space-sm rounded-lg text-text-secondary hover:bg-surface-hover hover:text-text-primary transition-all" data-path="audit-trail" href="#"><span class="material-symbols-outlined text-[18px]">fingerprint</span><span class="font-body-sm text-body-sm">Audit trail</span></a><div class="px-space-sm pt-space-md pb-space-xs font-eyebrow-caps text-eyebrow-caps text-text-muted uppercase">SYSTEM</div><a class="flex items-center gap-space-md px-space-md py-space-sm rounded-lg text-text-secondary hover:bg-surface-hover hover:text-text-primary transition-all" data-path="settings" href="#"><span class="material-symbols-outlined text-[18px]">tune</span><span class="font-body-sm text-body-sm">Settings</span></a></nav></div><div class="p-space-md flex flex-col gap-space-sm bg-surface-card"><div class="flex items-center gap-space-sm px-space-sm py-space-xs"><span class="relative flex h-2 w-2"><span class="animate-ping absolute inline-flex h-full w-full rounded-full bg-status-operational opacity-75"></span><span class="relative inline-flex rounded-full h-2 w-2 bg-status-operational"></span></span><span class="font-label-mono-md text-label-mono-md text-text-secondary">All systems operational</span></div><div class="flex items-center justify-between p-space-sm rounded-lg bg-surface-container-low"><div class="flex items-center gap-space-sm"><div class="w-8 h-8 rounded-full bg-primary flex items-center justify-center"><span class="material-symbols-outlined text-on-primary text-[18px]">person</span></div><div class="flex flex-col"><span class="font-body-sm text-body-sm font-semibold text-text-primary leading-tight">SOC Analyst</span><span class="font-label-mono-md text-label-mono-md text-text-muted leading-tight">Tier 1 · Online</span></div></div><span class="material-symbols-outlined text-text-muted text-[18px]">more_vert</span></div></div></aside><div class="pl-64"><header class="fixed top-0 left-64 right-0 h-16 bg-surface-container-lowest/80 backdrop-blur-xl z-40 flex items-center justify-between px-margin shadow-[0_1px_8px_rgba(0,0,0,0.04)]"><div class="flex items-center gap-space-sm font-label-mono-lg text-label-mono-lg text-text-muted"><span class="text-text-secondary">Workspace</span><span class="text-text-muted">/</span><span class="text-text-primary font-medium">Dashboard</span></div><div class="flex items-center gap-space-md"><div class="flex items-center gap-space-xs px-space-sm py-space-xs rounded-full bg-status-operational/10"><span class="h-2 w-2 rounded-full bg-status-operational inline-block animate-pulse"></span><span class="font-label-mono-md text-label-mono-md text-status-operational">Pipeline online</span></div><button aria-label="Notifications" class="relative p-space-xs text-text-secondary hover:text-text-primary transition-colors flex items-center justify-center" type="button"><span class="material-symbols-outlined text-[20px]">notifications</span><span class="absolute top-1 right-1 w-2 h-2 rounded-full bg-severity-critical"></span></button><div class="w-8 h-8 rounded-full bg-primary flex items-center justify-center"><span class="material-symbols-outlined text-on-primary text-[18px]">person</span></div></div></header><main class="relative pt-16 bg-surface-container-lowest min-h-screen"><div class="flex flex-col w-full">
+<div class="px-margin py-space-lg flex flex-col gap-space-lg">
+<!-- Header Block -->
+<div class="flex flex-col gap-space-sm md:flex-row md:items-end md:justify-between">
+<div class="flex flex-col gap-space-xs">
+<div class="flex items-center gap-space-sm">
+<span class="inline-block w-2 h-2 rounded-full bg-primary shadow-[0_0_8px_#46efcf]"></span>
+<span class="font-eyebrow-caps text-eyebrow-caps text-text-muted tracking-widest uppercase">
+            SECURITY OPERATIONS CENTER / COGNITIVE TRIAGE
+          </span>
+</div>
+<h1 class="font-headline-xl text-headline-xl text-text-primary tracking-tight">
+          AI Threat Investigation & Evidence Analysis
+        </h1>
+<p class="font-body-md text-body-md text-text-secondary">
+          Deep telemetry correlation, anomaly graph analysis, and AI-assisted triage.
+        </p>
+</div>
+<!-- Telemetry Model Pills -->
+<div class="flex flex-wrap items-center gap-space-xs">
+<div class="flex items-center gap-space-xs px-space-sm py-space-xs rounded-full bg-surface-card text-text-secondary">
+<span class="material-symbols-outlined text-[14px] text-primary">psychology</span>
+<span class="font-label-mono-md text-label-mono-md">MODEL: <span class="text-text-primary">TrailGuard-SecLLM-v2.4</span></span>
+</div>
+<div class="flex items-center gap-space-xs px-space-sm py-space-xs rounded-full bg-surface-card text-text-secondary">
+<span class="material-symbols-outlined text-[14px] text-secondary">insights</span>
+<span class="font-label-mono-md text-label-mono-md">ANALYSIS CONFIDENCE: <span class="text-secondary font-semibold">89%</span></span>
+</div>
+<div class="flex items-center gap-space-xs px-space-sm py-space-xs rounded-full bg-status-operational/10 text-status-operational">
+<span class="w-1.5 h-1.5 rounded-full bg-status-operational animate-pulse"></span>
+<span class="font-label-mono-md text-label-mono-md">FastAPI Bridge: READY</span>
+</div>
+</div>
+</div>
+<!-- Mandatory Special Security Banner -->
+<div class="relative overflow-hidden rounded-xl bg-surface-card p-space-md shadow-md">
+<div class="absolute left-0 top-0 bottom-0 w-1 bg-severity-medium"></div>
+<div class="flex items-start gap-space-md pl-space-xs">
+<span class="material-symbols-outlined text-severity-medium text-[20px] shrink-0 mt-0.5">warning</span>
+<div class="flex flex-col gap-space-xs">
+<div class="flex items-center gap-space-sm">
+<span class="font-label-mono-md text-label-mono-md text-severity-medium font-semibold tracking-wider uppercase">AI HYPOTHESIS & CORRELATED SIGNAL</span>
+<span class="font-eyebrow-caps text-eyebrow-caps px-1.5 py-0.5 rounded bg-severity-medium/10 text-severity-medium font-bold">NON-DETERMINISTIC</span>
+</div>
+<p class="font-body-sm text-body-sm text-text-secondary leading-relaxed">
+            Generated by TrailGuard ML Engine for triage context. Requires human analyst validation before active remediation or containment triggers are committed to firewalls/EDR agents.
+          </p>
+</div>
+</div>
+</div>
+<!-- Main Workspace Split Canvas (8 cols / 4 cols) -->
+<div class="grid grid-cols-1 lg:grid-cols-12 gap-gutter items-start">
+<!-- LEFT / CENTER COLUMN (8 cols) -->
+<div class="lg:col-span-8 flex flex-col gap-space-lg">
+<!-- Target Anomaly Dossier -->
+<div class="rounded-xl bg-surface-card p-space-lg shadow-sm flex flex-col gap-space-md">
+<div class="flex flex-wrap items-center justify-between gap-space-sm pb-space-sm">
+<div class="flex items-center gap-space-sm">
+<div class="w-7 h-7 rounded-lg bg-surface-container flex items-center justify-center text-primary">
+<span class="material-symbols-outlined text-[16px]">fingerprint</span>
+</div>
+<div class="flex flex-col">
+<span class="font-label-mono-lg text-label-mono-lg text-text-primary font-bold">EVT-92810-TG</span>
+<span class="font-label-mono-md text-label-mono-md text-text-muted">Host: auth-srv-us-east.corp · VPC-0994</span>
+</div>
+</div>
+<div class="flex items-center gap-space-xs">
+<span class="px-space-sm py-space-xs rounded-full bg-severity-high/15 text-severity-high font-label-mono-md text-label-mono-md font-semibold tracking-wide">
+                UNCONFIRMED TRIAGE
+              </span>
+<span class="px-space-sm py-space-xs rounded-full bg-surface-container text-text-secondary font-label-mono-md text-label-mono-md">
+                Triage Stage 1
+              </span>
+</div>
+</div>
+<!-- Dual Telemetry Status Bar: Anomaly vs Verified Attack Status -->
+<div class="grid grid-cols-1 md:grid-cols-2 gap-space-md p-space-md rounded-lg bg-surface-container-low">
+<!-- Anomaly Score (Mathematical Engine Deviation) -->
+<div class="flex flex-col gap-space-xs">
+<div class="flex items-center justify-between">
+<span class="font-eyebrow-caps text-eyebrow-caps text-text-muted uppercase">Engine Deviation Metric</span>
+<span class="font-label-mono-md text-label-mono-md text-severity-high font-bold">87 / 100</span>
+</div>
+<div class="w-full bg-surface-container-highest rounded-full h-1.5 overflow-hidden">
+<div class="bg-severity-high h-full rounded-full" style="width: 87%"></div>
+</div>
+<div class="flex items-center gap-space-xs mt-1">
+<span class="inline-block w-1.5 h-1.5 rounded-full bg-severity-high"></span>
+<span class="font-label-mono-md text-label-mono-md text-text-secondary">
+                  High Anomaly — Significant deviation from 30-day host baseline
+                </span>
+</div>
+</div>
+<!-- Attack Classification (Formal SecOps State) -->
+<div class="flex flex-col gap-space-xs md:pl-space-md">
+<span class="font-eyebrow-caps text-eyebrow-caps text-text-muted uppercase">Hypothesized Threat Signature</span>
+<div class="flex items-center gap-space-xs mt-0.5">
+<span class="material-symbols-outlined text-severity-critical text-[18px]">gavel</span>
+<span class="font-body-md text-body-md font-semibold text-text-primary">
+                  Privilege Escalation via Sudo CVE-2021-3156
+                </span>
+</div>
+<span class="font-label-mono-md text-label-mono-md text-text-muted">
+                Confidence weight: 0.91 · Correlated across 4 EDR sensors
+              </span>
+</div>
+</div>
+</div>
+<!-- AI-Generated Investigation Summary -->
+<div class="relative rounded-xl bg-surface-card p-space-lg shadow-md overflow-hidden">
+<!-- Ambient AI Glow Accent Bar -->
+<div class="absolute inset-x-0 top-0 h-0.5 bg-gradient-to-r from-primary via-secondary to-primary"></div>
+<div class="flex flex-col gap-space-md">
+<div class="flex items-center justify-between">
+<div class="flex items-center gap-space-sm">
+<div class="w-7 h-7 rounded-lg bg-primary/10 flex items-center justify-center text-primary">
+<span class="material-symbols-outlined text-[16px]">auto_awesome</span>
+</div>
+<div class="flex items-center gap-space-xs">
+<span class="font-eyebrow-caps text-eyebrow-caps text-primary font-bold tracking-widest uppercase">
+                    AI INVESTIGATION EXPLANATION
+                  </span>
+<span class="px-1.5 py-0.5 rounded text-[9px] font-label-mono-md bg-primary/10 text-primary uppercase">
+                    SecLLM Synthesis
+                  </span>
+</div>
+</div>
+<span class="font-label-mono-md text-label-mono-md text-text-muted">Generated 3m ago · 342 tokens</span>
+</div>
+<!-- Forensic Narrative -->
+<div class="flex flex-col gap-space-sm text-text-secondary font-body-md text-body-md leading-relaxed bg-surface-container-lowest/50 p-space-md rounded-lg">
+<p>
+                At <span class="font-label-mono-md text-label-mono-md text-text-primary">14:02:11 UTC</span>, inbound SSH session from remote IP <span class="font-label-mono-md text-label-mono-md text-secondary">198.51.100.42</span> completed public-key authentication for service account <span class="font-label-mono-md text-label-mono-md text-text-primary">deploy-worker</span>. Within 42 seconds, binary <span class="font-label-mono-md text-label-mono-md text-severity-high">/usr/bin/sudoedit -s '\'</span> was invoked with an abnormal memory payload matching heap overflow exploitation patterns (Baron Samedit).
+              </p>
+<p>
+                The spawned bash process executed with EUID <span class="font-label-mono-md text-label-mono-md text-severity-critical">0 (root)</span>, immediately disabling local auditd logging and establishing a socket connection outbound toward the private customer data storage subnetwork (<span class="font-label-mono-md text-label-mono-md text-text-primary">10.0.12.4:5432</span>).
+              </p>
+</div>
+<!-- Recommended Next Steps for Tier 1 & 2 -->
+<div class="flex flex-col gap-space-xs">
+<span class="font-eyebrow-caps text-eyebrow-caps text-text-muted uppercase">Recommended Analyst Playbook Actions</span>
+<div class="grid grid-cols-1 md:grid-cols-2 gap-space-sm pt-space-xs">
+<div class="flex items-start gap-space-sm p-space-sm rounded-lg bg-surface-container-low hover:bg-surface-hover transition-colors">
+<span class="material-symbols-outlined text-primary text-[18px] shrink-0 mt-0.5">lock_reset</span>
+<div class="flex flex-col">
+<span class="font-body-sm text-body-sm font-semibold text-text-primary">Isolate auth-srv-us-east</span>
+<span class="font-label-mono-md text-label-mono-md text-text-muted">Apply zero-trust network quarantine via AWS Security Group TG-ISOL-01</span>
+</div>
+</div>
+<div class="flex items-start gap-space-sm p-space-sm rounded-lg bg-surface-container-low hover:bg-surface-hover transition-colors">
+<span class="material-symbols-outlined text-secondary text-[18px] shrink-0 mt-0.5">key_off</span>
+<div class="flex flex-col">
+<span class="font-body-sm text-body-sm font-semibold text-text-primary">Revoke Service Account Tokens</span>
+<span class="font-label-mono-md text-label-mono-md text-text-muted">Expire OAuth session tokens & rotate deploy-worker authorized_keys</span>
+</div>
+</div>
+</div>
+</div>
+</div>
+</div>
+<!-- Supporting Forensic Evidence Table (FastAPI Schema Normalized) -->
+<div class="rounded-xl bg-surface-card p-space-lg shadow-sm flex flex-col gap-space-md">
+<div class="flex items-center justify-between pb-space-xs">
+<div class="flex items-center gap-space-sm">
+<span class="material-symbols-outlined text-text-secondary text-[18px]">table_rows</span>
+<h2 class="font-headline-md text-headline-md text-text-primary">Normalized Event Telemetry</h2>
+</div>
+<div class="flex items-center gap-space-xs">
+<span class="material-symbols-outlined text-text-muted text-[14px]">lock</span>
+<span class="font-label-mono-md text-label-mono-md text-text-muted">Sanitized: PII & credentials redacted</span>
+</div>
+</div>
+<div class="overflow-x-auto rounded-lg bg-surface-container-low">
+<table class="w-full text-left font-body-sm text-body-sm">
+<thead>
+<tr class="bg-surface-container text-text-muted font-eyebrow-caps text-eyebrow-caps uppercase tracking-wider">
+<th class="px-space-md py-space-sm">Event ID</th>
+<th class="px-space-md py-space-sm">Timestamp (UTC)</th>
+<th class="px-space-md py-space-sm">Host</th>
+<th class="px-space-md py-space-sm">Source Tool</th>
+<th class="px-space-md py-space-sm">Severity</th>
+<th class="px-space-md py-space-sm">Raw Reference</th>
+</tr>
+</thead>
+<tbody class="divide-y divide-surface-container">
+<tr class="hover:bg-surface-hover/50 transition-colors">
+<td class="px-space-md py-space-sm font-label-mono-md text-label-mono-md text-text-primary">EVT-92810-01</td>
+<td class="px-space-md py-space-sm font-label-mono-md text-label-mono-md text-text-secondary">14:02:11.890</td>
+<td class="px-space-md py-space-sm font-label-mono-md text-label-mono-md text-text-secondary">auth-srv-us-east</td>
+<td class="px-space-md py-space-sm font-label-mono-md text-label-mono-md text-secondary">osquery-auditd</td>
+<td class="px-space-md py-space-sm">
+<span class="px-1.5 py-0.5 rounded text-[10px] font-label-mono-md bg-severity-medium/10 text-severity-medium font-semibold">MED</span>
+</td>
+<td class="px-space-md py-space-sm font-label-mono-md text-label-mono-md text-text-muted truncate max-w-xs">
+                    sshd[8921]: Accepted publickey for deploy-worker from 198.51.100.42 port 51224
+                  </td>
+</tr>
+<tr class="hover:bg-surface-hover/50 transition-colors bg-severity-critical/5">
+<td class="px-space-md py-space-sm font-label-mono-md text-label-mono-md text-text-primary">EVT-92810-02</td>
+<td class="px-space-md py-space-sm font-label-mono-md text-label-mono-md text-text-secondary">14:02:53.112</td>
+<td class="px-space-md py-space-sm font-label-mono-md text-label-mono-md text-text-secondary">auth-srv-us-east</td>
+<td class="px-space-md py-space-sm font-label-mono-md text-label-mono-md text-primary">CrowdStrike-Falcon</td>
+<td class="px-space-md py-space-sm">
+<span class="px-1.5 py-0.5 rounded text-[10px] font-label-mono-md bg-severity-critical/15 text-severity-critical font-semibold">CRIT</span>
+</td>
+<td class="px-space-md py-space-sm font-label-mono-md text-label-mono-md text-severity-critical font-medium truncate max-w-xs">
+                    process_create: /usr/bin/sudoedit -s \ argv_len=2048 [HEAP_OVERFLOW_DETECTED]
+                  </td>
+</tr>
+<tr class="hover:bg-surface-hover/50 transition-colors">
+<td class="px-space-md py-space-sm font-label-mono-md text-label-mono-md text-text-primary">EVT-92810-03</td>
+<td class="px-space-md py-space-sm font-label-mono-md text-label-mono-md text-text-secondary">14:03:01.045</td>
+<td class="px-space-md py-space-sm font-label-mono-md text-label-mono-md text-text-secondary">auth-srv-us-east</td>
+<td class="px-space-md py-space-sm font-label-mono-md text-label-mono-md text-secondary">Falco-K8s-Kernel</td>
+<td class="px-space-md py-space-sm">
+<span class="px-1.5 py-0.5 rounded text-[10px] font-label-mono-md bg-severity-high/15 text-severity-high font-semibold">HIGH</span>
+</td>
+<td class="px-space-md py-space-sm font-label-mono-md text-label-mono-md text-text-muted truncate max-w-xs">
+                    setuid(0) triggered by unprivileged shell pid:9014 (parent: deploy-worker)
+                  </td>
+</tr>
+<tr class="hover:bg-surface-hover/50 transition-colors">
+<td class="px-space-md py-space-sm font-label-mono-md text-label-mono-md text-text-primary">EVT-92810-04</td>
+<td class="px-space-md py-space-sm font-label-mono-md text-label-mono-md text-text-secondary">14:03:19.418</td>
+<td class="px-space-md py-space-sm font-label-mono-md text-label-mono-md text-text-secondary">auth-srv-us-east</td>
+<td class="px-space-md py-space-sm font-label-mono-md text-label-mono-md text-text-secondary">Zeek-CoreFlow</td>
+<td class="px-space-md py-space-sm">
+<span class="px-1.5 py-0.5 rounded text-[10px] font-label-mono-md bg-severity-high/15 text-severity-high font-semibold">HIGH</span>
+</td>
+<td class="px-space-md py-space-sm font-label-mono-md text-label-mono-md text-text-muted truncate max-w-xs">
+                    TCP SYN out: 10.0.4.19 -> 10.0.12.4:5432 [Lateral Movement Probe]
+                  </td>
+</tr>
+</tbody>
+</table>
+</div>
+</div>
+</div>
+<!-- RIGHT COLUMN: Threat Graph, MITRE Alignment & Actions (4 cols) -->
+<div class="lg:col-span-4 flex flex-col gap-space-lg">
+<!-- Threat Graph & Blast Radius Card -->
+<div class="rounded-xl bg-surface-card p-space-lg shadow-sm flex flex-col gap-space-md">
+<div class="flex items-center justify-between">
+<div class="flex items-center gap-space-sm">
+<span class="material-symbols-outlined text-secondary text-[18px]">hub</span>
+<h2 class="font-headline-md text-headline-md text-text-primary">Blast Radius Map</h2>
+</div>
+<span class="px-space-sm py-space-xs rounded-full bg-surface-container font-label-mono-md text-label-mono-md text-text-secondary">
+              3 Nodes Correlated
+            </span>
+</div>
+<!-- Node Network Visualizer -->
+<div class="p-space-md rounded-lg bg-surface-container-low flex flex-col gap-space-md relative overflow-hidden">
+<div class="flex items-center gap-space-md relative z-10">
+<div class="w-10 h-10 rounded-lg bg-severity-critical/10 flex items-center justify-center text-severity-critical shrink-0">
+<span class="material-symbols-outlined text-[20px]">public</span>
+</div>
+<div class="flex flex-col min-w-0">
+<span class="font-eyebrow-caps text-eyebrow-caps text-severity-critical uppercase">Originating IP</span>
+<span class="font-label-mono-md text-label-mono-md text-text-primary truncate">198.51.100.42</span>
+<span class="font-label-mono-md text-label-mono-md text-text-muted">ASN 13335 (TOR Exit Relay)</span>
+</div>
+</div>
+<!-- Flow Vector 1 -->
+<div class="flex items-center pl-5 -my-2 relative z-0">
+<div class="h-8 w-0.5 bg-severity-high/40 ml-0 flex items-center justify-center">
+<span class="material-symbols-outlined text-severity-high text-[14px]">arrow_downward</span>
+</div>
+<span class="font-label-mono-md text-label-mono-md text-text-muted pl-4">SSH Key Authenticated (14:02:11)</span>
+</div>
+<!-- Compromised Node -->
+<div class="flex items-center gap-space-md relative z-10 bg-surface-card/80 p-space-sm rounded-lg">
+<div class="w-10 h-10 rounded-lg bg-severity-high/15 flex items-center justify-center text-severity-high shrink-0">
+<span class="material-symbols-outlined text-[20px]">dns</span>
+</div>
+<div class="flex flex-col min-w-0">
+<span class="font-eyebrow-caps text-eyebrow-caps text-severity-high uppercase">Compromised Host</span>
+<span class="font-label-mono-md text-label-mono-md text-text-primary font-bold truncate">auth-srv-us-east</span>
+<span class="font-label-mono-md text-label-mono-md text-text-muted">Root Escalation (CVE-2021-3156)</span>
+</div>
+</div>
+<!-- Flow Vector 2 -->
+<div class="flex items-center pl-5 -my-2 relative z-0">
+<div class="h-8 w-0.5 bg-primary/40 ml-0 flex items-center justify-center">
+<span class="material-symbols-outlined text-primary text-[14px]">arrow_downward</span>
+</div>
+<span class="font-label-mono-md text-label-mono-md text-primary pl-4">Port 5432 Recon [SYN Inbound]</span>
+</div>
+<!-- Target Database -->
+<div class="flex items-center gap-space-md relative z-10">
+<div class="w-10 h-10 rounded-lg bg-primary/10 flex items-center justify-center text-primary shrink-0">
+<span class="material-symbols-outlined text-[20px]">database</span>
+</div>
+<div class="flex flex-col min-w-0">
+<span class="font-eyebrow-caps text-eyebrow-caps text-primary uppercase">Target Endpoint</span>
+<span class="font-label-mono-md text-label-mono-md text-text-primary truncate">pg-customer-data</span>
+<span class="font-label-mono-md text-label-mono-md text-status-operational">Quarantine Filter Active</span>
+</div>
+</div>
+</div>
+</div>
+<!-- MITRE ATT&CK Matrix Alignment Card -->
+<div class="rounded-xl bg-surface-card p-space-lg shadow-sm flex flex-col gap-space-md">
+<div class="flex items-center justify-between">
+<div class="flex items-center gap-space-sm">
+<span class="material-symbols-outlined text-primary text-[18px]">grid_view</span>
+<h2 class="font-headline-md text-headline-md text-text-primary">MITRE ATT&CK Alignment</h2>
+</div>
+<span class="font-label-mono-md text-label-mono-md text-text-muted">v14.1</span>
+</div>
+<div class="flex flex-col gap-space-sm">
+<div class="p-space-sm rounded-lg bg-surface-container-low flex flex-col gap-space-xs">
+<div class="flex items-center justify-between">
+<span class="font-eyebrow-caps text-eyebrow-caps text-text-muted uppercase">Phase 01: Execution</span>
+<span class="font-label-mono-md text-label-mono-md text-secondary font-bold">T1059.004</span>
+</div>
+<span class="font-body-sm text-body-sm text-text-primary font-medium">Unix Shell Execution</span>
+<span class="font-label-mono-md text-label-mono-md text-text-muted">Subprocess spawned from sudoedit exploit buffer</span>
+</div>
+<div class="p-space-sm rounded-lg bg-surface-container-low flex flex-col gap-space-xs">
+<div class="flex items-center justify-between">
+<span class="font-eyebrow-caps text-eyebrow-caps text-text-muted uppercase">Phase 02: Privilege Escalation</span>
+<span class="font-label-mono-md text-label-mono-md text-severity-high font-bold">T1068</span>
+</div>
+<span class="font-body-sm text-body-sm text-text-primary font-medium">Exploitation for Privilege Escalation</span>
+<span class="font-label-mono-md text-label-mono-md text-text-muted">Known vulnerability heap corruption in Sudo sudoedit</span>
+</div>
+<div class="p-space-sm rounded-lg bg-surface-container-low flex flex-col gap-space-xs">
+<div class="flex items-center justify-between">
+<span class="font-eyebrow-caps text-eyebrow-caps text-text-muted uppercase">Phase 03: Defense Evasion</span>
+<span class="font-label-mono-md text-label-mono-md text-severity-critical font-bold">T1070.002</span>
+</div>
+<span class="font-body-sm text-body-sm text-text-primary font-medium">Clear Linux System Logs</span>
+<span class="font-label-mono-md text-label-mono-md text-text-muted">SIGKILL dispatched to auditd daemon process</span>
+</div>
+</div>
+</div>
+<!-- Analyst Action Center & Decision Controls -->
+<div class="rounded-xl bg-surface-card p-space-lg shadow-sm flex flex-col gap-space-md">
+<div class="flex items-center gap-space-sm">
+<span class="material-symbols-outlined text-primary text-[18px]">verified_user</span>
+<h2 class="font-headline-md text-headline-md text-text-primary">Analyst Actions</h2>
+</div>
+<div class="flex flex-col gap-space-sm">
+<button class="w-full flex items-center justify-center gap-space-sm px-space-md py-space-sm rounded-lg bg-primary hover:bg-secondary text-surface-container-lowest font-headline-md text-body-md font-semibold transition-all" id="btn-approve" type="button">
+<span class="material-symbols-outlined text-[18px]">check_circle</span>
+<span>Approve Hypothesis & Lock Case</span>
+</button>
+<button class="w-full flex items-center justify-center gap-space-sm px-space-md py-space-sm rounded-lg bg-surface-container-low hover:bg-surface-hover text-text-primary font-body-md text-body-md transition-colors" id="btn-pcap" type="button">
+<span class="material-symbols-outlined text-secondary text-[18px]">download_for_offline</span>
+<span>Request Deeper Packet Capture (PCAP)</span>
+</button>
+<button class="w-full flex items-center justify-center gap-space-sm px-space-md py-space-sm rounded-lg bg-surface-container-low hover:bg-surface-hover text-text-primary font-body-md text-body-md transition-colors" id="btn-escalate" type="button">
+<span class="material-symbols-outlined text-severity-medium text-[18px]">arrow_upward</span>
+<span>Escalate to Tier 2 Lead</span>
+</button>
+<button class="w-full flex items-center justify-center gap-space-sm px-space-md py-space-sm rounded-lg bg-surface-container-low hover:bg-surface-hover text-text-muted hover:text-severity-critical font-body-md text-body-md transition-colors" id="btn-fp" type="button">
+<span class="material-symbols-outlined text-[18px]">cancel</span>
+<span>Flag as False Positive</span>
+</button>
+</div>
+<!-- Notification feedback banner -->
+<div class="hidden items-center gap-space-sm p-space-sm rounded-lg bg-status-operational/10 text-status-operational" id="action-toast">
+<span class="material-symbols-outlined text-[16px]">task_alt</span>
+<span class="font-label-mono-md text-label-mono-md" id="toast-text">Action registered in audit trail</span>
+</div>
+</div>
+</div>
+</div>
+<!-- Forensic Snapshot Gallery Section -->
+<div class="rounded-xl bg-surface-card p-space-lg shadow-sm flex flex-col gap-space-md mt-space-sm">
+<div class="flex items-center justify-between">
+<div class="flex items-center gap-space-sm">
+<span class="material-symbols-outlined text-primary text-[18px]">photo_camera</span>
+<h2 class="font-headline-md text-headline-md text-text-primary">Captured Artifact Scans & Machine Memory Telemetry</h2>
+</div>
+<span class="font-label-mono-md text-label-mono-md text-text-muted">Kernel Dump Diffs · 2 Artifacts Staged</span>
+</div>
+<div class="grid grid-cols-1 md:grid-cols-2 gap-gutter">
+<div class="group relative rounded-xl overflow-hidden bg-surface-container-low">
+<img class="w-full h-48 object-cover opacity-85 group-hover:opacity-100 transition-opacity" data-alt="A futuristic dark cybersecurity operations screen showing complex terminal code, kernel memory buffer overflow memory registers glowing teal and orange, intricate dark theme technical terminal output in a clean modern security operations center interface." src="https://lh3.googleusercontent.com/aida-public/AB6AXuDgMPcQbW59sTgX8PqD9oHWVQlAy4ZWQ7_z3VpZjkULFobyTugU8iJjYO0M9d12el1TSSFOu-ALoVYEe-rRceJxbMOqPQUBW7qsmQI0DzFC5hBLqxN9gLoPZtvf84QYpQK8pEx5OHOKbjyB0yYYvI7-2iwL5CZWuYLXQMF844FVyOfG9c-NWZZ0sZ9eWBUUttLxJwfDyzDDNVfVhPxN7m9IP_PwZ0rMNUU77ba6ra_A"/>
+<div class="absolute inset-0 bg-gradient-to-t from-surface-card via-surface-card/30 to-transparent"></div>
+<div class="absolute bottom-0 inset-x-0 p-space-md flex flex-col">
+<span class="font-label-mono-md text-label-mono-md text-primary font-bold">HEAP-CORRUPTION-DUMP.RAW</span>
+<span class="font-body-sm text-body-sm text-text-secondary truncate">sudoedit boundary overflow registers at rsp+0x40 offset</span>
+</div>
+</div>
+<div class="group relative rounded-xl overflow-hidden bg-surface-container-low">
+<img class="w-full h-48 object-cover opacity-85 group-hover:opacity-100 transition-opacity" data-alt="Cybersecurity network topology map displaying nodes and packet telemetry flows in dark space colors with cyan vectors and orange alert pulses, digital forensic evidence visualization on a clean minimal security dashboard." src="https://lh3.googleusercontent.com/aida-public/AB6AXuDan7cEOrqFXipdUq6A0L3JF4ehbPR7IrucH0vPy3tUkj82Oa7BGf-M2EhX0MvUAwUEslUdhD87e3XdwWGtWAy1uttPq7J2ZQh_-gXjzLMiC8SXtkXvTTXlF4ZpUGGLyL8_GDAhByGfa6fX_ekmEA7wS7brzKpNmVK0MXxZ9H2Qqr65iZ4qnS2vZyCAhPSbYa-TZeCLfZl2iidXhrjOaKlBXOnOvvnswiFFaZqOZYPF"/>
+<div class="absolute inset-0 bg-gradient-to-t from-surface-card via-surface-card/30 to-transparent"></div>
+<div class="absolute bottom-0 inset-x-0 p-space-md flex flex-col">
+<span class="font-label-mono-md text-label-mono-md text-secondary font-bold">LATERAL-PROBE-TRACE.PCAP</span>
+<span class="font-body-sm text-body-sm text-text-secondary truncate">PostgreSQL connection handshakes with synthesized attack fingerprint</span>
+</div>
+</div>
+</div>
+</div>
+</div>
+<script>
+    (function() {
+      const toast = document.getElementById('action-toast');
+      const toastText = document.getElementById('toast-text');
+
+      function showNotice(msg) {
+        if (!toast || !toastText) return;
+        toastText.textContent = msg;
+        toast.classList.remove('hidden');
+        toast.classList.add('flex');
+        setTimeout(() => {
+          toast.classList.add('hidden');
+          toast.classList.remove('flex');
+        }, 4000);
+      }
+
+      const btnApprove = document.getElementById('btn-approve');
+      if (btnApprove) {
+        btnApprove.addEventListener('click', () => {
+          showNotice('Hypothesis confirmed. Case locked & routed to Incident Response.');
+        });
+      }
+
+      const btnPcap = document.getElementById('btn-pcap');
+      if (btnPcap) {
+        btnPcap.addEventListener('click', () => {
+          showNotice('PCAP sensor collection triggered for auth-srv-us-east.corp (15 min window).');
+        });
+      }
+
+      const btnEscalate = document.getElementById('btn-escalate');
+      if (btnEscalate) {
+        btnEscalate.addEventListener('click', () => {
+          showNotice('Dispatched high-priority PagerDuty signal to Tier 2 Lead.');
+        });
+      }
+
+      const btnFp = document.getElementById('btn-fp');
+      if (btnFp) {
+        btnFp.addEventListener('click', () => {
+          showNotice('Marked as potential false positive. Sent to model fine-tuning queue.');
+        });
+      }
+    })();
+  </script>
+</div></main></div></body></html>

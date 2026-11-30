@@ -1,0 +1,219 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --tg-surface-lowest: #f1f5f9;
+  --tg-surface-card: #ffffff;
+  --tg-surface-low: #eef2f7;
+  --tg-surface-container: #e2e8f0;
+  --tg-surface-high: #cbd5e1;
+  --tg-surface-highest: #94a3b8;
+  --tg-surface-hover: #e6edf5;
+  --tg-surface: #f8fafc;
+  --tg-surface-dim: #e2e8f0;
+  --tg-surface-variant: #cbd5e1;
+  --tg-surface-bright: #ffffff;
+
+  --tg-text-primary: #0f172a;
+  --tg-text-secondary: #334155;
+  --tg-text-muted: #475569;
+
+  --tg-primary: #006e5c;
+  --tg-primary-container: #008973;
+  --tg-primary-fixed: #005a4b;
+  --tg-primary-fixed-dim: #006e5c;
+  --tg-surface-tint: #008973;
+  --tg-on-primary: #ffffff;
+  --tg-on-primary-container: #ffffff;
+  --tg-on-primary-fixed: #ffffff;
+  --tg-on-primary-fixed-variant: #e6fffb;
+
+  --tg-secondary: #0369a1;
+  --tg-secondary-container: #0284c7;
+  --tg-secondary-fixed: #e0f2fe;
+  --tg-secondary-fixed-dim: #0284c7;
+  --tg-on-secondary: #ffffff;
+  --tg-on-secondary-container: #ffffff;
+
+  --tg-tertiary: #b45309;
+  --tg-tertiary-container: #c2410c;
+  --tg-on-tertiary: #ffffff;
+
+  --tg-status-operational: #047857;
+  --tg-severity-critical: #dc2626;
+  --tg-severity-high: #c2410c;
+  --tg-severity-medium: #a16207;
+  --tg-severity-low: #047857;
+
+  --tg-error: #dc2626;
+  --tg-error-container: #fee2e2;
+  --tg-on-error: #ffffff;
+  --tg-on-error-container: #991b1b;
+
+  --tg-border-subtle: #cbd5e1;
+  --tg-border-active: #64748b;
+  --tg-outline: #64748b;
+  --tg-outline-variant: #94a3b8;
+}
+
+.dark {
+  --tg-surface-lowest: #0b0f13;
+  --tg-surface-card: #11171d;
+  --tg-surface-low: #181c20;
+  --tg-surface-container: #1c2024;
+  --tg-surface-high: #262a2f;
+  --tg-surface-highest: #31353a;
+  --tg-surface-hover: #17202a;
+  --tg-surface: #101418;
+  --tg-surface-dim: #101418;
+  --tg-surface-variant: #31353a;
+  --tg-surface-bright: #363a3e;
+
+  --tg-text-primary: #e5edf5;
+  --tg-text-secondary: #8295a8;
+  --tg-text-muted: #4b5d6e;
+
+  --tg-primary: #46efcf;
+  --tg-primary-container: #00d2b4;
+  --tg-primary-fixed: #57fbdb;
+  --tg-primary-fixed-dim: #2adec0;
+  --tg-surface-tint: #2adec0;
+  --tg-on-primary: #00382e;
+  --tg-on-primary-container: #005547;
+  --tg-on-primary-fixed: #00201a;
+  --tg-on-primary-fixed-variant: #005144;
+
+  --tg-secondary: #4cd6fb;
+  --tg-secondary-container: #00b2d6;
+  --tg-secondary-fixed: #b3ebff;
+  --tg-secondary-fixed-dim: #4cd6fb;
+  --tg-on-secondary: #003642;
+  --tg-on-secondary-container: #003f4e;
+
+  --tg-tertiary: #ffcca5;
+  --tg-tertiary-container: #ffa657;
+  --tg-on-tertiary: #4d2700;
+
+  --tg-status-operational: #00d2b4;
+  --tg-severity-critical: #ef4444;
+  --tg-severity-high: #f97316;
+  --tg-severity-medium: #eab308;
+  --tg-severity-low: #10b981;
+
+  --tg-error: #ffb4ab;
+  --tg-error-container: #93000a;
+  --tg-on-error: #690005;
+  --tg-on-error-container: #ffdad6;
+
+  --tg-border-subtle: #1c2732;
+  --tg-border-active: #273640;
+  --tg-outline: #85948f;
+  --tg-outline-variant: #3b4a45;
+}
+
+@theme inline {
+  --color-text-primary: var(--tg-text-primary);
+  --color-text-secondary: var(--tg-text-secondary);
+  --color-text-muted: var(--tg-text-muted);
+
+  --color-surface-container-lowest: var(--tg-surface-lowest);
+  --color-surface-card: var(--tg-surface-card);
+  --color-surface-container-low: var(--tg-surface-low);
+  --color-surface-container: var(--tg-surface-container);
+  --color-surface-container-high: var(--tg-surface-high);
+  --color-surface-container-highest: var(--tg-surface-highest);
+  --color-surface-hover: var(--tg-surface-hover);
+  --color-surface: var(--tg-surface);
+  --color-surface-dim: var(--tg-surface-dim);
+  --color-surface-variant: var(--tg-surface-variant);
+  --color-surface-bright: var(--tg-surface-bright);
+
+  --color-primary: var(--tg-primary);
+  --color-primary-container: var(--tg-primary-container);
+  --color-primary-fixed: var(--tg-primary-fixed);
+  --color-primary-fixed-dim: var(--tg-primary-fixed-dim);
+  --color-surface-tint: var(--tg-surface-tint);
+  --color-on-primary: var(--tg-on-primary);
+  --color-on-primary-container: var(--tg-on-primary-container);
+  --color-on-primary-fixed: var(--tg-on-primary-fixed);
+  --color-on-primary-fixed-variant: var(--tg-on-primary-fixed-variant);
+
+  --color-secondary: var(--tg-secondary);
+  --color-secondary-container: var(--tg-secondary-container);
+  --color-secondary-fixed: var(--tg-secondary-fixed);
+  --color-secondary-fixed-dim: var(--tg-secondary-fixed-dim);
+  --color-on-secondary: var(--tg-on-secondary);
+  --color-on-secondary-container: var(--tg-on-secondary-container);
+
+  --color-tertiary: var(--tg-tertiary);
+  --color-tertiary-container: var(--tg-tertiary-container);
+  --color-on-tertiary: var(--tg-on-tertiary);
+
+  --color-status-operational: var(--tg-status-operational);
+  --color-severity-critical: var(--tg-severity-critical);
+  --color-severity-high: var(--tg-severity-high);
+  --color-severity-medium: var(--tg-severity-medium);
+  --color-severity-low: var(--tg-severity-low);
+
+  --color-error: var(--tg-error);
+  --color-error-container: var(--tg-error-container);
+  --color-on-error: var(--tg-on-error);
+  --color-on-error-container: var(--tg-on-error-container);
+
+  --color-border-subtle: var(--tg-border-subtle);
+  --color-border-active: var(--tg-border-active);
+  --color-outline: var(--tg-outline);
+  --color-outline-variant: var(--tg-outline-variant);
+
+  --font-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+
+  --spacing-space-xs: 0.25rem;
+  --spacing-space-sm: 0.5rem;
+  --spacing-space-md: 0.75rem;
+  --spacing-space-lg: 1.25rem;
+  --spacing-space-xl: 2rem;
+  --spacing-margin: 1.5rem;
+  --spacing-gutter: 1rem;
+}
+
+@layer base {
+  html,
+  body {
+    margin: 0;
+    padding: 0;
+    font-family: var(--font-sans);
+    background-color: var(--tg-surface-lowest);
+    color: var(--tg-text-primary);
+    overscroll-behavior: none;
+    transition: background-color 150ms ease, color 150ms ease;
+  }
+
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--tg-border-subtle) transparent;
+  }
+
+  *::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+
+  *::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  *::-webkit-scrollbar-thumb {
+    background-color: var(--tg-border-subtle);
+    border-radius: 9999px;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.material-symbols-outlined {
+  font-variation-settings: 'FILL' 0, 'wght' 400, 'GRAD' 0, 'opsz' 20;
+  user-select: none;
+}

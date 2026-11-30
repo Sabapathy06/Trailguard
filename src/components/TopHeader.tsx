@@ -1,0 +1,563 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { AlertEvent, DataOrigin, Incident, NavSection, SystemStatus } from '../types/soc';
+
+interface TopHeaderProps {
+  activeSection: NavSection;
+  systemStatus: SystemStatus;
+  dataOrigin: DataOrigin;
+  theme: 'dark' | 'light';
+  onToggleTheme: () => void;
+  alerts: AlertEvent[];
+  incidents: Incident[];
+  onOpenMenu: () => void;
+  onNavigate: (section: NavSection) => void;
+  onInspectAlert: (alertId: string) => void;
+  onSelectIncident: (incidentId: string) => void;
+  onSelectHost: (hostname: string) => void;
+}
+
+const SECTION_TITLES: Record<NavSection, string> = {
+  dashboard: 'Dashboard',
+  'threat-detection': 'Threat detection',
+  incidents: 'Incidents',
+  'ai-investigation': 'AI investigation',
+  'simulation-lab': 'Simulation lab',
+  'response-queue': 'Response queue',
+  'log-management': 'Log management',
+  performance: 'Performance',
+  'audit-trail': 'Audit trail',
+  settings: 'Settings',
+};
+
+type SearchResultItem =
+  | { kind: 'alert'; id: string; title: string; subtitle: string; severity: string }
+  | { kind: 'incident'; id: string; title: string; subtitle: string; status: string }
+  | { kind: 'host'; hostname: string; subtitle: string; count: number };
+
+export const TopHeader: React.FC<TopHeaderProps> = ({
+  activeSection,
+  systemStatus,
+  dataOrigin,
+  theme,
+  onToggleTheme,
+  alerts,
+  incidents,
+  onOpenMenu,
+  onNavigate,
+  onInspectAlert,
+  onSelectIncident,
+  onSelectHost,
+}) => {
+  const [notifOpen, setNotifOpen] = useState(false);
+  const [query, setQuery] = useState('');
+  const [searchFocused, setSearchFocused] = useState(false);
+  const [activeIndex, setActiveIndex] = useState(0);
+
+  const searchContainerRef = useRef<HTMLDivElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+
+  const criticalAlerts = alerts.filter(
+    (a) => a.severity === 'critical' || a.severity === 'high'
+  );
+
+  // Global Cmd+K / Ctrl+K shortcut to focus header search
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+        setSearchFocused(true);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  // Close search dropdown on outside click
+  useEffect(() => {
+    const onClickOutside = (e: MouseEvent) => {
+      if (
+        searchContainerRef.current &&
+        !searchContainerRef.current.contains(e.target as Node)
+      ) {
+        setSearchFocused(false);
+      }
+    };
+    document.addEventListener('mousedown', onClickOutside);
+    return () => document.removeEventListener('mousedown', onClickOutside);
+  }, []);
+
+  // Build unified index of alerts, incidents, and hostnames
+  const results = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return { alerts: [], incidents: [], hosts: [], flat: [] as SearchResultItem[] };
+
+    const matchedAlerts = alerts
+      .filter((a) =>
+        `${a.event_id} ${a.event_type} ${a.title} ${a.tag} ${a.host} ${a.source_tool} ${a.raw_reference}`
+          .toLowerCase()
+          .includes(q)
+      )
+      .slice(0, 4)
+      .map(
+        (a): SearchResultItem => ({
+          kind: 'alert',
+          id: a.id,
+          title: a.title,
+          subtitle: `${a.event_id} · ${a.host} · ${a.source_tool}`,
+          severity: a.severity,
+        })
+      );
+
+    const matchedIncidents = incidents
+      .filter((inc) =>
+        `${inc.id} ${inc.title} ${inc.primaryHost} ${inc.statusLabel} ${inc.tactics.join(' ')}`
+          .toLowerCase()
+          .includes(q)
+      )
+      .slice(0, 4)
+      .map(
+        (inc): SearchResultItem => ({
+          kind: 'incident',
+          id: inc.id,
+          title: inc.shortTitle,
+          subtitle: `${inc.id} · ${inc.primaryHost}`,
+          status: inc.statusLabel,
+        })
+      );
+
+    const hostMap = new Map<string, { sources: Set<string>; count: number }>();
+    alerts.forEach((a) => {
+      const entry = hostMap.get(a.host) ?? { sources: new Set<string>(), count: 0 };
+      entry.sources.add(a.sourceTool);
+      entry.count += 1;
+      hostMap.set(a.host, entry);
+    });
+    incidents.forEach((inc) => {
+      const entry = hostMap.get(inc.primaryHost) ?? { sources: new Set<string>(), count: 0 };
+      entry.sources.add(inc.id);
+      entry.count += 1;
+      hostMap.set(inc.primaryHost, entry);
+      inc.signals.forEach((sig) => {
+        const sigEntry = hostMap.get(sig.host) ?? { sources: new Set<string>(), count: 0 };
+        sigEntry.sources.add(sig.sourceTool);
+        sigEntry.count += 1;
+        hostMap.set(sig.host, sigEntry);
+      });
+    });
+
+    const matchedHosts: SearchResultItem[] = Array.from(hostMap.entries())
+      .filter(([hostname]) => hostname.toLowerCase().includes(q))
+      .slice(0, 4)
+      .map(([hostname, meta]) => ({
+        kind: 'host',
+        hostname,
+        subtitle: Array.from(meta.sources).slice(0, 2).join(' · '),
+        count: meta.count,
+      }));
+
+    const flat = [...matchedAlerts, ...matchedIncidents, ...matchedHosts];
+    return {
+      alerts: matchedAlerts,
+      incidents: matchedIncidents,
+      hosts: matchedHosts,
+      flat,
+    };
+  }, [query, alerts, incidents]);
+
+  const handleSelectResult = (item: SearchResultItem) => {
+    setSearchFocused(false);
+    setQuery('');
+    if (item.kind === 'alert') {
+      onInspectAlert(item.id);
+    } else if (item.kind === 'incident') {
+      onSelectIncident(item.id);
+    } else {
+      onSelectHost(item.hostname);
+    }
+  };
+
+  const handleSearchKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Escape') {
+      setSearchFocused(false);
+      searchInputRef.current?.blur();
+      return;
+    }
+    if (!results.flat.length) return;
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      setActiveIndex((prev) => (prev + 1) % results.flat.length);
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      setActiveIndex((prev) => (prev - 1 + results.flat.length) % results.flat.length);
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      const chosen = results.flat[activeIndex] ?? results.flat[0];
+      if (chosen) handleSelectResult(chosen);
+    }
+  };
+
+  const showDropdown = searchFocused && query.trim().length > 0;
+
+  return (
+    <header className="fixed top-0 left-0 lg:left-64 right-0 h-16 bg-surface-container-lowest/90 backdrop-blur-xl z-30 flex items-center justify-between gap-4 px-4 sm:px-6 border-b border-border-subtle">
+      {/* Left: Menu + Breadcrumb */}
+      <div className="flex items-center gap-3 min-w-0 shrink-0">
+        <button
+          type="button"
+          onClick={onOpenMenu}
+          className="lg:hidden p-1.5 rounded-lg bg-surface-card border border-border-subtle text-text-secondary hover:text-text-primary"
+          aria-label="Open navigation menu"
+        >
+          <span className="material-symbols-outlined text-[20px]">menu</span>
+        </button>
+
+        <div className="hidden md:flex items-center gap-2 font-mono text-[13px] text-text-muted whitespace-nowrap">
+          <button
+            type="button"
+            onClick={() => onNavigate('dashboard')}
+            className="text-text-secondary hover:text-text-primary transition-colors"
+          >
+            Workspace
+          </button>
+          <span className="text-text-muted">/</span>
+          <span className="text-text-primary font-medium">{SECTION_TITLES[activeSection]}</span>
+        </div>
+      </div>
+
+      {/* Center: Global Cross-Entity Search Bar */}
+      <div ref={searchContainerRef} className="relative flex-1 max-w-xl min-w-0">
+        <div className="relative flex items-center">
+          <span className="material-symbols-outlined absolute left-3 text-text-muted text-[18px] pointer-events-none">
+            search
+          </span>
+          <input
+            ref={searchInputRef}
+            type="text"
+            role="combobox"
+            aria-expanded={showDropdown}
+            aria-label="Global SOC search across alerts, incidents, and hostnames"
+            value={query}
+            onFocus={() => setSearchFocused(true)}
+            onChange={(e) => {
+              setQuery(e.target.value);
+              setActiveIndex(0);
+              setSearchFocused(true);
+            }}
+            onKeyDown={handleSearchKeyDown}
+            placeholder="Search alerts (EVT-), incidents (INC-), or hostnames..."
+            className="w-full pl-9 pr-16 py-2 rounded-lg bg-surface-card border border-border-subtle text-[12px] text-text-primary placeholder:text-text-muted focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary/40 transition-all"
+          />
+          {query ? (
+            <button
+              type="button"
+              onClick={() => {
+                setQuery('');
+                searchInputRef.current?.focus();
+              }}
+              aria-label="Clear global search"
+              className="absolute right-2.5 p-0.5 rounded text-text-muted hover:text-text-primary"
+            >
+              <span className="material-symbols-outlined text-[16px]">close</span>
+            </button>
+          ) : (
+            <kbd className="hidden sm:inline-flex items-center px-1.5 py-0.5 rounded bg-surface-container-low border border-border-subtle font-mono text-[10px] text-text-muted absolute right-2.5 pointer-events-none">
+              ⌘K
+            </kbd>
+          )}
+        </div>
+
+        {/* Global Search Results Popover */}
+        {showDropdown && (
+          <div className="absolute left-0 right-0 mt-2 rounded-xl bg-surface-card border border-border-active shadow-2xl overflow-hidden z-50 max-h-[70vh] overflow-y-auto">
+            {results.flat.length === 0 ? (
+              <div className="p-5 text-center flex flex-col items-center gap-1.5">
+                <span className="material-symbols-outlined text-[24px] text-text-muted">
+                  manage_search
+                </span>
+                <p className="text-[13px] text-text-primary font-medium">
+                  No matches for &ldquo;{query}&rdquo;
+                </p>
+                <p className="font-mono text-[11px] text-text-muted">
+                  Try EVT-92810-TG, INC-2025-0891, auth-srv, or AD-DC01
+                </p>
+              </div>
+            ) : (
+              <div className="p-2 flex flex-col gap-2">
+                {results.alerts.length > 0 && (
+                  <div className="flex flex-col gap-1">
+                    <div className="px-2.5 py-1 font-mono text-[10px] font-semibold uppercase tracking-wider text-text-muted">
+                      Active Alerts ({results.alerts.length})
+                    </div>
+                    {results.alerts.map((item) => {
+                      const idx = results.flat.indexOf(item);
+                      const isActive = idx === activeIndex;
+                      if (item.kind !== 'alert') return null;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => handleSelectResult(item)}
+                          onMouseEnter={() => setActiveIndex(idx)}
+                          className={`w-full px-3 py-2 rounded-lg text-left flex items-center justify-between gap-2 transition-colors ${
+                            isActive ? 'bg-surface-hover' : 'hover:bg-surface-container-low'
+                          }`}
+                        >
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <span className="material-symbols-outlined text-[18px] text-primary shrink-0">
+                              security
+                            </span>
+                            <div className="flex flex-col min-w-0">
+                              <span className="text-[12px] font-semibold text-text-primary truncate">
+                                {item.title}
+                              </span>
+                              <span className="font-mono text-[10px] text-text-muted truncate">
+                                {item.subtitle}
+                              </span>
+                            </div>
+                          </div>
+                          <span
+                            className={`px-1.5 py-0.5 rounded font-mono text-[10px] font-semibold uppercase shrink-0 ${
+                              item.severity === 'critical'
+                                ? 'bg-severity-critical/15 text-severity-critical'
+                                : item.severity === 'high'
+                                  ? 'bg-severity-high/15 text-severity-high'
+                                  : 'bg-surface-container text-text-secondary'
+                            }`}
+                          >
+                            {item.severity}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {results.incidents.length > 0 && (
+                  <div className="flex flex-col gap-1">
+                    <div className="px-2.5 py-1 font-mono text-[10px] font-semibold uppercase tracking-wider text-text-muted">
+                      Incident Dossiers ({results.incidents.length})
+                    </div>
+                    {results.incidents.map((item) => {
+                      const idx = results.flat.indexOf(item);
+                      const isActive = idx === activeIndex;
+                      if (item.kind !== 'incident') return null;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => handleSelectResult(item)}
+                          onMouseEnter={() => setActiveIndex(idx)}
+                          className={`w-full px-3 py-2 rounded-lg text-left flex items-center justify-between gap-2 transition-colors ${
+                            isActive ? 'bg-surface-hover' : 'hover:bg-surface-container-low'
+                          }`}
+                        >
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <span className="material-symbols-outlined text-[18px] text-severity-high shrink-0">
+                              notifications_active
+                            </span>
+                            <div className="flex flex-col min-w-0">
+                              <span className="text-[12px] font-semibold text-text-primary truncate">
+                                {item.title}
+                              </span>
+                              <span className="font-mono text-[10px] text-text-muted truncate">
+                                {item.subtitle}
+                              </span>
+                            </div>
+                          </div>
+                          <span className="px-1.5 py-0.5 rounded bg-surface-container font-mono text-[10px] text-text-secondary shrink-0">
+                            {item.status}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {results.hosts.length > 0 && (
+                  <div className="flex flex-col gap-1">
+                    <div className="px-2.5 py-1 font-mono text-[10px] font-semibold uppercase tracking-wider text-text-muted">
+                      Hostnames ({results.hosts.length})
+                    </div>
+                    {results.hosts.map((item) => {
+                      const idx = results.flat.indexOf(item);
+                      const isActive = idx === activeIndex;
+                      if (item.kind !== 'host') return null;
+                      return (
+                        <button
+                          key={item.hostname}
+                          type="button"
+                          onClick={() => handleSelectResult(item)}
+                          onMouseEnter={() => setActiveIndex(idx)}
+                          className={`w-full px-3 py-2 rounded-lg text-left flex items-center justify-between gap-2 transition-colors ${
+                            isActive ? 'bg-surface-hover' : 'hover:bg-surface-container-low'
+                          }`}
+                        >
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <span className="material-symbols-outlined text-[18px] text-secondary shrink-0">
+                              dns
+                            </span>
+                            <div className="flex flex-col min-w-0">
+                              <span className="font-mono text-[12px] font-semibold text-text-primary truncate">
+                                {item.hostname}
+                              </span>
+                              <span className="font-mono text-[10px] text-text-muted truncate">
+                                {item.subtitle}
+                              </span>
+                            </div>
+                          </div>
+                          <span className="font-mono text-[10px] text-primary shrink-0">
+                            {item.count} events →
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Right: Theme Switcher, Pipeline Status, Notifications, Profile */}
+      <div className="flex items-center gap-2 sm:gap-3 shrink-0 relative">
+        <button
+          type="button"
+          onClick={onToggleTheme}
+          aria-pressed={theme === 'light'}
+          aria-label={
+            theme === 'dark'
+              ? 'Switch to high-contrast light mode'
+              : 'Switch to dark SOC mode'
+          }
+          title={
+            theme === 'dark'
+              ? 'Switch to high-contrast light mode'
+              : 'Switch to dark SOC mode'
+          }
+          className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-surface-card border border-border-subtle text-text-secondary hover:text-text-primary hover:bg-surface-hover transition-colors whitespace-nowrap shrink-0"
+        >
+          <span className="material-symbols-outlined text-[17px] text-primary">
+            {theme === 'dark' ? 'light_mode' : 'dark_mode'}
+          </span>
+          <span className="hidden xl:inline font-mono text-[11px] font-medium">
+            {theme === 'dark' ? 'Light mode' : 'Dark mode'}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onNavigate('performance')}
+          title={systemStatus.message}
+          className={`hidden sm:flex items-center gap-1.5 px-2.5 py-1 rounded-full transition-opacity hover:opacity-90 ${
+            systemStatus.connectionState === 'connected' && dataOrigin === 'backend'
+              ? 'bg-status-operational/10'
+              : 'bg-severity-medium/10'
+          }`}
+        >
+          <span
+            className={`h-2 w-2 rounded-full inline-block ${
+              systemStatus.connectionState === 'connected' && dataOrigin === 'backend'
+                ? 'bg-status-operational animate-pulse'
+                : 'bg-severity-medium'
+            }`}
+          />
+          <span
+            className={`font-mono text-[11px] font-medium whitespace-nowrap ${
+              systemStatus.connectionState === 'connected' && dataOrigin === 'backend'
+                ? 'text-status-operational'
+                : 'text-severity-medium'
+            }`}
+          >
+            {dataOrigin === 'backend' && systemStatus.connectionState === 'connected'
+              ? 'Live Backend'
+              : 'Disconnected · Demo Data'}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          aria-label="Notifications"
+          onClick={() => setNotifOpen((prev) => !prev)}
+          className="relative p-1.5 text-text-secondary hover:text-text-primary transition-colors flex items-center justify-center rounded-lg hover:bg-surface-card"
+        >
+          <span className="material-symbols-outlined text-[20px]">notifications</span>
+          {criticalAlerts.length > 0 && (
+            <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-severity-critical" />
+          )}
+        </button>
+
+        {notifOpen && (
+          <div className="absolute right-0 top-12 w-80 sm:w-96 rounded-xl bg-surface-card border border-border-active shadow-2xl p-3 z-50">
+            <div className="flex items-center justify-between pb-2 mb-2 border-b border-border-subtle">
+              <div className="flex flex-col">
+                <span className="font-mono text-[11px] font-semibold uppercase tracking-wider text-text-primary">
+                  Priority Signal Feed ({criticalAlerts.length})
+                </span>
+                {dataOrigin !== 'backend' && (
+                  <span className="font-mono text-[9px] text-severity-medium uppercase">
+                    Demo Sample Signals · Not Live Detections
+                  </span>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setNotifOpen(false);
+                  onNavigate('threat-detection');
+                }}
+                className="font-mono text-[11px] text-primary hover:underline"
+              >
+                Open Stream
+              </button>
+            </div>
+            <div className="flex flex-col gap-1.5 max-h-72 overflow-y-auto">
+              {criticalAlerts.slice(0, 4).map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => {
+                    setNotifOpen(false);
+                    onInspectAlert(item.id);
+                  }}
+                  className="p-2.5 rounded-lg bg-surface-container-low hover:bg-surface-hover text-left transition-colors flex flex-col gap-1"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-mono text-[11px] font-semibold text-primary">
+                      {item.id}
+                    </span>
+                    <span
+                      className={`font-mono text-[10px] font-semibold uppercase ${
+                        item.severity === 'critical'
+                          ? 'text-severity-critical'
+                          : 'text-severity-high'
+                      }`}
+                    >
+                      {item.severity}
+                    </span>
+                  </div>
+                  <span className="text-[12px] font-medium text-text-primary truncate">
+                    {item.title}
+                  </span>
+                  <span className="font-mono text-[10px] text-text-muted truncate">
+                    {item.host} · {item.relativeTime}
+                  </span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        <button
+          type="button"
+          onClick={() => onNavigate('settings')}
+          aria-label="Analyst Profile"
+          className="w-8 h-8 rounded-full bg-primary flex items-center justify-center hover:bg-primary-fixed transition-colors shrink-0"
+        >
+          <span className="material-symbols-outlined text-on-primary text-[18px]">person</span>
+        </button>
+      </div>
+    </header>
+  );
+};

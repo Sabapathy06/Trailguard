@@ -1,0 +1,265 @@
+export type NavSection =
+  | 'dashboard'
+  | 'threat-detection'
+  | 'incidents'
+  | 'ai-investigation'
+  | 'simulation-lab'
+  | 'response-queue'
+  | 'log-management'
+  | 'performance'
+  | 'audit-trail'
+  | 'settings';
+
+export type Severity = 'low' | 'medium' | 'high' | 'critical';
+
+export type AlertTab = 'all' | 'review' | 'suppressed' | 'simulation';
+
+export type IncidentStatus = 'open' | 'investigating' | 'pending' | 'resolved';
+
+export type DataOrigin = 'backend' | 'sample';
+
+export type BackendConnectionState = 'connected' | 'disconnected' | 'unavailable';
+
+export type TimeRangeFilter = '1h' | '24h' | '7d';
+
+/**
+ * Common TrailGuard Security Event contract shared with Python/FastAPI backend.
+ */
+export interface SecurityEvent {
+  event_id: string;
+  timestamp: string;
+  host: string;
+  source_tool: string;
+  event_type: string;
+  severity: Severity;
+  description: string;
+  raw_reference: string;
+}
+
+/**
+ * Normalized Alert model extending the common SecurityEvent schema with UI triage fields.
+ */
+export interface Alert extends SecurityEvent {
+  id: string;
+  relativeTime: string;
+  streamSeq: string;
+  title: string;
+  tag: string;
+  hostKey: string;
+  sourceTool: string;
+  sourceKey: string;
+  sourceDetail: string;
+  anomalyScore: number;
+  anomalyLabel: string;
+  tabCategory: AlertTab;
+  status: 'active' | 'triaged' | 'false_positive' | 'proposal_staged';
+  isSimulated: boolean;
+  dataOrigin: DataOrigin;
+  attributes: {
+    ref: string;
+    originIp: string;
+    userTarget: string;
+    targetProcess: string;
+    spawnedChild: string;
+    sessionTty: string;
+    geoLocation: string;
+    sha256: string;
+  };
+  mitre: Array<{
+    id: string;
+    tactic: string;
+    technique: string;
+    detail: string;
+  }>;
+  rawPayload: Record<string, unknown>;
+}
+
+/** Alias preserved for backward compatibility with existing views */
+export type AlertEvent = Alert;
+
+export interface TimelineStep {
+  time: string;
+  title: string;
+  badge: string;
+  severity: Severity | 'primary' | 'secondary';
+  description: string;
+}
+
+export interface CorrelatedSignal {
+  eventId: string;
+  timestamp: string;
+  host: string;
+  sourceTool: string;
+  sourceColor: 'secondary' | 'primary' | 'critical';
+  classification: string;
+  severity: 'CRIT' | 'HIGH' | 'MED' | 'LOW';
+  rawReference?: string;
+}
+
+export interface Incident {
+  id: string;
+  title: string;
+  shortTitle: string;
+  priority: 'CRITICAL P1' | 'HIGH P2' | 'MEDIUM P3' | 'LOW P4';
+  severity: Severity;
+  status: IncidentStatus;
+  statusLabel: string;
+  timeLabel: string;
+  slaCountdown?: string;
+  primaryHost: string;
+  tierBadge?: string;
+  signalSummary: string;
+  assignee: string;
+  assigneeInitials: string;
+  assigneeType: 'sa' | 'unassigned' | 'mk' | 'automation';
+  footerRight: string;
+  openedAt: string;
+  blastRadiusLabel: string;
+  tactics: string[];
+  vectors: string[];
+  isSampleData?: boolean;
+  dataOrigin?: DataOrigin;
+  scope: {
+    primaryTarget: string;
+    primaryTargetSub: string;
+    sourceOrigin: string;
+    sourceOriginSub: string;
+    detectedTactic: string;
+    detectedTacticSub: string;
+    aiConfidence: string;
+    aiEngine: string;
+  };
+  timeline: TimelineStep[];
+  signals: CorrelatedSignal[];
+  playbookName: string;
+  isolateTarget: string;
+  recommendation: string;
+  linkedAlertId: string;
+}
+
+export interface DashboardMetrics {
+  totalEvents: number;
+  totalAlerts: number;
+  severityCounts: Record<Severity, number>;
+  activeIncidents: number;
+  resolvedIncidents: number;
+  anomaliesScored: number;
+  suppressedCount: number;
+  suppressionRatePct: string;
+  meanTimeToTriage: string;
+  dataOrigin: DataOrigin;
+  timeRange: TimeRangeFilter;
+  lastUpdated: string;
+  timelineSeries: Array<{
+    x: number;
+    y: number;
+    label: string;
+    count: number;
+    rate: string;
+    isSpike?: boolean;
+  }>;
+  donutSegments: Array<{
+    severity: Severity;
+    label: string;
+    count: number;
+    pct: string;
+    dashOffset: number;
+  }>;
+}
+
+export interface SystemStatus {
+  connectionState: BackendConnectionState;
+  apiBaseUrl: string;
+  latencyMs: number | null;
+  dataOrigin: DataOrigin;
+  message: string;
+  lastChecked: string;
+  tools: Array<{
+    name: string;
+    status: BackendConnectionState;
+    detail: string;
+  }>;
+}
+
+export interface ThreatAnalysis {
+  eventId: string;
+  host: string;
+  vpc: string;
+  severity: Severity;
+  triageStatus: 'UNCONFIRMED TRIAGE' | 'CONFIRMED THREAT' | 'ESCALATED TIER 2' | 'FALSE POSITIVE';
+  triageStage: string;
+  deviationScore: number;
+  deviationSummary: string;
+  hypothesisTitle: string;
+  confidenceWeight: string;
+  correlatedSensors: string;
+  isAiGenerated: boolean;
+  dataOrigin: DataOrigin;
+  modelName: string;
+  analysisConfidence: number;
+  generatedAgo: string;
+  tokensUsed: number;
+  narrativeParagraphs: string[];
+  playbookActions: Array<{
+    icon: string;
+    title: string;
+    detail: string;
+    accent: 'primary' | 'secondary';
+  }>;
+  telemetryRows: Array<{
+    eventId: string;
+    timestamp: string;
+    host: string;
+    sourceTool: string;
+    severity: 'CRIT' | 'HIGH' | 'MED' | 'LOW';
+    rawRef: string;
+    highlight?: boolean;
+  }>;
+  blastRadiusNodes: {
+    originIp: string;
+    originMeta: string;
+    vector1Label: string;
+    compromisedHost: string;
+    compromisedMeta: string;
+    vector2Label: string;
+    targetEndpoint: string;
+    targetStatus: string;
+  };
+  mitrePhases: Array<{
+    phase: string;
+    code: string;
+    title: string;
+    detail: string;
+    color: 'secondary' | 'high' | 'critical';
+  }>;
+}
+
+/** Alias preserved for backward compatibility */
+export type InvestigationDossier = ThreatAnalysis;
+
+export interface ResponseQueueItem {
+  id: string;
+  action: string;
+  target: string;
+  sourceRef: string;
+  requestedBy: string;
+  timestamp: string;
+  risk: 'HIGH' | 'MEDIUM' | 'LOW';
+  status: 'PENDING BACKEND SOAR' | 'APPROVED DRY-RUN' | 'EXECUTED' | 'REJECTED';
+}
+
+export interface AuditEntry {
+  id: string;
+  timestamp: string;
+  actor: string;
+  action: string;
+  target: string;
+  outcome: 'SUCCESS' | 'QUEUED' | 'FLAGGED';
+  hash: string;
+}
+
+export interface ToastNotice {
+  id: string;
+  message: string;
+  tone: 'primary' | 'warning' | 'critical' | 'info';
+}

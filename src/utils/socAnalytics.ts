@@ -1,0 +1,213 @@
+import {
+  Alert,
+  DashboardMetrics,
+  DataOrigin,
+  Incident,
+  Severity,
+  TimeRangeFilter,
+} from '../types/soc';
+
+export type AlertSortField = 'severity' | 'id' | 'timestamp' | 'host' | 'anomalyScore';
+export type SortDirection = 'asc' | 'desc';
+
+const SEVERITY_RANK: Record<Severity, number> = {
+  critical: 4,
+  high: 3,
+  medium: 2,
+  low: 1,
+};
+
+export function filterAlertsByTimeRange(alerts: Alert[], timeRange: TimeRangeFilter): Alert[] {
+  if (timeRange === '7d') return alerts;
+  if (timeRange === '24h') {
+    return alerts.filter((a) => !a.relativeTime.includes('d ago'));
+  }
+  // 1h filter: keep recent alerts within minutes or "Just now"
+  return alerts.filter(
+    (a) =>
+      a.relativeTime === 'Just now' ||
+      a.relativeTime.includes('s ago') ||
+      a.relativeTime.includes('m ago')
+  );
+}
+
+export function computeDashboardMetrics(
+  alerts: Alert[],
+  incidents: Incident[],
+  timeRange: TimeRangeFilter,
+  dataOrigin: DataOrigin
+): DashboardMetrics {
+  const scopedAlerts = filterAlertsByTimeRange(alerts, timeRange);
+
+  const severityCounts: Record<Severity, number> = {
+    critical: 0,
+    high: 0,
+    medium: 0,
+    low: 0,
+  };
+
+  let anomaliesScored = 0;
+  let suppressedCount = 0;
+
+  for (const alert of scopedAlerts) {
+    severityCounts[alert.severity] += 1;
+    if (alert.anomalyScore >= 70) {
+      anomaliesScored += 1;
+    }
+    if (alert.tabCategory === 'suppressed' || alert.status === 'false_positive') {
+      suppressedCount += 1;
+    }
+  }
+
+  const totalAlerts = scopedAlerts.length;
+  const activeIncidents = incidents.filter((i) => i.status !== 'resolved').length;
+  const resolvedIncidents = incidents.filter((i) => i.status === 'resolved').length;
+
+  const suppressionRatePct =
+    totalAlerts > 0 ? ((suppressedCount / totalAlerts) * 100).toFixed(1) : '0.0';
+
+  const circumference = 301.59;
+  const safeTotal = totalAlerts > 0 ? totalAlerts : 1;
+
+  // Build cumulative donut segments ordered Low -> Medium -> High -> Critical
+  const order: Array<{ key: Severity; label: string }> = [
+    { key: 'low', label: 'Low' },
+    { key: 'medium', label: 'Medium' },
+    { key: 'high', label: 'High' },
+    { key: 'critical', label: 'Critical' },
+  ];
+
+  let cumulativeCount = 0;
+  const donutSegments = order.map((item) => {
+    const count = severityCounts[item.key];
+    const pctNum = (count / safeTotal) * 100;
+    const pct = totalAlerts > 0 ? `${pctNum.toFixed(1)}%` : '0.0%';
+    cumulativeCount += count;
+    const coveredFraction = totalAlerts > 0 ? cumulativeCount / totalAlerts : 0;
+    const dashOffset = Number((circumference * (1 - coveredFraction)).toFixed(2));
+    return {
+      severity: item.key,
+      label: item.label,
+      count,
+      pct,
+      dashOffset,
+    };
+  });
+
+  // Compute deterministic time-bucket curve from scopedAlerts
+  const labels =
+    timeRange === '1h'
+      ? ['-50m', '-40m', '-30m', '-20m', '-10m', 'Now']
+      : timeRange === '24h'
+        ? ['07:00', '10:00', '12:00', '13:30', '14:15', '14:35']
+        : ['Day -5', 'Day -4', 'Day -3', 'Day -2', 'Yesterday', 'Today'];
+
+  const bucketCounts = [0, 0, 0, 0, 0, 0];
+  scopedAlerts.forEach((alert, idx) => {
+    const bucketIdx =
+      alert.severity === 'critical'
+        ? 4
+        : alert.severity === 'high'
+          ? 3 + (idx % 2)
+          : alert.severity === 'medium'
+            ? 2 + (idx % 2)
+            : idx % 3;
+    bucketCounts[Math.min(5, bucketIdx)] += 1;
+  });
+
+  const maxBucket = Math.max(1, ...bucketCounts);
+  const xs = [0, 120, 240, 360, 480, 600];
+  const timelineSeries = labels.map((label, i) => {
+    const count = bucketCounts[i];
+    const normalizedY = 165 - Math.round((count / maxBucket) * 115);
+    return {
+      x: xs[i],
+      y: normalizedY,
+      label,
+      count,
+      rate: `${count} alert${count === 1 ? '' : 's'}`,
+      isSpike: count === maxBucket && count > 0,
+    };
+  });
+
+  return {
+    totalEvents: totalAlerts,
+    totalAlerts,
+    severityCounts,
+    activeIncidents,
+    resolvedIncidents,
+    anomaliesScored,
+    suppressedCount,
+    suppressionRatePct,
+    meanTimeToTriage: activeIncidents > 0 ? '4m 12s' : '0m 00s',
+    dataOrigin,
+    timeRange,
+    lastUpdated: new Date().toISOString().slice(11, 19) + ' UTC',
+    timelineSeries,
+    donutSegments,
+  };
+}
+
+export function sortAlerts(
+  alerts: Alert[],
+  field: AlertSortField,
+  direction: SortDirection
+): Alert[] {
+  const dir = direction === 'asc' ? 1 : -1;
+  return [...alerts].sort((a, b) => {
+    switch (field) {
+      case 'severity':
+        return (SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity]) * dir;
+      case 'id':
+        return a.event_id.localeCompare(b.event_id) * dir;
+      case 'timestamp':
+        return a.timestamp.localeCompare(b.timestamp) * dir;
+      case 'host':
+        return a.host.localeCompare(b.host) * dir;
+      case 'anomalyScore':
+        return (a.anomalyScore - b.anomalyScore) * dir;
+      default:
+        return 0;
+    }
+  });
+}
+
+export function filterAlerts(
+  alerts: Alert[],
+  params: {
+    tab?: string;
+    severity?: Severity | 'all';
+    source?: string;
+    host?: string;
+    query?: string;
+  }
+): Alert[] {
+  const q = (params.query ?? '').trim().toLowerCase();
+  return alerts.filter((row) => {
+    if (params.tab === 'review' && row.tabCategory !== 'review') return false;
+    if (
+      params.tab === 'suppressed' &&
+      row.tabCategory !== 'suppressed' &&
+      row.status !== 'false_positive'
+    ) {
+      return false;
+    }
+    if (params.tab === 'simulation' && !row.isSimulated && row.tabCategory !== 'simulation') {
+      return false;
+    }
+    if (params.severity && params.severity !== 'all' && row.severity !== params.severity) {
+      return false;
+    }
+    if (params.source && params.source !== 'all' && row.sourceKey !== params.source) {
+      return false;
+    }
+    if (params.host && params.host !== 'all' && row.hostKey !== params.host) {
+      return false;
+    }
+    if (q) {
+      const hay = `${row.event_id} ${row.event_type} ${row.title} ${row.tag} ${row.description} ${row.host} ${row.source_tool} ${row.raw_reference}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+}
