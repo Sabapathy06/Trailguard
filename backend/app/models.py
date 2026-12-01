@@ -45,6 +45,7 @@ class Alert(BaseModel):
     description: str
     status: str
     created_at: datetime
+    is_simulated: bool = Field(default=False, serialization_alias="isSimulated")
 
 
 class Incident(BaseModel):

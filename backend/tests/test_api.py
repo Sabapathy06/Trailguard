@@ -2,6 +2,7 @@ import os
 import tempfile
 import unittest
 from contextlib import redirect_stdout
+from datetime import datetime, timezone
 from io import StringIO
 from pathlib import Path
 
@@ -114,6 +115,7 @@ class TrailGuardApiTests(unittest.TestCase):
         incidents = self.client.get("/api/incidents").json()
         metrics = self.client.get("/api/metrics").json()
         self.assertEqual(alerts[0]["alert_id"], "TEST-ALT-001")
+        self.assertFalse(alerts[0]["isSimulated"])
         self.assertEqual(incidents[0]["incident_id"], "TEST-INC-001")
         self.assertEqual(metrics["total_events"], 1)
         self.assertEqual(metrics["total_alerts"], 1)
@@ -128,12 +130,28 @@ class TrailGuardApiTests(unittest.TestCase):
 
         with database_connection() as connection:
             rows = connection.execute(
-                "SELECT description, raw_reference, source_tool FROM security_events ORDER BY event_id"
+                "SELECT description, raw_reference, source_tool, timestamp "
+                "FROM security_events ORDER BY event_id"
+            ).fetchall()
+            alerts = connection.execute(
+                "SELECT description, created_at FROM alerts ORDER BY alert_id"
             ).fetchall()
         self.assertEqual(len(rows), 2)
         self.assertTrue(all("SYNTHETIC SAMPLE ONLY" in row["description"] for row in rows))
         self.assertTrue(all(row["raw_reference"].startswith("sample:") for row in rows))
         self.assertEqual({row["source_tool"] for row in rows}, {"Wazuh", "Sysmon"})
+        self.assertEqual(len(alerts), 2)
+        self.assertTrue(all("SYNTHETIC SAMPLE ONLY" in row["description"] for row in alerts))
+        now = datetime.now(timezone.utc)
+        event_times = [datetime.fromisoformat(row["timestamp"].replace("Z", "+00:00")) for row in rows]
+        alert_times = [datetime.fromisoformat(row["created_at"].replace("Z", "+00:00")) for row in alerts]
+        self.assertTrue(all((now - timestamp).total_seconds() < 60 for timestamp in event_times))
+        self.assertTrue(all((now - timestamp).total_seconds() < 60 for timestamp in alert_times))
+
+        api_alerts = self.client.get("/api/alerts").json()
+        self.assertEqual(len(api_alerts), 2)
+        self.assertTrue(all(alert["isSimulated"] for alert in api_alerts))
+        self.assertEqual(self.client.get("/api/metrics").json()["total_alerts"], 2)
 
 
 if __name__ == "__main__":

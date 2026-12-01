@@ -31,11 +31,13 @@ python -m uvicorn backend.app.main:app --host 127.0.0.1 --port 8000
 
 The database is created at `backend/data/trailguard.db` on first start. Set `TRAILGUARD_DB_PATH` to use another SQLite file. The API binds to loopback by default and allows the existing Vite development ports 3000 and 5173 for browser requests.
 
-The repository's `.env.example` already points `VITE_API_BASE_URL` at `http://localhost:8000`. If using a local frontend environment file, set:
+Vite does not load `.env.example` automatically. For local development, create a repository-root `.env.local` file (ignored by Git) with:
 
 ```dotenv
 VITE_API_BASE_URL=http://localhost:8000
 ```
+
+Restart the Vite dev server after changing the value. This localhost URL is only for a frontend running on the same machine as the API. A hosted preview needs a deployed, browser-reachable backend URL configured in that preview's build environment; pushing a diff does not deploy the API.
 
 Interactive API documentation is available at <http://127.0.0.1:8000/docs>.
 
@@ -78,7 +80,7 @@ From the repository root, run:
 python -m backend.app.sample_data
 ```
 
-This idempotently inserts two events clearly marked `SYNTHETIC SAMPLE ONLY` with `sample:` references. It does not contact or simulate Wazuh, Sysmon, or Suricata.
+This idempotently inserts two events and matching alerts clearly marked `SYNTHETIC SAMPLE ONLY` with `sample:` references. Their timestamps are refreshed when the script runs so they appear in the dashboard's recent time window. The API marks these alerts as simulated so the UI can distinguish them from real detections. It does not contact or simulate Wazuh, Sysmon, or Suricata.
 
 ## Tests
 
@@ -93,5 +95,5 @@ The tests use a temporary SQLite database and cover health, empty collection res
 ## Integration notes
 
 - The frontend can connect using its existing API client and `VITE_API_BASE_URL=http://localhost:8000`; no UI or frontend code changes are required.
-- `/api/alerts` and `/api/incidents` expose stored records and correctly start empty. This foundation currently provides no alert/incident creation or telemetry-collector endpoints.
+- `/api/alerts` and `/api/incidents` expose stored records and return empty lists when none are stored. The sample script adds synthetic alerts for preview; this foundation has no live alert generation, incident-creation, or telemetry-collector endpoints.
 - Share the endpoint contract and local base URL with Saba and Kevin when wiring their respective frontend/integration work.
