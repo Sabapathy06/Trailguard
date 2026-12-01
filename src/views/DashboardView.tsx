@@ -162,27 +162,30 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       key: 'critical' as const,
       label: 'Critical',
       dotClass: 'bg-severity-critical',
+      count: metrics.critical_alerts ?? metrics.severityCounts.critical,
     },
     {
       key: 'high' as const,
       label: 'High',
       dotClass: 'bg-severity-high',
+      count: metrics.high_alerts ?? metrics.severityCounts.high,
     },
     {
       key: 'medium' as const,
       label: 'Medium',
       dotClass: 'bg-severity-medium',
+      count: metrics.medium_alerts ?? metrics.severityCounts.medium,
     },
     {
       key: 'low' as const,
       label: 'Low',
       dotClass: 'bg-severity-low',
+      count: metrics.low_alerts ?? metrics.severityCounts.low,
     },
   ].map((meta) => {
     const seg = metrics.donutSegments.find((d) => d.severity === meta.key);
     return {
       ...meta,
-      count: metrics.severityCounts[meta.key],
       pct: seg?.pct ?? '0.0%',
       dashOffset: seg?.dashOffset ?? 301.59,
     };
@@ -354,15 +357,15 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </div>
             <div className="flex items-baseline gap-2 mb-1">
               <span className="text-[32px] leading-[40px] text-text-primary tracking-tight font-bold tabular-nums">
-                {metrics.totalAlerts.toLocaleString()}
+                {metrics.total_alerts.toLocaleString()}
               </span>
               <span className="font-mono text-[11px] font-medium text-primary">
                 {metrics.dataOrigin === 'backend' ? 'Backend' : 'Demo Sample'}
               </span>
             </div>
             <div className="pt-2 flex items-center justify-between text-text-muted font-mono text-[11px] w-full">
-              <span>Scored anomalies (&ge;70)</span>
-              <span className="text-text-secondary tabular-nums">{metrics.anomaliesScored}</span>
+              <span>Total events ({metrics.total_events.toLocaleString()})</span>
+              <span className="text-text-secondary tabular-nums">{metrics.anomaliesScored} scored</span>
             </div>
           </button>
 
@@ -374,7 +377,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           >
             <div className="flex items-center justify-between mb-3 w-full">
               <span className="text-[12px] text-text-secondary">
-                {metrics.dataOrigin === 'backend' ? 'Critical threats' : 'Critical alerts (demo)'}
+                {metrics.dataOrigin === 'backend' ? 'Critical alerts' : 'Critical alerts (demo)'}
               </span>
               <div className="w-8 h-8 rounded-lg bg-severity-critical/10 flex items-center justify-center text-severity-critical">
                 <span className="material-symbols-outlined text-[18px]">error_outline</span>
@@ -382,15 +385,15 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </div>
             <div className="flex items-baseline gap-2 mb-1">
               <span className="text-[32px] leading-[40px] text-text-primary tracking-tight font-bold tabular-nums">
-                {metrics.severityCounts.critical}
+                {metrics.critical_alerts}
               </span>
               <span className="font-mono text-[11px] font-medium text-severity-high">
-                +{metrics.severityCounts.high} High
+                +{metrics.high_alerts} High
               </span>
             </div>
             <div className="pt-2 flex items-center justify-between gap-2 text-text-muted font-mono text-[11px] w-full">
-              <span className="truncate">
-                {metrics.dataOrigin === 'backend' ? 'Triage priority' : 'Demo sample'}
+              <span className="truncate tabular-nums">
+                {metrics.medium_alerts} Med · {metrics.low_alerts} Low
               </span>
               <span className="text-severity-critical whitespace-nowrap shrink-0">View Critical &rarr;</span>
             </div>
@@ -471,7 +474,24 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </div>
           </div>
 
-          {metrics.totalAlerts === 0 ? (
+          {isLoading ? (
+            <div
+              aria-busy="true"
+              aria-label="Loading alert activity chart"
+              className="h-56 rounded-lg bg-surface-container-low animate-pulse p-4 flex flex-col justify-end gap-3"
+            >
+              <div className="flex items-end gap-3 h-36">
+                {[38, 62, 48, 82, 95, 58].map((h, i) => (
+                  <div
+                    key={i}
+                    className="flex-1 rounded-t bg-surface-container-high"
+                    style={{ height: `${h}%` }}
+                  />
+                ))}
+              </div>
+              <div className="h-3 w-full rounded bg-surface-container" />
+            </div>
+          ) : metrics.total_alerts === 0 ? (
             <div className="h-56 flex flex-col items-center justify-center gap-2 text-center bg-surface-container-low rounded-lg">
               <span className="material-symbols-outlined text-[28px] text-text-muted">
                 timeline
@@ -590,67 +610,84 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </span>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-12 items-center gap-3 my-auto">
-            <div className="sm:col-span-5 flex items-center justify-center relative">
-              <svg className="w-36 h-36 transform -rotate-90" viewBox="0 0 120 120">
-                <circle
-                  cx="60"
-                  cy="60"
-                  fill="none"
-                  r="48"
-                  stroke="var(--tg-border-subtle)"
-                  strokeWidth="12"
-                />
-                {metrics.totalAlerts > 0 &&
-                  sevBreakdown.map((seg) =>
-                    seg.count > 0 ? (
-                      <circle
-                        key={seg.key}
-                        cx="60"
-                        cy="60"
-                        fill="none"
-                        r="48"
-                        stroke={`var(--tg-severity-${seg.key})`}
-                        strokeDasharray="301.59"
-                        strokeDashoffset={seg.dashOffset}
-                        strokeLinecap="butt"
-                        strokeWidth="12"
-                      />
-                    ) : null
-                  )}
-              </svg>
-              <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none">
-                <span className="text-[20px] leading-[28px] font-bold text-text-primary tabular-nums">
-                  {metrics.totalAlerts.toLocaleString()}
-                </span>
-                <span className="font-mono text-[10px] font-semibold tracking-[0.08em] text-text-muted uppercase">
-                  alerts
-                </span>
+          {isLoading ? (
+            <div
+              aria-busy="true"
+              aria-label="Loading severity distribution"
+              className="grid grid-cols-1 sm:grid-cols-12 items-center gap-3 my-auto py-4 animate-pulse"
+            >
+              <div className="sm:col-span-5 flex items-center justify-center">
+                <div className="w-36 h-36 rounded-full border-[12px] border-surface-container-high bg-surface-container-low" />
+              </div>
+              <div className="sm:col-span-7 flex flex-col gap-2">
+                {[0, 1, 2, 3].map((i) => (
+                  <div key={i} className="h-8 rounded bg-surface-container-low" />
+                ))}
               </div>
             </div>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-12 items-center gap-3 my-auto">
+              <div className="sm:col-span-5 flex items-center justify-center relative">
+                <svg className="w-36 h-36 transform -rotate-90" viewBox="0 0 120 120">
+                  <circle
+                    cx="60"
+                    cy="60"
+                    fill="none"
+                    r="48"
+                    stroke="var(--tg-border-subtle)"
+                    strokeWidth="12"
+                  />
+                  {metrics.total_alerts > 0 &&
+                    sevBreakdown.map((seg) =>
+                      seg.count > 0 ? (
+                        <circle
+                          key={seg.key}
+                          cx="60"
+                          cy="60"
+                          fill="none"
+                          r="48"
+                          stroke={`var(--tg-severity-${seg.key})`}
+                          strokeDasharray="301.59"
+                          strokeDashoffset={seg.dashOffset}
+                          strokeLinecap="butt"
+                          strokeWidth="12"
+                        />
+                      ) : null
+                    )}
+                </svg>
+                <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none">
+                  <span className="text-[20px] leading-[28px] font-bold text-text-primary tabular-nums">
+                    {metrics.total_alerts.toLocaleString()}
+                  </span>
+                  <span className="font-mono text-[10px] font-semibold tracking-[0.08em] text-text-muted uppercase">
+                    alerts
+                  </span>
+                </div>
+              </div>
 
-            <div className="sm:col-span-7 flex flex-col gap-2 pl-0 sm:pl-2">
-              {sevBreakdown.map((row) => (
-                <button
-                  key={row.key}
-                  type="button"
-                  onClick={() => onFilterAlertsBySeverity(row.key)}
-                  className="flex items-center justify-between p-1.5 px-2.5 rounded bg-surface-container-low hover:bg-surface-hover transition-colors text-left"
-                >
-                  <div className="flex items-center gap-2">
-                    <span className={`w-2.5 h-2.5 rounded-full ${row.dotClass}`} />
-                    <span className="text-[12px] text-text-secondary">{row.label}</span>
-                  </div>
-                  <div className="flex items-center gap-2 tabular-nums">
-                    <span className="font-mono text-[11px] text-text-primary font-bold">
-                      {row.count.toLocaleString()}
-                    </span>
-                    <span className="font-mono text-[11px] text-text-muted">{row.pct}</span>
-                  </div>
-                </button>
-              ))}
+              <div className="sm:col-span-7 flex flex-col gap-2 pl-0 sm:pl-2">
+                {sevBreakdown.map((row) => (
+                  <button
+                    key={row.key}
+                    type="button"
+                    onClick={() => onFilterAlertsBySeverity(row.key)}
+                    className="flex items-center justify-between p-1.5 px-2.5 rounded bg-surface-container-low hover:bg-surface-hover transition-colors text-left"
+                  >
+                    <div className="flex items-center gap-2">
+                      <span className={`w-2.5 h-2.5 rounded-full ${row.dotClass}`} />
+                      <span className="text-[12px] text-text-secondary">{row.label}</span>
+                    </div>
+                    <div className="flex items-center gap-2 tabular-nums">
+                      <span className="font-mono text-[11px] text-text-primary font-bold">
+                        {row.count.toLocaleString()}
+                      </span>
+                      <span className="font-mono text-[11px] text-text-muted">{row.pct}</span>
+                    </div>
+                  </button>
+                ))}
+              </div>
             </div>
-          </div>
+          )}
 
           <div className="pt-3 flex items-center justify-between text-text-muted font-mono text-[11px]">
             <span>Updated {metrics.lastUpdated}</span>
@@ -687,7 +724,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </div>
 
           <div className="flex flex-col gap-2">
-            {incidents.length === 0 ? (
+            {isLoading ? (
+              [0, 1, 2].map((i) => (
+                <div key={i} className="h-16 rounded-lg bg-surface-container-low animate-pulse" />
+              ))
+            ) : incidents.length === 0 ? (
               <div className="p-6 rounded-lg bg-surface-container-low text-center font-mono text-[11px] text-text-muted">
                 No incident records currently loaded.
               </div>
@@ -777,7 +818,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </div>
 
           <div className="flex flex-col gap-2">
-            {scopedAlerts.length === 0 ? (
+            {isLoading ? (
+              [0, 1, 2].map((i) => (
+                <div key={i} className="h-20 rounded-lg bg-surface-container-low animate-pulse" />
+              ))
+            ) : scopedAlerts.length === 0 ? (
               <div className="p-6 rounded-lg bg-surface-container-low text-center font-mono text-[11px] text-text-muted">
                 No security events found within {timeRange}.
               </div>
@@ -791,16 +836,24 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                       : ev.severity === 'medium'
                         ? 'text-severity-medium'
                         : 'text-severity-low';
+                const sevBadgeClass =
+                  ev.severity === 'critical'
+                    ? 'bg-severity-critical/15 text-severity-critical'
+                    : ev.severity === 'high'
+                      ? 'bg-severity-high/15 text-severity-high'
+                      : ev.severity === 'medium'
+                        ? 'bg-severity-medium/15 text-severity-medium'
+                        : 'bg-severity-low/15 text-severity-low';
                 return (
                   <button
                     key={ev.event_id}
                     type="button"
                     onClick={() => onInspectAlert(ev.event_id)}
-                    className="p-3 rounded-lg bg-surface-container-low hover:bg-surface-hover flex items-center justify-between transition-colors text-left"
+                    className="p-3 rounded-lg bg-surface-container-low hover:bg-surface-hover flex items-start justify-between gap-2 transition-colors text-left"
                   >
-                    <div className="flex items-center gap-3 min-w-0">
+                    <div className="flex items-start gap-3 min-w-0">
                       <div
-                        className={`w-8 h-8 rounded bg-surface-container flex items-center justify-center shrink-0 ${iconWrapClass}`}
+                        className={`w-8 h-8 rounded bg-surface-container flex items-center justify-center shrink-0 mt-0.5 ${iconWrapClass}`}
                       >
                         <span className="material-symbols-outlined text-[18px]">
                           {ev.severity === 'critical'
@@ -810,10 +863,15 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                               : 'policy'}
                         </span>
                       </div>
-                      <div className="flex flex-col min-w-0">
-                        <div className="flex items-center gap-1.5">
+                      <div className="flex flex-col min-w-0 gap-0.5">
+                        <div className="flex items-center gap-1.5 flex-wrap">
                           <span className="text-[12px] text-text-primary font-medium truncate">
                             {ev.event_type}
+                          </span>
+                          <span
+                            className={`px-1.5 py-0.5 rounded font-mono text-[9px] font-bold uppercase shrink-0 ${sevBadgeClass}`}
+                          >
+                            {ev.severity}
                           </span>
                           {ev.isSimulated && (
                             <span className="px-1 py-0.5 rounded bg-secondary/15 text-secondary font-mono text-[9px] font-semibold uppercase shrink-0">
@@ -821,14 +879,18 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                             </span>
                           )}
                         </div>
+                        <p className="text-[12px] text-text-secondary line-clamp-1">
+                          {ev.description}
+                        </p>
                         <span className="font-mono text-[11px] text-text-muted truncate">
                           {ev.event_id} · {ev.host} · {ev.source_tool}
                         </span>
                       </div>
                     </div>
-                    <span className="font-mono text-[11px] text-text-muted shrink-0 pl-2">
-                      {ev.relativeTime}
-                    </span>
+                    <div className="flex flex-col items-end shrink-0 pl-2 font-mono text-[11px] tabular-nums">
+                      <span className="text-text-secondary">{ev.relativeTime}</span>
+                      <span className="text-[10px] text-text-muted">{ev.timestamp}</span>
+                    </div>
                   </button>
                 );
               })

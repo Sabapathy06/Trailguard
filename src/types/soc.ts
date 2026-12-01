@@ -98,12 +98,15 @@ export interface CorrelatedSignal {
 
 export interface Incident {
   id: string;
+  incident_id: string;
   title: string;
   shortTitle: string;
   priority: 'CRITICAL P1' | 'HIGH P2' | 'MEDIUM P3' | 'LOW P4';
   severity: Severity;
   status: IncidentStatus;
   statusLabel: string;
+  timestamp: string;
+  description: string;
   timeLabel: string;
   slaCountdown?: string;
   primaryHost: string;
@@ -138,6 +141,12 @@ export interface Incident {
 }
 
 export interface DashboardMetrics {
+  total_events: number;
+  total_alerts: number;
+  critical_alerts: number;
+  high_alerts: number;
+  medium_alerts: number;
+  low_alerts: number;
   totalEvents: number;
   totalAlerts: number;
   severityCounts: Record<Severity, number>;

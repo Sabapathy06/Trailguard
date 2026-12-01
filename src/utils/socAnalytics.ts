@@ -131,6 +131,12 @@ export function computeDashboardMetrics(
   });
 
   return {
+    total_events: totalAlerts,
+    total_alerts: totalAlerts,
+    critical_alerts: severityCounts.critical,
+    high_alerts: severityCounts.high,
+    medium_alerts: severityCounts.medium,
+    low_alerts: severityCounts.low,
     totalEvents: totalAlerts,
     totalAlerts,
     severityCounts,

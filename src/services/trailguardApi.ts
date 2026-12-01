@@ -144,8 +144,270 @@ export async function checkHealth(): Promise<SystemStatus> {
   };
 }
 
+function normalizeSeverity(val: unknown): Alert['severity'] {
+  const s = String(val ?? 'medium').toLowerCase();
+  if (s === 'critical' || s === 'high' || s === 'medium' || s === 'low') {
+    return s;
+  }
+  return 'medium';
+}
+
+function normalizeIncidentStatus(val: unknown): Incident['status'] {
+  const s = String(val ?? 'open').toLowerCase();
+  if (s === 'open' || s === 'investigating' || s === 'pending' || s === 'resolved') {
+    return s;
+  }
+  return 'open';
+}
+
+export function normalizeAlertFromApi(
+  raw: Partial<Alert> & Partial<SecurityEvent>,
+  index = 0
+): Alert {
+  const eventId = raw.event_id || raw.id || `EVT-API-${index + 1}`;
+  const severity = normalizeSeverity(raw.severity);
+  const host = raw.host || 'unknown-host';
+  const sourceTool = raw.source_tool || raw.sourceTool || 'FastAPI Sensor';
+  const eventType = raw.event_type || raw.title || 'Security Event';
+  const timestamp = raw.timestamp || new Date().toISOString().slice(0, 19).replace('T', ' ');
+  const description = raw.description || `${eventType} detected on ${host}`;
+  const rawReference = raw.raw_reference || raw.attributes?.ref || `ref:${eventId.toLowerCase()}`;
+  const sourceLower = sourceTool.toLowerCase();
+  const inferredSourceKey =
+    raw.sourceKey ||
+    (sourceLower.includes('zeek')
+      ? 'zeek'
+      : sourceLower.includes('suricata')
+        ? 'suricata'
+        : sourceLower.includes('falco') || sourceLower.includes('crowdstrike') || sourceLower.includes('edr')
+          ? 'edr'
+          : sourceLower.includes('okta') || sourceLower.includes('iam')
+            ? 'auth'
+            : 'auditd');
+
+  return {
+    id: raw.id || eventId,
+    event_id: eventId,
+    timestamp,
+    host,
+    source_tool: sourceTool,
+    event_type: eventType,
+    severity,
+    description,
+    raw_reference: rawReference,
+    relativeTime: raw.relativeTime || 'Live',
+    streamSeq: raw.streamSeq || `#${50000 + index}`,
+    title: raw.title || eventType,
+    tag: raw.tag || sourceTool,
+    hostKey: raw.hostKey || host.split('.')[0] || host,
+    sourceTool,
+    sourceKey: inferredSourceKey,
+    sourceDetail: raw.sourceDetail || `${sourceTool} · live`,
+    anomalyScore:
+      typeof raw.anomalyScore === 'number'
+        ? raw.anomalyScore
+        : severity === 'critical'
+          ? 92
+          : severity === 'high'
+            ? 81
+            : severity === 'medium'
+              ? 64
+              : 24,
+    anomalyLabel:
+      raw.anomalyLabel ||
+      (severity === 'critical'
+        ? 'High Deviation'
+        : severity === 'high'
+          ? 'Elevated'
+          : 'Baseline'),
+    tabCategory: raw.tabCategory || (severity === 'critical' || severity === 'high' ? 'review' : 'all'),
+    status: raw.status || 'active',
+    isSimulated: Boolean(raw.isSimulated),
+    dataOrigin: 'backend',
+    attributes: raw.attributes || {
+      ref: rawReference,
+      originIp: 'Pending enrichment',
+      userTarget: 'Pending enrichment',
+      targetProcess: 'Pending enrichment',
+      spawnedChild: 'Pending enrichment',
+      sessionTty: 'N/A',
+      geoLocation: 'Backend Telemetry',
+      sha256: 'Pending hash',
+    },
+    mitre: Array.isArray(raw.mitre) ? raw.mitre : [],
+    rawPayload: raw.rawPayload || (raw as Record<string, unknown>),
+  };
+}
+
+export function normalizeIncidentFromApi(raw: Partial<Incident>, index = 0): Incident {
+  const incidentId = raw.incident_id || raw.id || `INC-API-${index + 1}`;
+  const severity = normalizeSeverity(raw.severity);
+  const status = normalizeIncidentStatus(raw.status);
+  const timestamp = raw.timestamp || raw.openedAt || new Date().toISOString().slice(0, 19).replace('T', ' ') + ' UTC';
+  const title = raw.title || `${incidentId}: Security Incident`;
+  const shortTitle = raw.shortTitle || title.replace(/^INC-[^:]+:\s*/i, '');
+  const description = raw.description || raw.signalSummary || 'Correlated incident ingested from FastAPI backend.';
+  const primaryHost = raw.primaryHost || 'Pending host attribution';
+  const priorityMap: Record<Alert['severity'], Incident['priority']> = {
+    critical: 'CRITICAL P1',
+    high: 'HIGH P2',
+    medium: 'MEDIUM P3',
+    low: 'LOW P4',
+  };
+  const statusLabelMap: Record<Incident['status'], string> = {
+    open: 'OPEN',
+    investigating: 'UNDER INVESTIGATION',
+    pending: 'IN TRIAGE',
+    resolved: 'RESOLVED',
+  };
+
+  return {
+    id: raw.id || incidentId,
+    incident_id: incidentId,
+    title,
+    shortTitle,
+    priority: raw.priority || priorityMap[severity],
+    severity,
+    status,
+    statusLabel: raw.statusLabel || statusLabelMap[status],
+    timestamp,
+    description,
+    timeLabel: raw.timeLabel || timestamp,
+    slaCountdown: raw.slaCountdown,
+    primaryHost,
+    tierBadge: raw.tierBadge,
+    signalSummary: raw.signalSummary || description,
+    assignee: raw.assignee || 'Unassigned',
+    assigneeInitials: raw.assigneeInitials || '?',
+    assigneeType: raw.assigneeType || 'unassigned',
+    footerRight: raw.footerRight || 'FastAPI Synced',
+    openedAt: raw.openedAt || timestamp,
+    blastRadiusLabel: raw.blastRadiusLabel || `BLAST RADIUS: ${severity.toUpperCase()}`,
+    tactics: Array.isArray(raw.tactics) && raw.tactics.length > 0 ? raw.tactics : ['Pending MITRE Triage'],
+    vectors: Array.isArray(raw.vectors) ? raw.vectors : [],
+    isSampleData: false,
+    dataOrigin: 'backend',
+    scope: raw.scope || {
+      primaryTarget: primaryHost,
+      primaryTargetSub: 'FastAPI Telemetry Target',
+      sourceOrigin: 'FastAPI Correlation',
+      sourceOriginSub: 'Backend Sensor Feed',
+      detectedTactic: 'Pending Classification',
+      detectedTacticSub: shortTitle,
+      aiConfidence: 'Pending',
+      aiEngine: 'TrailGuard FastAPI Backend',
+    },
+    timeline: Array.isArray(raw.timeline) ? raw.timeline : [],
+    signals: Array.isArray(raw.signals) ? raw.signals : [],
+    playbookName: raw.playbookName || 'Stage Triage Playbook Proposal',
+    isolateTarget: raw.isolateTarget || `Stage ${primaryHost} Isolation`,
+    recommendation:
+      raw.recommendation ||
+      'Review correlated backend telemetry events before staging containment actions.',
+    linkedAlertId: raw.linkedAlertId || 'EVT-92810-TG',
+  };
+}
+
+export function normalizeMetricsFromApi(
+  raw: Partial<DashboardMetrics>,
+  fallbackAlerts: Alert[],
+  fallbackIncidents: Incident[],
+  timeRange: TimeRangeFilter
+): DashboardMetrics {
+  const base = computeDashboardMetrics(fallbackAlerts, fallbackIncidents, timeRange, 'backend');
+
+  const critical =
+    typeof raw.critical_alerts === 'number'
+      ? raw.critical_alerts
+      : typeof raw.severityCounts?.critical === 'number'
+        ? raw.severityCounts.critical
+        : base.critical_alerts;
+  const high =
+    typeof raw.high_alerts === 'number'
+      ? raw.high_alerts
+      : typeof raw.severityCounts?.high === 'number'
+        ? raw.severityCounts.high
+        : base.high_alerts;
+  const medium =
+    typeof raw.medium_alerts === 'number'
+      ? raw.medium_alerts
+      : typeof raw.severityCounts?.medium === 'number'
+        ? raw.severityCounts.medium
+        : base.medium_alerts;
+  const low =
+    typeof raw.low_alerts === 'number'
+      ? raw.low_alerts
+      : typeof raw.severityCounts?.low === 'number'
+        ? raw.severityCounts.low
+        : base.low_alerts;
+
+  const totalAlerts =
+    typeof raw.total_alerts === 'number'
+      ? raw.total_alerts
+      : typeof raw.totalAlerts === 'number'
+        ? raw.totalAlerts
+        : critical + high + medium + low || base.total_alerts;
+  const totalEvents =
+    typeof raw.total_events === 'number'
+      ? raw.total_events
+      : typeof raw.totalEvents === 'number'
+        ? raw.totalEvents
+        : totalAlerts;
+
+  const severityCounts: Record<Alert['severity'], number> = {
+    critical,
+    high,
+    medium,
+    low,
+  };
+
+  const circumference = 301.59;
+  const safeTotal = totalAlerts > 0 ? totalAlerts : 1;
+  const order: Array<{ key: Alert['severity']; label: string }> = [
+    { key: 'low', label: 'Low' },
+    { key: 'medium', label: 'Medium' },
+    { key: 'high', label: 'High' },
+    { key: 'critical', label: 'Critical' },
+  ];
+  let cumulative = 0;
+  const computedDonut = order.map((item) => {
+    const count = severityCounts[item.key];
+    const pctNum = (count / safeTotal) * 100;
+    cumulative += count;
+    const coveredFraction = totalAlerts > 0 ? cumulative / totalAlerts : 0;
+    return {
+      severity: item.key,
+      label: item.label,
+      count,
+      pct: totalAlerts > 0 ? `${pctNum.toFixed(1)}%` : '0.0%',
+      dashOffset: Number((circumference * (1 - coveredFraction)).toFixed(2)),
+    };
+  });
+
+  return {
+    ...base,
+    ...raw,
+    total_events: totalEvents,
+    total_alerts: totalAlerts,
+    critical_alerts: critical,
+    high_alerts: high,
+    medium_alerts: medium,
+    low_alerts: low,
+    totalEvents,
+    totalAlerts,
+    severityCounts,
+    donutSegments: Array.isArray(raw.donutSegments) && raw.donutSegments.length > 0 ? raw.donutSegments : computedDonut,
+    timelineSeries:
+      Array.isArray(raw.timelineSeries) && raw.timelineSeries.length > 0
+        ? raw.timelineSeries
+        : base.timelineSeries,
+    dataOrigin: 'backend',
+    timeRange,
+  };
+}
+
 export async function fetchAlerts(): Promise<ApiResult<Alert[]>> {
-  const res = await fetchJsonWithTimeout<Alert[]>('/api/alerts');
+  const res = await fetchJsonWithTimeout<Array<Partial<Alert> & Partial<SecurityEvent>>>('/api/alerts');
   if (!res.ok) {
     return {
       data: INITIAL_ALERTS,
@@ -154,15 +416,16 @@ export async function fetchAlerts(): Promise<ApiResult<Alert[]>> {
       error: res.error,
     };
   }
+  const rows = Array.isArray(res.data) ? res.data : [];
   return {
-    data: res.data.map((a) => ({ ...a, dataOrigin: 'backend' })),
+    data: rows.map((a, idx) => normalizeAlertFromApi(a, idx)),
     dataOrigin: 'backend',
     connectionState: 'connected',
   };
 }
 
 export async function fetchIncidents(): Promise<ApiResult<Incident[]>> {
-  const res = await fetchJsonWithTimeout<Incident[]>('/api/incidents');
+  const res = await fetchJsonWithTimeout<Array<Partial<Incident>>>('/api/incidents');
   if (!res.ok) {
     return {
       data: INITIAL_INCIDENTS,
@@ -171,8 +434,9 @@ export async function fetchIncidents(): Promise<ApiResult<Incident[]>> {
       error: res.error,
     };
   }
+  const rows = Array.isArray(res.data) ? res.data : [];
   return {
-    data: res.data.map((inc) => ({ ...inc, dataOrigin: 'backend', isSampleData: false })),
+    data: rows.map((inc, idx) => normalizeIncidentFromApi(inc, idx)),
     dataOrigin: 'backend',
     connectionState: 'connected',
   };
@@ -183,7 +447,9 @@ export async function fetchMetrics(
   fallbackIncidents: Incident[],
   timeRange: TimeRangeFilter
 ): Promise<ApiResult<DashboardMetrics>> {
-  const res = await fetchJsonWithTimeout<DashboardMetrics>(`/api/metrics?range=${timeRange}`);
+  const res = await fetchJsonWithTimeout<Partial<DashboardMetrics>>(
+    `/api/metrics?range=${timeRange}`
+  );
   if (!res.ok) {
     return {
       data: computeDashboardMetrics(fallbackAlerts, fallbackIncidents, timeRange, 'sample'),
@@ -193,7 +459,7 @@ export async function fetchMetrics(
     };
   }
   return {
-    data: { ...res.data, dataOrigin: 'backend' },
+    data: normalizeMetricsFromApi(res.data, fallbackAlerts, fallbackIncidents, timeRange),
     dataOrigin: 'backend',
     connectionState: 'connected',
   };

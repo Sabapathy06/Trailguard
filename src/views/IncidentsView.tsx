@@ -6,6 +6,8 @@ interface IncidentsViewProps {
   selectedIncidentId: string;
   systemStatus: SystemStatus;
   dataOrigin: DataOrigin;
+  isLoading?: boolean;
+  apiError?: string | null;
   onSelectIncident: (id: string) => void;
   onCreateIncident: (payload: {
     shortTitle: string;
@@ -28,6 +30,8 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
   selectedIncidentId,
   systemStatus,
   dataOrigin,
+  isLoading = false,
+  apiError = null,
   onSelectIncident,
   onCreateIncident,
   onUpdateIncidentStatus,
@@ -58,7 +62,7 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
       if (assigneeFilter !== 'all' && inc.assigneeType !== assigneeFilter) return false;
       if (activeVector && !inc.vectors.includes(activeVector)) return false;
       if (q) {
-        const hay = `${inc.id} ${inc.title} ${inc.primaryHost} ${inc.tactics.join(' ')}`.toLowerCase();
+        const hay = `${inc.incident_id} ${inc.id} ${inc.title} ${inc.description} ${inc.primaryHost} ${inc.tactics.join(' ')}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -148,6 +152,30 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Backend Disconnected / Error Notice */}
+      {(apiError || systemStatus.connectionState !== 'connected') && (
+        <div className="mb-4 p-3 rounded-lg bg-surface-card border border-severity-medium/25 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="material-symbols-outlined text-severity-medium text-[18px] shrink-0">
+              cloud_off
+            </span>
+            <span className="font-mono text-[11px] text-severity-medium truncate">
+              {apiError
+                ? `Failed to fetch live incidents (${apiError}). Showing labelled demo dossiers.`
+                : 'FastAPI backend disconnected — showing labelled demo incident dossiers (not live incidents).'}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={onRefreshIncidents}
+            className="flex items-center gap-1 px-2.5 py-1 rounded bg-primary text-on-primary font-mono text-[11px] font-semibold hover:bg-secondary transition-colors self-start sm:self-auto shrink-0"
+          >
+            <span className="material-symbols-outlined text-[14px]">refresh</span>
+            <span>Retry</span>
+          </button>
+        </div>
+      )}
 
       {/* Filter Control Strip */}
       <div className="flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-3 p-3 bg-surface-card border border-border-subtle/70 rounded-lg mb-5">
@@ -276,7 +304,48 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
           </div>
 
           <div className="flex flex-col gap-2">
-            {filteredIncidents.length === 0 ? (
+            {isLoading ? (
+              [0, 1, 2].map((idx) => (
+                <div
+                  key={idx}
+                  aria-busy="true"
+                  aria-label="Loading incident dossiers"
+                  className="h-36 rounded-lg bg-surface-card border border-border-subtle/70 p-3.5 animate-pulse flex flex-col justify-between"
+                >
+                  <div className="h-4 w-32 rounded bg-surface-container-high" />
+                  <div className="h-5 w-3/4 rounded bg-surface-container-high" />
+                  <div className="h-3 w-full rounded bg-surface-container-low" />
+                </div>
+              ))
+            ) : incidents.length === 0 ? (
+              <div className="p-8 rounded-lg bg-surface-card border border-border-subtle/70 text-center flex flex-col items-center gap-2">
+                <span className="material-symbols-outlined text-[30px] text-text-muted">
+                  verified_user
+                </span>
+                <p className="text-[13px] font-medium text-text-primary">
+                  No security incidents reported
+                </p>
+                <p className="text-[12px] text-text-muted">
+                  The active incident queue returned 0 dossiers.
+                </p>
+                <div className="flex items-center gap-2 mt-1">
+                  <button
+                    type="button"
+                    onClick={onRefreshIncidents}
+                    className="px-3 py-1 rounded bg-surface-container text-text-primary font-mono text-[11px] hover:bg-surface-hover"
+                  >
+                    Retry Sync
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowCreateModal(true)}
+                    className="px-3 py-1 rounded bg-primary text-on-primary font-mono text-[11px] font-semibold"
+                  >
+                    Create Manual Incident
+                  </button>
+                </div>
+              </div>
+            ) : filteredIncidents.length === 0 ? (
               <div className="p-8 rounded-lg bg-surface-card text-center flex flex-col items-center gap-2">
                 <span className="material-symbols-outlined text-[28px] text-text-muted">
                   inbox
@@ -360,6 +429,12 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
                     <h2 className="text-[15px] leading-snug font-semibold text-text-primary tracking-tight mt-1">
                       {inc.title}
                     </h2>
+                    <p className="text-[12px] text-text-secondary line-clamp-2 mt-1">
+                      {inc.description}
+                    </p>
+                    <div className="mt-1 font-mono text-[10px] text-text-muted tabular-nums">
+                      {inc.incident_id} · {inc.timestamp}
+                    </div>
 
                     <div className="flex items-center gap-2 mt-2 text-text-secondary font-mono text-[11px] flex-wrap">
                       <div className="flex items-center gap-1 text-text-primary font-medium">
@@ -420,7 +495,17 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
         </section>
 
         {/* RIGHT PANEL: Incident Detail & Investigation Dossier (7 cols) */}
-        {activeIncident && (
+        {isLoading ? (
+          <section
+            aria-busy="true"
+            aria-label="Loading incident investigation dossier"
+            className="lg:col-span-7 rounded-lg bg-surface-card border border-border-subtle/70 p-5 animate-pulse flex flex-col gap-4"
+          >
+            <div className="h-6 w-56 rounded bg-surface-container-high" />
+            <div className="h-24 w-full rounded bg-surface-container-low" />
+            <div className="h-44 w-full rounded bg-surface-container-low" />
+          </section>
+        ) : activeIncident && (
           <section
             aria-label="Incident Investigation Dossier"
             className="lg:col-span-7 flex flex-col gap-3"
@@ -432,10 +517,10 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
                   <div className="flex flex-col">
                     <div className="flex items-center gap-2 flex-wrap">
                       <span className="font-mono text-[13px] text-primary font-bold">
-                        {activeIncident.id}
+                        {activeIncident.incident_id || activeIncident.id}
                       </span>
-                      <span className="font-mono text-[11px] text-text-muted">
-                        {activeIncident.openedAt}
+                      <span className="font-mono text-[11px] text-text-muted tabular-nums">
+                        {activeIncident.timestamp}
                       </span>
                       <span className="px-2 py-0.5 rounded-full bg-severity-critical/15 text-severity-critical font-mono text-[10px] font-semibold border border-severity-critical/30">
                         {activeIncident.blastRadiusLabel}
@@ -444,6 +529,9 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
                     <h2 className="text-[20px] leading-[28px] text-text-primary font-semibold tracking-tight mt-1">
                       {activeIncident.shortTitle}
                     </h2>
+                    <p className="text-[13px] text-text-secondary mt-1">
+                      {activeIncident.description}
+                    </p>
                   </div>
 
                   <div className="flex flex-col items-start sm:items-end gap-1">

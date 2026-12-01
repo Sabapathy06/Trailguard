@@ -505,12 +505,16 @@ export const INITIAL_ALERTS: Alert[] = [
 export const INITIAL_INCIDENTS: Incident[] = [
   {
     id: 'INC-2025-0891',
+    incident_id: 'INC-2025-0891',
     title: 'INC-2025-0891: Distributed Brute Force & Kerberoasting',
     shortTitle: 'Distributed Brute Force & Kerberoasting Campaign',
     priority: 'CRITICAL P1',
     severity: 'critical',
     status: 'investigating',
     statusLabel: 'UNDER INVESTIGATION',
+    timestamp: '2025-05-18 14:10:02 UTC',
+    description:
+      'High-frequency Kerberos TGS-REQ SPN sweep combined with LSASS memory read and Pass-the-Ticket RPC traffic targeting AD-DC01.',
     timeLabel: '18m left',
     slaCountdown: '18m left',
     primaryHost: 'AD-DC01.corp.internal',
@@ -620,12 +624,16 @@ export const INITIAL_INCIDENTS: Incident[] = [
   },
   {
     id: 'INC-2025-0889',
+    incident_id: 'INC-2025-0889',
     title: 'INC-2025-0889: Suspicious Outbound C2 Beaconing',
     shortTitle: 'Suspicious Outbound C2 Beaconing Channel',
     priority: 'HIGH P2',
     severity: 'high',
     status: 'open',
     statusLabel: 'OPEN',
+    timestamp: '2025-05-18 13:54:12 UTC',
+    description:
+      'DMZ reverse proxy exhibiting periodic 60s HTTPS JA3 beacon intervals toward flagged external endpoint 194.26.29.112.',
     timeLabel: '42m ago',
     primaryHost: 'prod-api-gw-node-03',
     signalSummary: 'IP: 194.26.29.112 (Beacon Pattern)',
@@ -697,12 +705,16 @@ export const INITIAL_INCIDENTS: Incident[] = [
   },
   {
     id: 'INC-2025-0884',
+    incident_id: 'INC-2025-0884',
     title: 'INC-2025-0884: Kubernetes ServiceAccount Token Read',
     shortTitle: 'Kubernetes ServiceAccount Token Read Anomaly',
     priority: 'HIGH P2',
     severity: 'high',
     status: 'pending',
     statusLabel: 'IN TRIAGE',
+    timestamp: '2025-05-18 13:20:44 UTC',
+    description:
+      'Non-standard container process in payment-vault namespace read projected Kubernetes ServiceAccount JWT mount.',
     timeLabel: '1h 14m ago',
     primaryHost: 'eks-cluster-useast1-core',
     signalSummary: 'Namespace: payment-vault',
@@ -764,12 +776,16 @@ export const INITIAL_INCIDENTS: Incident[] = [
   },
   {
     id: 'INC-2025-0879',
+    incident_id: 'INC-2025-0879',
     title: 'INC-2025-0879: Mass S3 Bucket Permission Modification',
     shortTitle: 'Mass S3 Bucket Permission Modification',
     priority: 'MEDIUM P3',
     severity: 'medium',
     status: 'resolved',
     statusLabel: 'RESOLVED',
+    timestamp: '2025-05-18 11:12:00 UTC',
+    description:
+      'Batch PutBucketPolicy update across 18 cold-storage buckets verified against signed Terraform OIDC deployment CHG-9921.',
     timeLabel: '3h ago',
     primaryHost: 'tg-archive-cold-storage',
     signalSummary: 'Approved Terraform Run',

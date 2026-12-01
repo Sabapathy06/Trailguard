@@ -12,6 +12,7 @@ import {
   checkHealth,
   fetchAlerts,
   fetchIncidents,
+  fetchMetrics,
   getApiBaseUrl,
   ingestEvent,
   setRuntimeApiBaseUrl,
@@ -19,6 +20,7 @@ import {
 import {
   AlertEvent,
   AuditEntry,
+  DashboardMetrics,
   DataOrigin,
   Incident,
   IncidentStatus,
@@ -98,6 +100,7 @@ export default function App() {
 
   const [alerts, setAlerts] = useState<AlertEvent[]>(INITIAL_ALERTS);
   const [incidents, setIncidents] = useState<Incident[]>(INITIAL_INCIDENTS);
+  const [backendMetrics, setBackendMetrics] = useState<DashboardMetrics | null>(null);
   const [responseQueue, setResponseQueue] =
     useState<ResponseQueueItem[]>(INITIAL_RESPONSE_QUEUE);
   const [auditLog, setAuditLog] = useState<AuditEntry[]>(INITIAL_AUDIT_LOG);
@@ -133,50 +136,58 @@ export default function App() {
     []
   );
 
-  const synchronizeFromBackend = useCallback(async (showNotification = false) => {
-    setIsLoading(true);
-    try {
-      const [health, alertsRes, incidentsRes] = await Promise.all([
-        checkHealth(),
-        fetchAlerts(),
-        fetchIncidents(),
-      ]);
+  const synchronizeFromBackend = useCallback(
+    async (showNotification = false, rangeOverride: TimeRangeFilter = '7d') => {
+      setIsLoading(true);
+      try {
+        const [health, alertsRes, incidentsRes] = await Promise.all([
+          checkHealth(),
+          fetchAlerts(),
+          fetchIncidents(),
+        ]);
 
-      setSystemStatus(health);
-      setAlerts(alertsRes.data);
-      setIncidents(incidentsRes.data);
+        const metricsRes = await fetchMetrics(alertsRes.data, incidentsRes.data, rangeOverride);
 
-      const resolvedOrigin: DataOrigin =
-        health.connectionState === 'connected' && alertsRes.dataOrigin === 'backend'
-          ? 'backend'
-          : 'sample';
-      setDataOrigin(resolvedOrigin);
-      setApiError(alertsRes.error ?? incidentsRes.error ?? null);
+        setSystemStatus(health);
+        setAlerts(alertsRes.data);
+        setIncidents(incidentsRes.data);
+        setBackendMetrics(metricsRes.dataOrigin === 'backend' ? metricsRes.data : null);
 
-      if (showNotification) {
-        if (health.connectionState === 'connected') {
-          pushToast(`Connected to FastAPI backend (${health.latencyMs}ms).`, 'primary');
-          addAudit('Verified FastAPI /health telemetry bridge', health.apiBaseUrl, 'SUCCESS');
-        } else {
-          pushToast(
-            `Backend ${health.connectionState}; using labelled sample data.`,
-            health.connectionState === 'unavailable' ? 'warning' : 'info'
-          );
+        const resolvedOrigin: DataOrigin =
+          health.connectionState === 'connected' && alertsRes.dataOrigin === 'backend'
+            ? 'backend'
+            : 'sample';
+        setDataOrigin(resolvedOrigin);
+        setApiError(alertsRes.error ?? incidentsRes.error ?? metricsRes.error ?? null);
+
+        if (showNotification) {
+          if (health.connectionState === 'connected') {
+            pushToast(`Connected to FastAPI backend (${health.latencyMs}ms).`, 'primary');
+            addAudit('Verified FastAPI /health telemetry bridge', health.apiBaseUrl, 'SUCCESS');
+          } else {
+            pushToast(
+              `Backend ${health.connectionState}; using labelled sample data.`,
+              health.connectionState === 'unavailable' ? 'warning' : 'info'
+            );
+          }
         }
+      } finally {
+        setIsLoading(false);
       }
-    } finally {
-      setIsLoading(false);
-    }
-  }, [addAudit, pushToast]);
+    },
+    [addAudit, pushToast]
+  );
 
   useEffect(() => {
-    void synchronizeFromBackend(false);
+    void synchronizeFromBackend(false, '7d');
   }, [synchronizeFromBackend]);
 
-  const dashboardMetrics = useMemo(
-    () => computeDashboardMetrics(alerts, incidents, dashboardTimeRange, dataOrigin),
-    [alerts, incidents, dashboardTimeRange, dataOrigin]
-  );
+  const dashboardMetrics = useMemo(() => {
+    if (backendMetrics && dataOrigin === 'backend' && backendMetrics.timeRange === dashboardTimeRange) {
+      return backendMetrics;
+    }
+    return computeDashboardMetrics(alerts, incidents, dashboardTimeRange, dataOrigin);
+  }, [backendMetrics, alerts, incidents, dashboardTimeRange, dataOrigin]);
 
   const handleSimulateIngest = async (customScenario?: {
     title: string;
@@ -339,6 +350,7 @@ export default function App() {
   }) => {
     const idNum = 892 + incidents.length;
     const newId = `INC-2025-0${idNum}`;
+    const nowTimestamp = new Date().toISOString().slice(0, 19).replace('T', ' ') + ' UTC';
     const priorityMap: Record<Severity, Incident['priority']> = {
       critical: 'CRITICAL P1',
       high: 'HIGH P2',
@@ -347,12 +359,15 @@ export default function App() {
     };
     const newIncident: Incident = {
       id: newId,
+      incident_id: newId,
       title: `${newId}: ${payload.shortTitle}`,
       shortTitle: payload.shortTitle,
       priority: priorityMap[payload.severity],
       severity: payload.severity,
       status: 'open',
       statusLabel: 'OPEN',
+      timestamp: nowTimestamp,
+      description: `Manual analyst triage case targeting ${payload.primaryHost} under ${payload.tactic}.`,
       timeLabel: 'Just now',
       primaryHost: payload.primaryHost,
       signalSummary: '1 manual signal / 1 host',
@@ -518,11 +533,20 @@ export default function App() {
               isLoading={isLoading}
               apiError={apiError}
               timeRange={dashboardTimeRange}
-              onChangeTimeRange={setDashboardTimeRange}
+              onChangeTimeRange={(range) => {
+                setDashboardTimeRange(range);
+                if (dataOrigin === 'backend') {
+                  void fetchMetrics(alerts, incidents, range).then((res) => {
+                    if (res.dataOrigin === 'backend') {
+                      setBackendMetrics(res.data);
+                    }
+                  });
+                }
+              }}
               bannerDismissed={bannerDismissed}
               onDismissBanner={() => setBannerDismissed(true)}
-              onReconnectApi={() => void synchronizeFromBackend(true)}
-              onRefreshTelemetry={() => void synchronizeFromBackend(true)}
+              onReconnectApi={() => void synchronizeFromBackend(true, dashboardTimeRange)}
+              onRefreshTelemetry={() => void synchronizeFromBackend(true, dashboardTimeRange)}
               onNavigate={setActiveSection}
               onFilterAlertsBySeverity={(sev) => {
                 setAlertSearchQuery('');
@@ -557,6 +581,7 @@ export default function App() {
                 setActiveSection('ai-investigation');
               }}
               onQuickAction={handleAlertQuickAction}
+              onRetry={() => void synchronizeFromBackend(true)}
               onToast={pushToast}
             />
           )}
@@ -567,6 +592,8 @@ export default function App() {
               selectedIncidentId={selectedIncidentId}
               systemStatus={systemStatus}
               dataOrigin={dataOrigin}
+              isLoading={isLoading}
+              apiError={apiError}
               onSelectIncident={setSelectedIncidentId}
               onCreateIncident={handleCreateManualIncident}
               onUpdateIncidentStatus={handleUpdateIncidentStatus}
@@ -618,9 +645,11 @@ export default function App() {
               selectedEventId={selectedInvestigationId}
               alerts={alerts}
               systemStatus={systemStatus}
+              apiError={apiError}
               onSelectEventId={setSelectedInvestigationId}
               onAnalyzeEvent={handleAnalyzeEvent}
               onAnalystAction={handleAiAnalystAction}
+              onRetry={() => void synchronizeFromBackend(true)}
             />
           )}
 

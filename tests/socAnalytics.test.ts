@@ -7,7 +7,16 @@ import {
   filterAlertsByTimeRange,
   sortAlerts,
 } from '../src/utils/socAnalytics';
-import { analyzeEvent, checkHealth, fetchAlerts, setRuntimeApiBaseUrl } from '../src/services/trailguardApi';
+import {
+  analyzeEvent,
+  checkHealth,
+  fetchAlerts,
+  fetchMetrics,
+  normalizeAlertFromApi,
+  normalizeIncidentFromApi,
+  normalizeMetricsFromApi,
+  setRuntimeApiBaseUrl,
+} from '../src/services/trailguardApi';
 
 test('filterAlertsByTimeRange filters alerts by 1h, 24h, and 7d correctly', () => {
   const oneHour = filterAlertsByTimeRange(INITIAL_ALERTS, '1h');
@@ -19,9 +28,15 @@ test('filterAlertsByTimeRange filters alerts by 1h, 24h, and 7d correctly', () =
   assert.equal(sevenDays.length, INITIAL_ALERTS.length);
 });
 
-test('computeDashboardMetrics computes severity counts and incident counts dynamically', () => {
+test('computeDashboardMetrics computes severity counts, snake_case fields, and incident counts dynamically', () => {
   const metrics7d = computeDashboardMetrics(INITIAL_ALERTS, INITIAL_INCIDENTS, '7d', 'sample');
   assert.equal(metrics7d.totalAlerts, INITIAL_ALERTS.length);
+  assert.equal(metrics7d.total_events, INITIAL_ALERTS.length);
+  assert.equal(metrics7d.total_alerts, INITIAL_ALERTS.length);
+  assert.equal(metrics7d.critical_alerts, 2);
+  assert.equal(metrics7d.high_alerts, 2);
+  assert.equal(metrics7d.medium_alerts, 2);
+  assert.equal(metrics7d.low_alerts, 3);
   assert.equal(metrics7d.severityCounts.critical, 2);
   assert.equal(metrics7d.severityCounts.high, 2);
   assert.equal(metrics7d.severityCounts.medium, 2);
@@ -33,8 +48,18 @@ test('computeDashboardMetrics computes severity counts and incident counts dynam
 
   const emptyMetrics = computeDashboardMetrics([], [], '24h', 'sample');
   assert.equal(emptyMetrics.totalAlerts, 0);
+  assert.equal(emptyMetrics.total_alerts, 0);
+  assert.equal(emptyMetrics.critical_alerts, 0);
   assert.equal(emptyMetrics.activeIncidents, 0);
   assert.equal(emptyMetrics.suppressionRatePct, '0.0');
+});
+
+test('INITIAL_INCIDENTS satisfy backend Incident schema with incident_id, timestamp, and description', () => {
+  for (const inc of INITIAL_INCIDENTS) {
+    assert.ok(inc.incident_id.startsWith('INC-'));
+    assert.ok(inc.timestamp.length > 0);
+    assert.ok(inc.description.length > 10);
+  }
 });
 
 test('sortAlerts sorts cleanly by severity, anomalyScore, and host', () => {
@@ -59,6 +84,58 @@ test('filterAlerts matches raw_reference, event_id, severity, and simulation tab
   assert.equal(simOnly[0].isSimulated, true);
 });
 
+test('API normalizers hydrate sparse FastAPI JSON payloads safely into full UI records', () => {
+  const minimalAlert = normalizeAlertFromApi({
+    event_id: 'EVT-LIVE-101',
+    timestamp: '2025-05-19 10:00:00',
+    host: 'edge-proxy-01.corp',
+    source_tool: 'Zeek Network',
+    event_type: 'Anomalous TLS Beacon',
+    severity: 'high',
+    description: 'Outbound TLS beacon on non-standard port',
+    status: 'active',
+  });
+  assert.equal(minimalAlert.event_id, 'EVT-LIVE-101');
+  assert.equal(minimalAlert.dataOrigin, 'backend');
+  assert.equal(minimalAlert.sourceKey, 'zeek');
+  assert.equal(minimalAlert.hostKey, 'edge-proxy-01');
+  assert.equal(minimalAlert.attributes.originIp, 'Pending enrichment');
+
+  const minimalIncident = normalizeIncidentFromApi({
+    incident_id: 'INC-LIVE-01',
+    title: 'Suspicious Root Shell on Bastion',
+    severity: 'critical',
+    status: 'open',
+    timestamp: '2025-05-19 10:05:00 UTC',
+    description: 'Unscheduled privilege escalation from external SSH hop',
+  });
+  assert.equal(minimalIncident.id, 'INC-LIVE-01');
+  assert.equal(minimalIncident.incident_id, 'INC-LIVE-01');
+  assert.equal(minimalIncident.priority, 'CRITICAL P1');
+  assert.equal(minimalIncident.statusLabel, 'OPEN');
+  assert.equal(minimalIncident.dataOrigin, 'backend');
+
+  const minimalMetrics = normalizeMetricsFromApi(
+    {
+      total_events: 120,
+      total_alerts: 14,
+      critical_alerts: 2,
+      high_alerts: 4,
+      medium_alerts: 5,
+      low_alerts: 3,
+    },
+    INITIAL_ALERTS,
+    INITIAL_INCIDENTS,
+    '24h'
+  );
+  assert.equal(minimalMetrics.total_events, 120);
+  assert.equal(minimalMetrics.total_alerts, 14);
+  assert.equal(minimalMetrics.critical_alerts, 2);
+  assert.equal(minimalMetrics.severityCounts.high, 4);
+  assert.equal(minimalMetrics.dataOrigin, 'backend');
+  assert.equal(minimalMetrics.donutSegments.length, 4);
+});
+
 test('trailguardApi falls back gracefully to labelled sample data when unconfigured or unavailable', async () => {
   setRuntimeApiBaseUrl('');
   const healthUnconfigured = await checkHealth();
@@ -69,6 +146,11 @@ test('trailguardApi falls back gracefully to labelled sample data when unconfigu
   assert.equal(alertsRes.dataOrigin, 'sample');
   assert.equal(alertsRes.connectionState, 'disconnected');
   assert.equal(alertsRes.data.length, INITIAL_ALERTS.length);
+
+  const metricsRes = await fetchMetrics(INITIAL_ALERTS, INITIAL_INCIDENTS, '7d');
+  assert.equal(metricsRes.dataOrigin, 'sample');
+  assert.equal(metricsRes.connectionState, 'disconnected');
+  assert.equal(metricsRes.data.total_alerts, INITIAL_ALERTS.length);
 
   setRuntimeApiBaseUrl('http://127.0.0.1:59999');
   const healthUnavailable = await checkHealth();

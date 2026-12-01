@@ -28,6 +28,7 @@ interface AlertsViewProps {
   onSimulateIngest: () => void;
   onInspectAlert: (alertId: string) => void;
   onQuickAction: (alertId: string, action: 'isolate' | 'revoke' | 'false_positive') => void;
+  onRetry?: () => void;
   onToast: (message: string, tone?: 'primary' | 'warning' | 'critical' | 'info') => void;
 }
 
@@ -44,6 +45,7 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
   onSimulateIngest,
   onInspectAlert,
   onQuickAction,
+  onRetry,
   onToast,
 }) => {
   const [activeTab, setActiveTab] = useState<AlertTab>('all');
@@ -295,16 +297,28 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
             </p>
           </div>
         </div>
-        <button
-          type="button"
-          onClick={onToggleAutoRefresh}
-          className="hidden sm:flex items-center gap-1.5 font-mono text-[11px] text-text-muted hover:text-text-primary px-2 py-1 rounded bg-surface-container-low shrink-0"
-        >
-          <span>Polling:</span>
-          <span className={`font-semibold ${autoRefresh ? 'text-primary' : 'text-text-muted'}`}>
-            {autoRefresh ? 'ACTIVE' : 'PAUSED'}
-          </span>
-        </button>
+        <div className="flex items-center gap-2 shrink-0">
+          {onRetry && (apiError || dataOrigin !== 'backend') && (
+            <button
+              type="button"
+              onClick={onRetry}
+              className="flex items-center gap-1 px-2.5 py-1 rounded bg-primary text-on-primary font-mono text-[11px] font-semibold hover:bg-secondary transition-colors"
+            >
+              <span className="material-symbols-outlined text-[14px]">refresh</span>
+              <span>Retry</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onToggleAutoRefresh}
+            className="hidden sm:flex items-center gap-1.5 font-mono text-[11px] text-text-muted hover:text-text-primary px-2 py-1 rounded bg-surface-container-low shrink-0"
+          >
+            <span>Polling:</span>
+            <span className={`font-semibold ${autoRefresh ? 'text-primary' : 'text-text-muted'}`}>
+              {autoRefresh ? 'ACTIVE' : 'PAUSED'}
+            </span>
+          </button>
+        </div>
       </div>
 
       {/* KPI Metric Cluster (Calculated from live alerts state) */}
@@ -350,9 +364,9 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
             </span>
             <span className="font-mono text-[11px] text-text-muted">priority</span>
           </div>
-          <div className="mt-1 flex items-center gap-1 font-mono text-[11px] text-severity-high">
-            <span>{criticalCount} Critical</span>
-            <span className="text-text-muted">· {highCount} High requiring review</span>
+          <div className="mt-1 flex items-center gap-1 font-mono text-[11px] text-severity-high flex-wrap">
+            <span className="whitespace-nowrap">{criticalCount} Critical</span>
+            <span className="text-text-muted whitespace-nowrap">· {highCount} High</span>
           </div>
         </div>
 
@@ -788,14 +802,17 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
                                 SIMULATED
                               </span>
                             )}
-                            {row.status === 'proposal_staged' && (
+                            {row.status === 'proposal_staged' ? (
                               <span className="px-1.5 py-0.5 bg-severity-high/20 text-severity-high text-[10px] font-mono rounded shrink-0">
                                 SOAR STAGED
                               </span>
-                            )}
-                            {row.status === 'false_positive' && (
+                            ) : row.status === 'false_positive' ? (
                               <span className="px-1.5 py-0.5 bg-surface-container-high text-text-muted text-[10px] font-mono rounded shrink-0">
                                 SUPPRESSED
+                              </span>
+                            ) : (
+                              <span className="px-1.5 py-0.5 bg-surface-container text-text-secondary text-[10px] font-mono rounded shrink-0 uppercase">
+                                {row.status}
                               </span>
                             )}
                           </div>
