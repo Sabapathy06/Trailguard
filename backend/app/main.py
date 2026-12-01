@@ -78,7 +78,10 @@ def list_alerts() -> list[dict[str, Any]]:
             "SELECT alert_id, event_id, title, severity, description, status, created_at "
             "FROM alerts ORDER BY created_at DESC, alert_id"
         ).fetchall()
-    return [dict(row) for row in rows]
+    alerts = [dict(row) for row in rows]
+    for alert in alerts:
+        alert["is_simulated"] = alert["description"].startswith("SYNTHETIC SAMPLE ONLY")
+    return alerts
 
 
 @app.get("/api/incidents", response_model=list[Incident])
