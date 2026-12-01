@@ -47,6 +47,17 @@ class TrailGuardApiTests(unittest.TestCase):
         self.assertEqual(self.client.get("/api/alerts").json(), [])
         self.assertEqual(self.client.get("/api/incidents").json(), [])
 
+    def test_render_frontend_origin_is_allowed_by_cors(self) -> None:
+        response = self.client.get(
+            "/health",
+            headers={"Origin": "https://trailguard-frontend.onrender.com"},
+        )
+
+        self.assertEqual(
+            response.headers["access-control-allow-origin"],
+            "https://trailguard-frontend.onrender.com",
+        )
+
     def test_ingest_validation_and_duplicate_handling(self) -> None:
         response = self.client.post("/api/events/ingest", json=self.sample_event())
         self.assertEqual(response.status_code, 201)
