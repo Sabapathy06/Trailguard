@@ -47,6 +47,9 @@ import {
 } from './views/OperationsViews';
 
 const INITIAL_SYSTEM_STATUS: SystemStatus = {
+  service_name: 'TrailGuard FastAPI Backend',
+  connection_status: 'disconnected',
+  last_updated: 'Pending initial check',
   connectionState: 'disconnected',
   apiBaseUrl: getApiBaseUrl() || 'Not configured (Sample fallback active)',
   latencyMs: null,

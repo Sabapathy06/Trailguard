@@ -87,10 +87,14 @@ async function fetchJsonWithTimeout<T>(
 
 export async function checkHealth(): Promise<SystemStatus> {
   const baseUrl = getApiBaseUrl();
-  const checkedAt = new Date().toISOString().slice(11, 19) + ' UTC';
+  const isoTimestamp = new Date().toISOString();
+  const checkedAt = isoTimestamp.slice(11, 19) + ' UTC';
 
   if (!baseUrl) {
     return {
+      service_name: 'TrailGuard FastAPI Backend',
+      connection_status: 'disconnected',
+      last_updated: isoTimestamp,
       connectionState: 'disconnected',
       apiBaseUrl: 'Not configured (Demo fallback active)',
       latencyMs: null,
@@ -107,12 +111,19 @@ export async function checkHealth(): Promise<SystemStatus> {
     };
   }
 
-  const res = await fetchJsonWithTimeout<{ status?: string; services?: Record<string, string> }>(
-    '/health'
-  );
+  const res = await fetchJsonWithTimeout<{
+    status?: string;
+    service_name?: string;
+    connection_status?: BackendConnectionState;
+    last_updated?: string;
+    services?: Record<string, string>;
+  }>('/health');
 
   if (!res.ok) {
     return {
+      service_name: 'TrailGuard FastAPI Backend',
+      connection_status: 'disconnected',
+      last_updated: isoTimestamp,
       connectionState: 'disconnected',
       apiBaseUrl: baseUrl,
       latencyMs: null,
@@ -128,12 +139,18 @@ export async function checkHealth(): Promise<SystemStatus> {
     };
   }
 
+  const serviceName = res.data?.service_name || 'TrailGuard FastAPI Backend';
+  const lastUpdated = res.data?.last_updated || isoTimestamp;
+
   return {
+    service_name: serviceName,
+    connection_status: 'connected',
+    last_updated: lastUpdated,
     connectionState: 'connected',
     apiBaseUrl: baseUrl,
     latencyMs: res.latencyMs,
     dataOrigin: 'backend',
-    message: `Connected to FastAPI backend at ${baseUrl} (${res.latencyMs}ms).`,
+    message: `Connected to ${serviceName} at ${baseUrl} (${res.latencyMs}ms).`,
     lastChecked: checkedAt,
     tools: [
       { name: 'FastAPI Core API', status: 'connected', detail: `HTTP 200 · ${res.latencyMs}ms` },

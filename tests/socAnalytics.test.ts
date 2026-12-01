@@ -140,6 +140,9 @@ test('trailguardApi falls back gracefully to labelled sample data when unconfigu
   setRuntimeApiBaseUrl('');
   const healthUnconfigured = await checkHealth();
   assert.equal(healthUnconfigured.connectionState, 'disconnected');
+  assert.equal(healthUnconfigured.connection_status, 'disconnected');
+  assert.equal(healthUnconfigured.service_name, 'TrailGuard FastAPI Backend');
+  assert.ok(healthUnconfigured.last_updated.length > 0);
   assert.equal(healthUnconfigured.dataOrigin, 'sample');
 
   const alertsRes = await fetchAlerts();
@@ -155,6 +158,7 @@ test('trailguardApi falls back gracefully to labelled sample data when unconfigu
   setRuntimeApiBaseUrl('http://127.0.0.1:59999');
   const healthUnavailable = await checkHealth();
   assert.equal(healthUnavailable.connectionState, 'disconnected');
+  assert.equal(healthUnavailable.connection_status, 'disconnected');
   assert.equal(healthUnavailable.dataOrigin, 'sample');
 
   const unreachableAlerts = await fetchAlerts();

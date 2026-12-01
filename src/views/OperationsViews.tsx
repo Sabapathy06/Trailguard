@@ -611,7 +611,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               aria-label="FastAPI Backend Base URL"
               value={urlInput}
               onChange={(e) => setUrlInput(e.target.value)}
-              placeholder="http://localhost:8000 (leave empty for Demo Mode)"
+              placeholder="https://your-fastapi-backend.onrender.com (leave empty for Demo Mode)"
               className="flex-1 px-3 py-2 rounded-lg bg-surface-container-low text-text-primary font-mono text-[12px] border border-border-subtle focus:outline-none focus:border-primary"
             />
             <button

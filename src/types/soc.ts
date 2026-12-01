@@ -177,6 +177,9 @@ export interface DashboardMetrics {
 }
 
 export interface SystemStatus {
+  service_name: string;
+  connection_status: BackendConnectionState;
+  last_updated: string;
   connectionState: BackendConnectionState;
   apiBaseUrl: string;
   latencyMs: number | null;
