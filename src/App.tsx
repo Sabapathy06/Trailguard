@@ -93,8 +93,11 @@ export default function App() {
 
   const [systemStatus, setSystemStatus] = useState<SystemStatus>(INITIAL_SYSTEM_STATUS);
   const [dataOrigin, setDataOrigin] = useState<DataOrigin>('sample');
+  const [alertsOrigin, setAlertsOrigin] = useState<DataOrigin>('sample');
+  const [alertsTotalCount, setAlertsTotalCount] = useState<number | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [apiError, setApiError] = useState<string | null>(null);
+  const [alertsError, setAlertsError] = useState<string | null>(null);
   const [apiBaseUrl, setApiBaseUrl] = useState<string>(() => getApiBaseUrl());
 
   const [bannerDismissed, setBannerDismissed] = useState<boolean>(false);
@@ -154,12 +157,36 @@ export default function App() {
         const metricsRes = await fetchMetrics(effectiveAlerts, effectiveIncidents, rangeOverride);
 
         setSystemStatus(health);
-        setAlerts(alertsRes.data);
         setIncidents(incidentsRes.data);
         setBackendMetrics(metricsRes.dataOrigin === 'backend' ? metricsRes.data : null);
 
+        if (health.connectionState === 'connected') {
+          if (alertsRes.dataOrigin === 'backend') {
+            setAlerts(alertsRes.data);
+            setAlertsOrigin('backend');
+            setAlertsTotalCount(alertsRes.totalCount ?? alertsRes.data.length);
+            setAlertsError(null);
+          } else {
+            // Backend /health is connected, but /api/alerts failed: do not mix sample alerts into live mode
+            setAlerts([]);
+            setAlertsOrigin('backend');
+            setAlertsTotalCount(0);
+            setAlertsError(alertsRes.error ?? 'Unable to load alerts from /api/alerts.');
+          }
+        } else {
+          setAlerts(INITIAL_ALERTS);
+          setAlertsOrigin('sample');
+          setAlertsTotalCount(null);
+          setAlertsError(
+            getApiBaseUrl()
+              ? (alertsRes.error ?? health.message)
+              : null
+          );
+        }
+
         const resolvedOrigin: DataOrigin =
-          health.connectionState === 'connected' && alertsRes.dataOrigin === 'backend'
+          health.connectionState === 'connected' &&
+          (alertsRes.dataOrigin === 'backend' || metricsRes.dataOrigin === 'backend')
             ? 'backend'
             : 'sample';
         setDataOrigin(resolvedOrigin);
@@ -185,6 +212,9 @@ export default function App() {
       } catch (err) {
         const message = err instanceof Error ? err.message : 'Unexpected backend sync failure.';
         setApiError(message);
+        setAlertsError(getApiBaseUrl() ? message : null);
+        setAlertsOrigin('sample');
+        setAlertsTotalCount(null);
         setDataOrigin('sample');
         if (showNotification) {
           pushToast(`Sync error (${message}); using labelled sample data.`, 'warning');
@@ -338,6 +368,13 @@ export default function App() {
 
       if (outcome.alertsResult?.dataOrigin === 'backend') {
         setAlerts(outcome.alertsResult.data);
+        setAlertsOrigin('backend');
+        setAlertsTotalCount(
+          outcome.alertsResult.totalCount ?? outcome.alertsResult.data.length
+        );
+        setAlertsError(null);
+      } else if (outcome.alertsResult?.error) {
+        setAlertsError(outcome.alertsResult.error);
       }
       if (outcome.metricsResult?.dataOrigin === 'backend') {
         setBackendMetrics(outcome.metricsResult.data);
@@ -352,6 +389,7 @@ export default function App() {
         );
       } else {
         setApiError(null);
+        setAlertsError(null);
         setDataOrigin('backend');
         addAudit(
           outcome.alertGeneratedByBackend
@@ -621,6 +659,8 @@ export default function App() {
               systemStatus={systemStatus}
               isLoading={isLoading}
               apiError={apiError}
+              alertsError={alertsError}
+              alertsOrigin={alertsOrigin}
               timeRange={dashboardTimeRange}
               onChangeTimeRange={(range) => {
                 setDashboardTimeRange(range);
@@ -636,6 +676,7 @@ export default function App() {
               onDismissBanner={() => setBannerDismissed(true)}
               onReconnectApi={() => void synchronizeFromBackend(true, dashboardTimeRange)}
               onRefreshTelemetry={() => void synchronizeFromBackend(true, dashboardTimeRange)}
+              onRetryAlerts={() => void synchronizeFromBackend(true, dashboardTimeRange)}
               onNavigate={setActiveSection}
               onFilterAlertsBySeverity={(sev) => {
                 setAlertSearchQuery('');
@@ -657,9 +698,10 @@ export default function App() {
             <AlertsView
               alerts={alerts}
               systemStatus={systemStatus}
-              dataOrigin={dataOrigin}
+              dataOrigin={alertsOrigin}
+              totalCount={alertsTotalCount}
               isLoading={isLoading}
-              apiError={apiError}
+              apiError={alertsError}
               initialSeverityFilter={alertSeverityFilter}
               initialSearchQuery={alertSearchQuery}
               autoRefresh={autoRefresh}
@@ -670,7 +712,7 @@ export default function App() {
                 setActiveSection('ai-investigation');
               }}
               onQuickAction={handleAlertQuickAction}
-              onRetry={() => void synchronizeFromBackend(true)}
+              onRetry={() => void synchronizeFromBackend(true, dashboardTimeRange)}
               onToast={pushToast}
             />
           )}

@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import {
   AlertEvent,
   DashboardMetrics,
+  DataOrigin,
   Incident,
   NavSection,
   Severity,
@@ -17,12 +18,15 @@ interface DashboardViewProps {
   systemStatus: SystemStatus;
   isLoading: boolean;
   apiError: string | null;
+  alertsError?: string | null;
+  alertsOrigin?: DataOrigin;
   timeRange: TimeRangeFilter;
   onChangeTimeRange: (range: TimeRangeFilter) => void;
   bannerDismissed: boolean;
   onDismissBanner: () => void;
   onReconnectApi: () => void;
   onRefreshTelemetry: () => void;
+  onRetryAlerts?: () => void;
   onNavigate: (section: NavSection) => void;
   onFilterAlertsBySeverity: (severity: Severity | 'all') => void;
   onSelectIncident: (incidentId: string) => void;
@@ -42,17 +46,21 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   systemStatus,
   isLoading,
   apiError,
+  alertsError = null,
+  alertsOrigin,
   timeRange,
   onChangeTimeRange,
   bannerDismissed,
   onDismissBanner,
   onReconnectApi,
   onRefreshTelemetry,
+  onRetryAlerts,
   onNavigate,
   onFilterAlertsBySeverity,
   onSelectIncident,
   onInspectAlert,
 }) => {
+  const effectiveAlertsOrigin = alertsOrigin ?? metrics.dataOrigin;
   const [refreshing, setRefreshing] = useState(false);
   const [hoveredPointIdx, setHoveredPointIdx] = useState<number>(4);
   const [selectedStageId, setSelectedStageId] = useState<string>('correlate');
@@ -851,93 +859,180 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
           <div className="flex flex-col gap-2">
             {isLoading ? (
-              [0, 1, 2].map((i) => (
-                <div key={i} className="h-20 rounded-lg bg-surface-container-low animate-pulse" />
-              ))
-            ) : scopedAlerts.length === 0 ? (
-              <div className="p-6 rounded-lg bg-surface-container-low text-center font-mono text-[11px] text-text-muted">
-                {metrics.dataOrigin === 'backend'
-                  ? 'Backend connected · 0 security alerts reported in this window.'
-                  : `No security events found within ${timeRange}.`}
+              <div
+                aria-busy="true"
+                aria-label="Loading recent security activity"
+                className="flex flex-col gap-2"
+              >
+                {[0, 1, 2].map((i) => (
+                  <div key={i} className="h-20 rounded-lg bg-surface-container-low animate-pulse" />
+                ))}
+              </div>
+            ) : alertsError && (isBackendConnected || scopedAlerts.length === 0) ? (
+              <div
+                role="alert"
+                className="p-5 rounded-lg bg-severity-high/10 border border-severity-high/30 flex flex-col items-center text-center gap-2"
+              >
+                <span className="material-symbols-outlined text-[24px] text-severity-high">
+                  error_outline
+                </span>
+                <p className="text-[13px] font-semibold text-text-primary">
+                  Unable to load recent security activity
+                </p>
+                <p className="font-mono text-[11px] text-text-secondary max-w-md break-words">
+                  {alertsError}
+                </p>
+                <button
+                  type="button"
+                  onClick={onRetryAlerts ?? onRefreshTelemetry}
+                  className="mt-1 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-primary text-on-primary font-mono text-[11px] font-semibold hover:bg-secondary transition-colors"
+                >
+                  <span className="material-symbols-outlined text-[14px]">refresh</span>
+                  <span>Retry Activity</span>
+                </button>
               </div>
             ) : (
-              scopedAlerts.slice(0, 3).map((ev) => {
-                const iconWrapClass =
-                  ev.severity === 'critical'
-                    ? 'text-severity-critical'
-                    : ev.severity === 'high'
-                      ? 'text-severity-high'
-                      : ev.severity === 'medium'
-                        ? 'text-severity-medium'
-                        : 'text-severity-low';
-                const sevBadgeClass =
-                  ev.severity === 'critical'
-                    ? 'bg-severity-critical/15 text-severity-critical'
-                    : ev.severity === 'high'
-                      ? 'bg-severity-high/15 text-severity-high'
-                      : ev.severity === 'medium'
-                        ? 'bg-severity-medium/15 text-severity-medium'
-                        : 'bg-severity-low/15 text-severity-low';
-                return (
-                  <button
-                    key={ev.event_id}
-                    type="button"
-                    onClick={() => onInspectAlert(ev.event_id)}
-                    className="p-3 rounded-lg bg-surface-container-low hover:bg-surface-hover flex items-start justify-between gap-2 transition-colors text-left"
+              <>
+                {alertsError && !isBackendConnected && scopedAlerts.length > 0 && (
+                  <div
+                    role="alert"
+                    className="p-2.5 rounded-lg bg-severity-medium/10 border border-severity-medium/25 flex items-center justify-between gap-2"
                   >
-                    <div className="flex items-start gap-3 min-w-0">
-                      <div
-                        className={`w-8 h-8 rounded bg-surface-container flex items-center justify-center shrink-0 mt-0.5 ${iconWrapClass}`}
+                    <span className="font-mono text-[11px] text-severity-medium truncate">
+                      Backend activity unavailable ({alertsError}) · Showing demo fallback
+                    </span>
+                    <button
+                      type="button"
+                      onClick={onRetryAlerts ?? onRefreshTelemetry}
+                      className="px-2 py-1 rounded bg-primary text-on-primary font-mono text-[10px] font-semibold shrink-0 hover:bg-secondary transition-colors"
+                    >
+                      Retry
+                    </button>
+                  </div>
+                )}
+
+                {scopedAlerts.length === 0 ? (
+                  <div className="p-6 rounded-lg bg-surface-container-low text-center flex flex-col items-center gap-2 font-mono text-[11px] text-text-muted">
+                    <span>
+                      {effectiveAlertsOrigin === 'backend'
+                        ? alerts.length > 0
+                          ? `Backend connected · 0 activity records in the ${timeRange} window.`
+                          : 'No recent security activity returned by the backend (/api/alerts).'
+                        : `No security events found within ${timeRange}.`}
+                    </span>
+                    <div className="flex items-center gap-3">
+                      {timeRange !== '7d' && alerts.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => onChangeTimeRange('7d')}
+                          className="text-primary hover:underline"
+                        >
+                          Expand to 7d window
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={onRetryAlerts ?? onRefreshTelemetry}
+                        className="text-primary hover:underline"
                       >
-                        <span className="material-symbols-outlined text-[18px]">
-                          {ev.severity === 'critical'
-                            ? 'security_update_warning'
-                            : ev.severity === 'high'
-                              ? 'warning'
-                              : 'policy'}
-                        </span>
-                      </div>
-                      <div className="flex flex-col min-w-0 gap-0.5">
-                        <div className="flex items-center gap-1.5 flex-wrap">
-                          <span className="text-[12px] text-text-primary font-medium truncate">
-                            {ev.event_type}
-                          </span>
-                          <span
-                            className={`px-1.5 py-0.5 rounded font-mono text-[9px] font-bold uppercase shrink-0 ${sevBadgeClass}`}
+                        Refresh activity
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  scopedAlerts.slice(0, 3).map((ev) => {
+                    const iconWrapClass =
+                      ev.severity === 'critical'
+                        ? 'text-severity-critical'
+                        : ev.severity === 'high'
+                          ? 'text-severity-high'
+                          : ev.severity === 'medium'
+                            ? 'text-severity-medium'
+                            : 'text-severity-low';
+                    const sevBadgeClass =
+                      ev.severity === 'critical'
+                        ? 'bg-severity-critical/15 text-severity-critical'
+                        : ev.severity === 'high'
+                          ? 'bg-severity-high/15 text-severity-high'
+                          : ev.severity === 'medium'
+                            ? 'bg-severity-medium/15 text-severity-medium'
+                            : 'bg-severity-low/15 text-severity-low';
+                    const displayStatus =
+                      ev.status === 'proposal_staged'
+                        ? 'SOAR STAGED'
+                        : ev.status === 'false_positive'
+                          ? 'SUPPRESSED'
+                          : (ev.apiStatus ?? ev.status);
+                    return (
+                      <button
+                        key={ev.event_id}
+                        type="button"
+                        onClick={() => onInspectAlert(ev.event_id)}
+                        className="p-3 rounded-lg bg-surface-container-low hover:bg-surface-hover flex items-start justify-between gap-2 transition-colors text-left"
+                      >
+                        <div className="flex items-start gap-3 min-w-0">
+                          <div
+                            className={`w-8 h-8 rounded bg-surface-container flex items-center justify-center shrink-0 mt-0.5 ${iconWrapClass}`}
                           >
-                            {ev.severity}
-                          </span>
-                          {ev.isSimulated && (
-                            <span className="px-1 py-0.5 rounded bg-secondary/15 text-secondary font-mono text-[9px] font-semibold uppercase shrink-0">
-                              SIMULATED
+                            <span className="material-symbols-outlined text-[18px]">
+                              {ev.severity === 'critical'
+                                ? 'security_update_warning'
+                                : ev.severity === 'high'
+                                  ? 'warning'
+                                  : 'policy'}
                             </span>
-                          )}
+                          </div>
+                          <div className="flex flex-col min-w-0 gap-0.5">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="text-[12px] text-text-primary font-medium truncate">
+                                {ev.event_type}
+                              </span>
+                              <span
+                                className={`px-1.5 py-0.5 rounded font-mono text-[9px] font-bold uppercase shrink-0 ${sevBadgeClass}`}
+                              >
+                                {ev.severity}
+                              </span>
+                              <span className="px-1.5 py-0.5 rounded bg-surface-container text-text-secondary font-mono text-[9px] font-semibold uppercase shrink-0">
+                                {displayStatus}
+                              </span>
+                              {ev.isSimulated && (
+                                <span className="px-1 py-0.5 rounded bg-secondary/15 text-secondary font-mono text-[9px] font-semibold uppercase shrink-0">
+                                  SIMULATED
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-[12px] text-text-secondary line-clamp-1">
+                              {ev.description}
+                            </p>
+                            <span className="font-mono text-[11px] text-text-muted truncate">
+                              {ev.alert_id ? `${ev.alert_id} · ` : ''}
+                              {ev.event_id} ·{' '}
+                              {ev.hasHost === false ? 'Host unavailable' : ev.host} ·{' '}
+                              {ev.hasSourceTool === false ? 'Source unavailable' : ev.source_tool}
+                            </span>
+                          </div>
                         </div>
-                        <p className="text-[12px] text-text-secondary line-clamp-1">
-                          {ev.description}
-                        </p>
-                        <span className="font-mono text-[11px] text-text-muted truncate">
-                          {ev.event_id} · {ev.host} · {ev.source_tool}
-                        </span>
-                      </div>
-                    </div>
-                    <div className="flex flex-col items-end shrink-0 pl-2 font-mono text-[11px] tabular-nums">
-                      <span className="text-text-secondary">{ev.relativeTime}</span>
-                      <span className="text-[10px] text-text-muted">{ev.timestamp}</span>
-                    </div>
-                  </button>
-                );
-              })
+                        <div className="flex flex-col items-end shrink-0 pl-2 font-mono text-[11px] tabular-nums">
+                          <span className="text-text-secondary">{ev.relativeTime}</span>
+                          <span className="text-[10px] text-text-muted">{ev.timestamp}</span>
+                        </div>
+                      </button>
+                    );
+                  })
+                )}
+              </>
             )}
           </div>
 
           <div className="pt-3 flex items-center justify-between text-text-muted font-mono text-[11px]">
             <span>Showing top {Math.min(3, scopedAlerts.length)} of {scopedAlerts.length}</span>
             <span className="text-text-secondary">
-              {metrics.dataOrigin === 'backend'
-                ? systemStatus.latencyMs !== null
-                  ? `FastAPI ${systemStatus.latencyMs}ms`
-                  : 'FastAPI Stream'
+              {effectiveAlertsOrigin === 'backend'
+                ? alertsError
+                  ? 'API Error'
+                  : systemStatus.latencyMs !== null
+                    ? `FastAPI ${systemStatus.latencyMs}ms`
+                    : 'FastAPI /api/alerts'
                 : 'Demo Sample Stream'}
             </span>
           </div>

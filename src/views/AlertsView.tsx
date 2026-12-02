@@ -19,6 +19,7 @@ interface AlertsViewProps {
   alerts: AlertEvent[];
   systemStatus: SystemStatus;
   dataOrigin: DataOrigin;
+  totalCount?: number | null;
   isLoading: boolean;
   apiError: string | null;
   initialSeverityFilter: Severity | 'all';
@@ -36,6 +37,7 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
   alerts,
   systemStatus,
   dataOrigin,
+  totalCount = null,
   isLoading,
   apiError,
   initialSeverityFilter,
@@ -205,6 +207,7 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
   const sourceOptions = useMemo(() => {
     const map = new Map<string, string>();
     for (const a of alerts) {
+      if (a.hasSourceTool === false) continue;
       if (!map.has(a.sourceKey)) {
         map.set(a.sourceKey, a.source_tool);
       }
@@ -215,6 +218,7 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
   const hostOptions = useMemo(() => {
     const map = new Map<string, string>();
     for (const a of alerts) {
+      if (a.hasHost === false) continue;
       if (!map.has(a.hostKey)) {
         map.set(a.hostKey, a.host);
       }
@@ -294,24 +298,47 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
         </div>
       </div>
 
-      {/* Data Provenance / Sample Notice */}
-      <div className="mt-2 p-3 bg-surface-card border border-border-subtle/70 rounded-lg flex items-center justify-between gap-3 shadow-sm">
+      {/* Data Provenance / Error / Sample Notice */}
+      <div
+        role={apiError ? 'alert' : undefined}
+        className={`mt-2 p-3 rounded-lg flex items-center justify-between gap-3 shadow-sm border ${
+          apiError
+            ? 'bg-severity-high/10 border-severity-high/30'
+            : 'bg-surface-card border-border-subtle/70'
+        }`}
+      >
         <div className="flex items-center gap-3 min-w-0">
           <div className="w-8 h-8 rounded-lg bg-surface-container flex items-center justify-center shrink-0">
-            <span className="material-symbols-outlined text-secondary text-[20px]">info</span>
+            <span
+              className={`material-symbols-outlined text-[20px] ${
+                apiError ? 'text-severity-high' : 'text-secondary'
+              }`}
+            >
+              {apiError ? 'error_outline' : 'info'}
+            </span>
           </div>
           <div className="flex flex-col min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
-              <span className="font-mono text-[11px] text-secondary uppercase font-semibold">
-                {dataOrigin === 'backend'
-                  ? 'Live FastAPI Event Stream'
-                  : 'Demo Data Fallback · Not Live Security Detections'}
+              <span
+                className={`font-mono text-[11px] uppercase font-semibold ${
+                  apiError ? 'text-severity-high' : 'text-secondary'
+                }`}
+              >
+                {apiError
+                  ? dataOrigin === 'backend'
+                    ? 'Backend Alerts Request Failed'
+                    : 'Backend Alerts Unavailable · Demo Data Fallback'
+                  : dataOrigin === 'backend'
+                    ? 'Live FastAPI Alert Stream (/api/alerts)'
+                    : 'Demo Data Fallback · Not Live Security Detections'}
               </span>
               <span className="font-mono text-[11px] text-text-muted">·</span>
               <span className="font-mono text-[11px] text-text-muted">
-                {dataOrigin === 'backend'
-                  ? 'Anomaly scores measure baseline deviation and are not confirmed attacks'
-                  : apiError ?? 'Backend disconnected — displaying sample demonstration events'}
+                {apiError
+                  ? apiError
+                  : dataOrigin === 'backend'
+                    ? 'Fields omitted by /api/alerts (host, source_tool, raw_reference) are marked Unavailable'
+                    : 'Backend disconnected — displaying labelled demonstration alerts'}
               </span>
             </div>
             <p className="text-[12px] text-text-secondary truncate mt-0.5">
@@ -324,10 +351,13 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
             <button
               type="button"
               onClick={onRetry}
-              className="flex items-center gap-1 px-2.5 py-1 rounded bg-primary text-on-primary font-mono text-[11px] font-semibold hover:bg-secondary transition-colors"
+              disabled={isLoading}
+              className="flex items-center gap-1 px-2.5 py-1 rounded bg-primary text-on-primary font-mono text-[11px] font-semibold hover:bg-secondary transition-colors disabled:opacity-60"
             >
-              <span className="material-symbols-outlined text-[14px]">refresh</span>
-              <span>Retry</span>
+              <span className={`material-symbols-outlined text-[14px] ${isLoading ? 'animate-spin' : ''}`}>
+                refresh
+              </span>
+              <span>{isLoading ? 'Retrying...' : 'Retry'}</span>
             </button>
           )}
           <button
@@ -348,7 +378,7 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
         <div className="bg-surface-card border border-border-subtle/70 p-3.5 rounded-lg flex flex-col justify-between shadow-sm">
           <div className="flex items-center justify-between">
             <span className="font-mono text-[11px] text-text-secondary uppercase">
-              Total Events Loaded
+              Total Alerts Loaded
             </span>
             <div className="w-7 h-7 rounded bg-surface-container flex items-center justify-center">
               <span className="material-symbols-outlined text-secondary text-[16px]">
@@ -358,14 +388,16 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
           </div>
           <div className="mt-2 flex items-baseline gap-2">
             <span className="font-mono text-[20px] font-bold text-text-primary tracking-tight tabular-nums">
-              {alerts.length.toLocaleString()}
+              {isLoading ? '—' : alerts.length.toLocaleString()}
             </span>
             <span className="font-mono text-[11px] text-severity-medium">
               ({dataOrigin === 'backend' ? 'backend' : 'demo sample'})
             </span>
           </div>
           <div className="mt-1 text-[12px] text-text-muted">
-            {timeScopedAlerts.length} visible in {timeRange} window
+            {totalCount !== null && dataOrigin === 'backend' && totalCount > alerts.length
+              ? `${timeScopedAlerts.length} visible · ${totalCount.toLocaleString()} total in API`
+              : `${timeScopedAlerts.length} visible in ${timeRange} window`}
           </div>
         </div>
 
@@ -713,7 +745,10 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
                 <th className="py-3 px-2 text-right">Actions</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-border-subtle/40">
+            <tbody
+              aria-busy={isLoading ? 'true' : undefined}
+              className="divide-y divide-border-subtle/40"
+            >
               {isLoading ? (
                 [0, 1, 2, 3].map((idx) => (
                   <tr key={idx} className="animate-pulse">
@@ -722,6 +757,34 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
                     </td>
                   </tr>
                 ))
+              ) : apiError && (isBackendConnected || alerts.length === 0) ? (
+                <tr>
+                  <td colSpan={8} className="py-12 px-6 text-center">
+                    <div role="alert" className="flex flex-col items-center gap-2">
+                      <span className="material-symbols-outlined text-[32px] text-severity-high">
+                        error_outline
+                      </span>
+                      <p className="text-[14px] font-semibold text-text-primary">
+                        Unable to load security alerts from backend
+                      </p>
+                      <p className="font-mono text-[12px] text-text-secondary max-w-md break-words">
+                        {apiError}
+                      </p>
+                      <div className="flex items-center gap-2 mt-2">
+                        {onRetry && (
+                          <button
+                            type="button"
+                            onClick={onRetry}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-primary text-on-primary font-mono text-[11px] font-semibold hover:bg-secondary transition-colors"
+                          >
+                            <span className="material-symbols-outlined text-[14px]">refresh</span>
+                            <span>Retry Alerts</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </td>
+                </tr>
               ) : alerts.length === 0 ? (
                 <tr>
                   <td colSpan={8} className="py-12 px-6 text-center">
@@ -730,7 +793,9 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
                         verified_user
                       </span>
                       <p className="text-[14px] font-medium text-text-primary">
-                        No security alerts reported by the backend
+                        {dataOrigin === 'backend'
+                          ? 'No security alerts reported by the backend'
+                          : 'No security alerts available'}
                       </p>
                       <p className="text-[12px] text-text-muted max-w-md">
                         {dataOrigin === 'backend'
@@ -840,17 +905,30 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
                             <span>{row.severity}</span>
                           </div>
                         </td>
-                        <td className="py-3 px-2 font-mono text-[11px] text-primary font-medium tracking-tight whitespace-nowrap">
-                          <div>{row.event_id}</div>
-                          <div className="text-[10px] text-text-muted max-w-[125px] truncate">{row.raw_reference}</div>
+                        <td className="py-3 px-2 font-mono text-[11px] text-primary font-medium tracking-tight whitespace-nowrap max-w-[160px]">
+                          <div className="truncate" title={row.alert_id ?? row.event_id}>
+                            {row.alert_id ?? row.event_id}
+                          </div>
+                          <div
+                            className="text-[10px] text-text-muted truncate"
+                            title={row.alert_id ? row.event_id : row.raw_reference}
+                          >
+                            {row.alert_id
+                              ? row.event_id
+                              : row.hasRawReference === false
+                                ? 'Ref unavailable'
+                                : row.raw_reference}
+                          </div>
                         </td>
                         <td className="py-3 px-2 font-mono text-[11px] text-text-secondary whitespace-nowrap tabular-nums">
                           <div>{row.timestamp}</div>
-                          <div className="text-[10px] text-text-muted">
-                            {row.relativeTime} · {row.streamSeq}
+                          <div className="text-[10px] text-text-muted max-w-[145px] truncate">
+                            {row.streamSeq && row.streamSeq !== `#${row.alert_id}`
+                              ? `${row.relativeTime} · ${row.streamSeq}`
+                              : row.relativeTime}
                           </div>
                         </td>
-                        <td className="py-3 px-2 min-w-[210px] max-w-[280px]">
+                        <td className="py-3 px-2 min-w-[180px] max-w-[245px]">
                           <div
                             className="text-[13px] text-text-primary font-semibold truncate"
                             title={row.event_type}
@@ -858,7 +936,10 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
                             {row.event_type}
                           </div>
                           <div className="flex flex-wrap items-center gap-1 mt-0.5">
-                            <span className="px-1.5 py-0.5 bg-surface-container text-secondary text-[10px] font-mono rounded shrink-0">
+                            <span
+                              className="px-1.5 py-0.5 bg-surface-container text-secondary text-[10px] font-mono rounded max-w-[130px] truncate"
+                              title={row.tag}
+                            >
                               {row.tag}
                             </span>
                             {row.isSimulated && (
@@ -876,7 +957,7 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
                               </span>
                             ) : (
                               <span className="px-1.5 py-0.5 bg-surface-container text-text-secondary text-[10px] font-mono rounded shrink-0 uppercase">
-                                {row.status}
+                                {row.apiStatus ?? row.status}
                               </span>
                             )}
                           </div>
@@ -884,13 +965,21 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
                             {row.description}
                           </p>
                         </td>
-                        <td className="py-3 px-2 whitespace-nowrap max-w-[155px]">
-                          <div className="font-mono text-[11px] text-text-primary truncate">{row.host}</div>
+                        <td className="py-3 px-2 whitespace-nowrap max-w-[140px]">
+                          <div
+                            className={`font-mono text-[11px] truncate ${
+                              row.hasHost === false ? 'text-text-muted' : 'text-text-primary'
+                            }`}
+                          >
+                            {row.hasHost === false ? 'Host unavailable' : row.host}
+                          </div>
                           <div className="font-mono text-[10px] text-text-muted flex items-center gap-1 truncate">
                             <span className="material-symbols-outlined text-[12px] text-secondary shrink-0">
                               terminal
                             </span>
-                            <span className="truncate">{row.source_tool}</span>
+                            <span className="truncate">
+                              {row.hasSourceTool === false ? 'Source unavailable' : row.source_tool}
+                            </span>
                           </div>
                         </td>
                         <td className="py-3 px-2 whitespace-nowrap tabular-nums">
@@ -1060,7 +1149,11 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
                                       <span className="material-symbols-outlined text-[16px] text-secondary">
                                         badge
                                       </span>
-                                      <span>Stage Session Review ({row.attributes.sessionTty})</span>
+                                      <span>
+                                        {row.attributes.sessionTty === 'Not provided by /api/alerts'
+                                          ? 'Stage Session Review'
+                                          : `Stage Session Review (${row.attributes.sessionTty})`}
+                                      </span>
                                     </span>
                                   </button>
                                   <button

@@ -25,6 +25,7 @@ export interface ApiResult<T> {
   dataOrigin: DataOrigin;
   connectionState: BackendConnectionState;
   statusCode?: number;
+  totalCount?: number;
   error?: string;
 }
 
@@ -66,7 +67,8 @@ async function fetchJsonWithTimeout<T>(
   options: RequestInit = {},
   timeoutMs = 2500
 ): Promise<
-  { ok: true; data: T; latencyMs: number; status: number } | { ok: false; error: string; status?: number }
+  | { ok: true; data: T; latencyMs: number; status: number; headers: Headers }
+  | { ok: false; error: string; status?: number }
 > {
   const baseUrl = getApiBaseUrl();
   if (!baseUrl) {
@@ -106,7 +108,7 @@ async function fetchJsonWithTimeout<T>(
       };
     }
     const data = (await response.json()) as T;
-    return { ok: true, data, latencyMs, status: response.status };
+    return { ok: true, data, latencyMs, status: response.status, headers: response.headers };
   } catch (err) {
     const message =
       err instanceof Error
@@ -261,12 +263,14 @@ export function normalizeAlertFromApi(
   const alertId =
     typeof raw.alert_id === 'string' && raw.alert_id.trim() ? raw.alert_id.trim() : undefined;
   const severity = normalizeSeverity(raw.severity);
-  const host =
-    typeof raw.host === 'string' && raw.host.trim() ? raw.host.trim() : 'Unattributed host';
-  const sourceTool =
+  const hasHost = typeof raw.host === 'string' && raw.host.trim().length > 0;
+  const host = hasHost ? raw.host!.trim() : 'Unattributed host';
+  const rawSourceTool =
     (typeof raw.source_tool === 'string' && raw.source_tool.trim()) ||
     (typeof raw.sourceTool === 'string' && raw.sourceTool.trim()) ||
-    'TrailGuard Backend';
+    '';
+  const hasSourceTool = rawSourceTool.length > 0;
+  const sourceTool = hasSourceTool ? rawSourceTool : 'Unavailable';
   const eventType =
     (typeof raw.event_type === 'string' && raw.event_type.trim()) ||
     (typeof raw.title === 'string' && raw.title.trim()) ||
@@ -278,16 +282,19 @@ export function normalizeAlertFromApi(
       ? raw.relativeTime.trim()
       : computeRelativeTime(rawTimestamp);
   const description =
-    (typeof raw.description === 'string' && raw.description.trim()) ||
-    `${eventType} reported by backend`;
-  const rawReference =
+    (typeof raw.description === 'string' && raw.description.trim()) || 'No description provided';
+  const providedRawReference =
     (typeof raw.raw_reference === 'string' && raw.raw_reference.trim()) ||
-    raw.attributes?.ref ||
-    (alertId ? `alert:${alertId}` : `ref:${eventId.toLowerCase()}`);
+    (typeof raw.attributes?.ref === 'string' && raw.attributes.ref.trim()) ||
+    '';
+  const hasRawReference = providedRawReference.length > 0;
+  const rawReference = hasRawReference ? providedRawReference : 'Unavailable';
 
   const isSimulated = Boolean(
     raw.isSimulated ?? raw.is_simulated ?? description.startsWith('SYNTHETIC SAMPLE ONLY')
   );
+  const apiStatus =
+    typeof raw.status === 'string' && raw.status.trim() ? raw.status.trim().toLowerCase() : undefined;
   const normalizedStatus = normalizeAlertStatus(raw.status);
 
   const sourceLower = sourceTool.toLowerCase();
@@ -333,11 +340,13 @@ export function normalizeAlertFromApi(
     title: (typeof raw.title === 'string' && raw.title.trim()) || eventType,
     tag:
       (typeof raw.tag === 'string' && raw.tag.trim()) ||
-      (isSimulated ? 'SYNTHETIC SAMPLE' : alertId || sourceTool),
-    hostKey: raw.hostKey || host.split('.')[0] || host,
+      (isSimulated ? 'SYNTHETIC SAMPLE' : alertId || 'BACKEND'),
+    hostKey: raw.hostKey || (hasHost ? host.split('.')[0] || host : 'unattributed'),
     sourceTool,
     sourceKey: inferredSourceKey,
-    sourceDetail: raw.sourceDetail || `${sourceTool} · backend`,
+    sourceDetail:
+      raw.sourceDetail ||
+      (hasSourceTool ? `${sourceTool} · backend` : 'Not provided by /api/alerts'),
     anomalyScore,
     hasAnomalyScore,
     anomalyLabel:
@@ -359,17 +368,21 @@ export function normalizeAlertFromApi(
             ? 'simulation'
             : 'all'),
     status: normalizedStatus,
+    apiStatus,
+    hasHost,
+    hasSourceTool,
+    hasRawReference,
     isSimulated,
     dataOrigin: 'backend',
     attributes: raw.attributes || {
-      ref: rawReference,
+      ref: hasRawReference ? rawReference : 'Not provided by /api/alerts',
       originIp: 'Not provided by /api/alerts',
       userTarget: 'Not provided by /api/alerts',
       targetProcess: 'Not provided by /api/alerts',
       spawnedChild: 'Not provided by /api/alerts',
-      sessionTty: 'N/A',
-      geoLocation: 'Backend Telemetry',
-      sha256: 'Pending enrichment',
+      sessionTty: 'Not provided by /api/alerts',
+      geoLocation: 'Not provided by /api/alerts',
+      sha256: 'Not provided by /api/alerts',
     },
     mitre: Array.isArray(raw.mitre) ? raw.mitre : [],
     rawPayload: raw.rawPayload || (raw as Record<string, unknown>),
@@ -602,23 +615,40 @@ function deduplicateByKey<T>(items: T[], getKey: (item: T) => string): T[] {
   return out;
 }
 
-export async function fetchAlerts(): Promise<ApiResult<Alert[]>> {
-  const res = await fetchJsonWithTimeout<unknown>('/api/alerts');
+export async function fetchAlerts(options?: {
+  limit?: number;
+  offset?: number;
+}): Promise<ApiResult<Alert[]>> {
+  const params = new URLSearchParams();
+  if (options?.limit !== undefined) {
+    params.set('limit', String(options.limit));
+  }
+  if (options?.offset !== undefined) {
+    params.set('offset', String(options.offset));
+  }
+  const query = params.toString();
+  const path = query ? `/api/alerts?${query}` : '/api/alerts';
+  const res = await fetchJsonWithTimeout<unknown>(path);
   if (!res.ok) {
     return {
       data: INITIAL_ALERTS,
       dataOrigin: 'sample',
       connectionState: 'disconnected',
+      statusCode: res.status,
       error: res.error,
     };
   }
   const rows = unwrapCollection<BackendAlertPayload>(res.data, ['items', 'alerts', 'data']);
   const normalized = rows.map((a, idx) => normalizeAlertFromApi(a, idx));
   const uniqueAlerts = deduplicateByKey(normalized, (a) => a.event_id);
+  const rawTotalHeader = res.headers.get('X-Total-Count');
+  const parsedTotal = rawTotalHeader !== null ? Number(rawTotalHeader) : NaN;
   return {
     data: uniqueAlerts,
     dataOrigin: 'backend',
     connectionState: 'connected',
+    statusCode: res.status,
+    totalCount: Number.isFinite(parsedTotal) && parsedTotal >= 0 ? parsedTotal : uniqueAlerts.length,
   };
 }
 

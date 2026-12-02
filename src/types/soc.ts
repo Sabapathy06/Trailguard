@@ -55,6 +55,10 @@ export interface Alert extends SecurityEvent {
   anomalyLabel: string;
   tabCategory: AlertTab;
   status: 'active' | 'triaged' | 'false_positive' | 'proposal_staged';
+  apiStatus?: string;
+  hasHost?: boolean;
+  hasSourceTool?: boolean;
+  hasRawReference?: boolean;
   isSimulated: boolean;
   dataOrigin: DataOrigin;
   attributes: {

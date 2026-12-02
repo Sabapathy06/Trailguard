@@ -648,4 +648,139 @@ test('ingestLiveEventAndRefresh refreshes alerts and metrics on HTTP 201 without
   }
 });
 
+test('normalizeAlertFromApi preserves real backend fields without fabricating unavailable host, source_tool, or raw_reference', () => {
+  const minimalBackendAlert = normalizeAlertFromApi({
+    alert_id: 'WAZUH-ALERT-1774600000.123',
+    event_id: 'WAZUH-1774600000.123',
+    title: 'SYNTHETIC FIXTURE: repeated authentication failures',
+    severity: 'high',
+    description: 'SYNTHETIC FIXTURE: repeated authentication failures',
+    status: 'open' as unknown as 'active',
+    created_at: '2026-01-15T15:00:00Z',
+    isSimulated: false,
+  });
+
+  assert.equal(minimalBackendAlert.alert_id, 'WAZUH-ALERT-1774600000.123');
+  assert.equal(minimalBackendAlert.event_id, 'WAZUH-1774600000.123');
+  assert.equal(minimalBackendAlert.apiStatus, 'open');
+  assert.equal(minimalBackendAlert.hasHost, false);
+  assert.equal(minimalBackendAlert.hasSourceTool, false);
+  assert.equal(minimalBackendAlert.hasRawReference, false);
+  assert.equal(minimalBackendAlert.source_tool, 'Unavailable');
+  assert.equal(minimalBackendAlert.raw_reference, 'Unavailable');
+  assert.equal(minimalBackendAlert.attributes.ref, 'Not provided by /api/alerts');
+  assert.equal(minimalBackendAlert.attributes.sha256, 'Not provided by /api/alerts');
+
+  // Search filter should match by alert_id as well as event_id
+  assert.equal(
+    filterAlerts([minimalBackendAlert], { query: 'WAZUH-ALERT-1774600000.123' }).length,
+    1
+  );
+
+  // When backend joins security_events fields, they are mapped directly
+  const enrichedBackendAlert = normalizeAlertFromApi({
+    alert_id: 'WAZUH-ALERT-2',
+    event_id: 'WAZUH-2',
+    title: 'Brute Force',
+    event_type: 'Authentication Failed',
+    severity: 'high',
+    host: 'fixture-endpoint-01',
+    source_tool: 'Wazuh',
+    raw_reference: 'wazuh:alert:2',
+    status: 'open' as unknown as 'active',
+    created_at: '2026-01-15T15:00:00Z',
+    isSimulated: false,
+  });
+  assert.equal(enrichedBackendAlert.hasHost, true);
+  assert.equal(enrichedBackendAlert.hasSourceTool, true);
+  assert.equal(enrichedBackendAlert.hasRawReference, true);
+  assert.equal(enrichedBackendAlert.host, 'fixture-endpoint-01');
+  assert.equal(enrichedBackendAlert.source_tool, 'Wazuh');
+  assert.equal(enrichedBackendAlert.raw_reference, 'wazuh:alert:2');
+  assert.equal(enrichedBackendAlert.event_type, 'Authentication Failed');
+});
+
+test('fetchAlerts handles X-Total-Count, empty [], HTTP 500 error, and retry recovery cleanly', async () => {
+  let mode: 'error' | 'empty' | 'success' = 'error';
+
+  const server = http.createServer((req, res) => {
+    if (req.url?.startsWith('/api/alerts')) {
+      if (mode === 'error') {
+        res.writeHead(500, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            status: 'error',
+            error: { code: 'db_error', message: 'SQLite query failed' },
+          })
+        );
+        return;
+      }
+      if (mode === 'empty') {
+        res.writeHead(200, {
+          'Content-Type': 'application/json',
+          'X-Total-Count': '0',
+          'X-Limit': '50',
+          'X-Offset': '0',
+        });
+        res.end(JSON.stringify([]));
+        return;
+      }
+      res.writeHead(200, {
+        'Content-Type': 'application/json',
+        'X-Total-Count': '12',
+        'X-Limit': '50',
+        'X-Offset': '0',
+      });
+      res.end(
+        JSON.stringify([
+          {
+            alert_id: 'ALT-100',
+            event_id: 'EVT-100',
+            title: 'Real Backend Alert',
+            severity: 'critical',
+            description: 'Stored in SQLite',
+            status: 'open',
+            created_at: '2026-01-15T15:01:00Z',
+            isSimulated: false,
+          },
+        ])
+      );
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const addr = server.address();
+  assert.ok(addr && typeof addr !== 'string');
+  setRuntimeApiBaseUrl(`http://127.0.0.1:${addr.port}`);
+
+  try {
+    const errRes = await fetchAlerts();
+    assert.equal(errRes.dataOrigin, 'sample');
+    assert.equal(errRes.statusCode, 500);
+    assert.ok(errRes.error?.includes('db_error'));
+
+    mode = 'empty';
+    const emptyRes = await fetchAlerts();
+    assert.equal(emptyRes.dataOrigin, 'backend');
+    assert.equal(emptyRes.data.length, 0);
+    assert.equal(emptyRes.totalCount, 0);
+    assert.equal(emptyRes.error, undefined);
+
+    mode = 'success';
+    const okRes = await fetchAlerts();
+    assert.equal(okRes.dataOrigin, 'backend');
+    assert.equal(okRes.data.length, 1);
+    assert.equal(okRes.totalCount, 12);
+    assert.equal(okRes.data[0].alert_id, 'ALT-100');
+    assert.equal(okRes.data[0].apiStatus, 'open');
+  } finally {
+    setRuntimeApiBaseUrl('');
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+
 

@@ -263,7 +263,7 @@ export function filterAlerts(
       return false;
     }
     if (q) {
-      const hay = `${row.event_id} ${row.event_type} ${row.title} ${row.tag} ${row.description} ${row.host} ${row.source_tool} ${row.raw_reference}`.toLowerCase();
+      const hay = `${row.alert_id ?? ''} ${row.event_id} ${row.event_type} ${row.title} ${row.tag} ${row.description} ${row.host} ${row.source_tool} ${row.raw_reference}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
