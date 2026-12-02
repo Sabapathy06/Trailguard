@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Sidebar } from './components/Sidebar';
 import { TopHeader } from './components/TopHeader';
 import {
@@ -14,7 +14,7 @@ import {
   fetchIncidents,
   fetchMetrics,
   getApiBaseUrl,
-  ingestEvent,
+  ingestLiveEventAndRefresh,
   setRuntimeApiBaseUrl,
 } from './services/trailguardApi';
 import {
@@ -149,7 +149,9 @@ export default function App() {
           fetchIncidents(),
         ]);
 
-        const metricsRes = await fetchMetrics(alertsRes.data, incidentsRes.data, rangeOverride);
+        const effectiveAlerts = alertsRes.dataOrigin === 'backend' ? alertsRes.data : [];
+        const effectiveIncidents = incidentsRes.dataOrigin === 'backend' ? incidentsRes.data : [];
+        const metricsRes = await fetchMetrics(effectiveAlerts, effectiveIncidents, rangeOverride);
 
         setSystemStatus(health);
         setAlerts(alertsRes.data);
@@ -161,18 +163,31 @@ export default function App() {
             ? 'backend'
             : 'sample';
         setDataOrigin(resolvedOrigin);
-        setApiError(alertsRes.error ?? incidentsRes.error ?? metricsRes.error ?? null);
+
+        const errorMessages = [alertsRes.error, incidentsRes.error, metricsRes.error].filter(
+          (msg): msg is string => Boolean(msg)
+        );
+        setApiError(errorMessages.length > 0 ? errorMessages[0] : null);
 
         if (showNotification) {
-          if (health.connectionState === 'connected') {
+          if (health.connectionState === 'connected' && errorMessages.length === 0) {
             pushToast(`Connected to FastAPI backend (${health.latencyMs}ms).`, 'primary');
             addAudit('Verified FastAPI /health telemetry bridge', health.apiBaseUrl, 'SUCCESS');
+          } else if (health.connectionState === 'connected') {
+            pushToast(`Backend connected with partial errors: ${errorMessages[0]}`, 'warning');
           } else {
             pushToast(
               `Backend ${health.connectionState}; using labelled sample data.`,
               health.connectionState === 'unavailable' ? 'warning' : 'info'
             );
           }
+        }
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Unexpected backend sync failure.';
+        setApiError(message);
+        setDataOrigin('sample');
+        if (showNotification) {
+          pushToast(`Sync error (${message}); using labelled sample data.`, 'warning');
         }
       } finally {
         setIsLoading(false);
@@ -192,6 +207,8 @@ export default function App() {
     return computeDashboardMetrics(alerts, incidents, dashboardTimeRange, dataOrigin);
   }, [backendMetrics, alerts, incidents, dashboardTimeRange, dataOrigin]);
 
+  const simSeqRef = useRef<number>(92810);
+
   const handleSimulateIngest = async (customScenario?: {
     title: string;
     tag: string;
@@ -203,93 +220,162 @@ export default function App() {
     description: string;
     mitreId: string;
   }) => {
-    const seq = 92811 + alerts.length;
-    const newId = `EVT-${seq}-TG`;
-    const nowTime = new Date().toISOString().slice(0, 19).replace('T', ' ');
+    const nextSeq = Math.max(simSeqRef.current + 1, 92811 + alerts.length);
+    simSeqRef.current = nextSeq;
+    const newId = `EVT-${nextSeq}-TG`;
+    const nowIso = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
+    const nowDisplay = nowIso.slice(0, 19).replace('T', ' ') + ' UTC';
     const scenario = customScenario ?? {
       title: 'Suspicious Container Escape Probe',
       tag: 'CVE-2024-21626',
       host: 'k8s-ingress-prod-02',
       hostKey: 'k8s-ingress',
-      sourceTool: 'Falco Kernel',
-      sourceKey: 'edr',
+      sourceTool: 'Sysmon',
+      sourceKey: 'sysmon',
       severity: 'high' as const,
       description: 'Simulated container process procfs fd traversal targeting host namespace',
       mitreId: 'T1611',
     };
 
-    const newAlert: AlertEvent = {
-      id: newId,
-      event_id: newId,
-      severity: scenario.severity,
-      timestamp: nowTime,
-      relativeTime: 'Just now',
-      streamSeq: `#${49103 + alerts.length}`,
-      title: scenario.title,
-      event_type: scenario.title,
-      tag: scenario.tag,
-      description: scenario.description,
-      host: scenario.host,
-      hostKey: scenario.hostKey,
-      source_tool: scenario.sourceTool,
-      sourceTool: scenario.sourceTool,
-      sourceKey: scenario.sourceKey,
-      sourceDetail: `${scenario.sourceTool} · sim_ingest`,
-      raw_reference: `ref:sim_${seq}`,
-      anomalyScore: scenario.severity === 'critical' ? 95 : scenario.severity === 'high' ? 86 : 68,
-      anomalyLabel: scenario.severity === 'critical' ? 'High Deviation' : 'Elevated',
-      tabCategory: 'simulation',
-      status: 'active',
-      isSimulated: true,
-      dataOrigin,
-      attributes: {
-        ref: `ref:sim_${seq}`,
-        originIp: '198.51.100.88 (Sim Lab)',
-        userTarget: 'svc-ingress-worker',
-        targetProcess: '/usr/bin/runc',
-        spawnedChild: '/bin/sh -c cat /proc/self/cwd',
-        sessionTty: 'pts/4',
-        geoLocation: 'Simulated VPC-LAB-09',
-        sha256: '4a91...cc82',
-      },
-      mitre: [
-        {
-          id: scenario.mitreId,
-          tactic: 'Simulated Tactic',
-          technique: scenario.title,
-          detail: scenario.tag,
+    const apiSourceTool =
+      scenario.sourceTool === 'Wazuh' ||
+      scenario.sourceTool === 'Sysmon' ||
+      scenario.sourceTool === 'Suricata'
+        ? scenario.sourceTool
+        : scenario.sourceKey === 'suricata' || scenario.sourceKey === 'zeek'
+          ? 'Suricata'
+          : scenario.sourceKey === 'edr' || scenario.sourceKey === 'sysmon'
+            ? 'Sysmon'
+            : 'Wazuh';
+
+    if (systemStatus.connectionState !== 'connected') {
+      const demoAlert: AlertEvent = {
+        id: newId,
+        event_id: newId,
+        severity: scenario.severity,
+        timestamp: nowDisplay,
+        relativeTime: 'Just now',
+        streamSeq: `#${49103 + alerts.length}`,
+        title: scenario.title,
+        event_type: scenario.title,
+        tag: scenario.tag,
+        description: scenario.description,
+        host: scenario.host,
+        hostKey: scenario.hostKey,
+        source_tool: apiSourceTool,
+        sourceTool: apiSourceTool,
+        sourceKey: scenario.sourceKey,
+        sourceDetail: `${apiSourceTool} · sim_ingest`,
+        raw_reference: `sample:sim_${nextSeq}`,
+        anomalyScore: 0,
+        hasAnomalyScore: false,
+        anomalyLabel: 'Simulated (Unscored)',
+        tabCategory: 'simulation',
+        status: 'active',
+        isSimulated: true,
+        dataOrigin: 'sample',
+        attributes: {
+          ref: `sample:sim_${nextSeq}`,
+          originIp: '198.51.100.88 (Sim Lab)',
+          userTarget: 'svc-ingress-worker',
+          targetProcess: '/usr/bin/runc',
+          spawnedChild: '/bin/sh -c cat /proc/self/cwd',
+          sessionTty: 'pts/4',
+          geoLocation: 'Simulated VPC-LAB-09',
+          sha256: '4a91...cc82',
         },
-      ],
-      rawPayload: {
-        event_version: '1.4.0',
-        engine: 'trailguard_simulator',
-        rule: scenario.tag,
-        simulation: true,
-      },
-    };
+        mitre: [
+          {
+            id: scenario.mitreId,
+            tactic: 'Simulated Tactic',
+            technique: scenario.title,
+            detail: scenario.tag,
+          },
+        ],
+        rawPayload: {
+          event_version: '1.4.0',
+          engine: 'trailguard_simulator',
+          rule: scenario.tag,
+          simulation: true,
+        },
+      };
 
-    const ingestRes = await ingestEvent({
-      event_id: newAlert.event_id,
-      timestamp: newAlert.timestamp,
-      host: newAlert.host,
-      source_tool: newAlert.source_tool,
-      event_type: newAlert.event_type,
-      severity: newAlert.severity,
-      description: newAlert.description,
-      raw_reference: newAlert.raw_reference,
-    });
+      setAlerts((prev) => [demoAlert, ...prev.filter((a) => a.event_id !== newId)]);
+      addAudit(`Ingested simulated telemetry event ${newId} (Demo mode)`, scenario.host, 'FLAGGED');
+      pushToast(`Added simulated event ${newId} (Demo mode).`, 'info');
+      return;
+    }
 
-    setAlerts((prev) => [
-      { ...newAlert, dataOrigin: ingestRes.dataOrigin },
-      ...prev,
-    ]);
-    addAudit(`Ingested simulated telemetry event ${newId}`, scenario.host, 'FLAGGED');
-    pushToast(
-      ingestRes.dataOrigin === 'backend'
-        ? `Posted ${newId} to POST /api/events/ingest.`
-        : `Added simulated event ${newId} (Sample mode).`,
-      'primary'
-    );
+    setIsLoading(true);
+    try {
+      const outcome = await ingestLiveEventAndRefresh(
+        {
+          event_id: newId,
+          timestamp: nowIso,
+          host: scenario.host,
+          source_tool: apiSourceTool,
+          event_type: scenario.title,
+          severity: scenario.severity,
+          description: `SYNTHETIC SAMPLE ONLY — ${scenario.description}`,
+          raw_reference: `sample:sim_${nextSeq}`,
+        },
+        {
+          currentIncidents: incidents,
+          timeRange: dashboardTimeRange,
+        }
+      );
+
+      if (!outcome.ingested) {
+        const errMsg = outcome.error ?? 'Backend event ingestion failed.';
+        setApiError(errMsg);
+        addAudit(`Failed live event ingestion ${newId}`, scenario.host, 'FLAGGED');
+        pushToast(
+          `Backend ingest failed (${errMsg}); live dashboard data unchanged.`,
+          'warning'
+        );
+        return;
+      }
+
+      if (outcome.alertsResult?.dataOrigin === 'backend') {
+        setAlerts(outcome.alertsResult.data);
+      }
+      if (outcome.metricsResult?.dataOrigin === 'backend') {
+        setBackendMetrics(outcome.metricsResult.data);
+      }
+
+      if (outcome.refreshError) {
+        setApiError(outcome.refreshError);
+        addAudit(`Ingested event ${newId} (HTTP 201); partial refresh error`, scenario.host, 'FLAGGED');
+        pushToast(
+          `Event ${newId} ingested (HTTP 201), but refresh failed: ${outcome.refreshError}`,
+          'warning'
+        );
+      } else {
+        setApiError(null);
+        setDataOrigin('backend');
+        addAudit(
+          outcome.alertGeneratedByBackend
+            ? `Ingested event ${newId} (HTTP 201) & refreshed backend alert`
+            : `Ingested event ${newId} (HTTP 201); refreshed backend metrics`,
+          scenario.host,
+          'SUCCESS'
+        );
+        if (outcome.alertGeneratedByBackend) {
+          pushToast(
+            `Ingested ${newId} (HTTP 201) and refreshed backend alerts & metrics.`,
+            'primary'
+          );
+        } else {
+          const totalEventsCount = outcome.metricsResult?.data.total_events ?? 'updated';
+          pushToast(
+            `Event ${newId} stored (HTTP 201 · total events: ${totalEventsCount}); backend did not generate an alert.`,
+            'info'
+          );
+        }
+      }
+    } finally {
+      setIsLoading(false);
+    }
   };
 
   const handleAlertQuickAction = (

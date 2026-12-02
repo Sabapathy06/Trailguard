@@ -41,6 +41,7 @@ export interface SecurityEvent {
  */
 export interface Alert extends SecurityEvent {
   id: string;
+  alert_id?: string;
   relativeTime: string;
   streamSeq: string;
   title: string;
@@ -50,6 +51,7 @@ export interface Alert extends SecurityEvent {
   sourceKey: string;
   sourceDetail: string;
   anomalyScore: number;
+  hasAnomalyScore?: boolean;
   anomalyLabel: string;
   tabCategory: AlertTab;
   status: 'active' | 'triaged' | 'false_positive' | 'proposal_staged';
@@ -152,6 +154,7 @@ export interface DashboardMetrics {
   severityCounts: Record<Severity, number>;
   activeIncidents: number;
   resolvedIncidents: number;
+  total_incidents?: number;
   anomaliesScored: number;
   suppressedCount: number;
   suppressionRatePct: string;
@@ -180,6 +183,7 @@ export interface SystemStatus {
   service_name: string;
   connection_status: BackendConnectionState;
   last_updated: string;
+  database?: string;
   connectionState: BackendConnectionState;
   apiBaseUrl: string;
   latencyMs: number | null;

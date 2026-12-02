@@ -1,17 +1,24 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import http from 'node:http';
 import { INITIAL_ALERTS, INITIAL_INCIDENTS } from '../src/data/mockSocData';
 import {
   computeDashboardMetrics,
+  computeRelativeTime,
   filterAlerts,
   filterAlertsByTimeRange,
+  formatDisplayTimestamp,
   sortAlerts,
 } from '../src/utils/socAnalytics';
+import { buildGlobalSearchResults } from '../src/components/TopHeader';
 import {
   analyzeEvent,
   checkHealth,
   fetchAlerts,
+  fetchIncidents,
   fetchMetrics,
+  ingestEvent,
+  ingestLiveEventAndRefresh,
   normalizeAlertFromApi,
   normalizeIncidentFromApi,
   normalizeMetricsFromApi,
@@ -26,6 +33,17 @@ test('filterAlertsByTimeRange filters alerts by 1h, 24h, and 7d correctly', () =
   assert.ok(oneHour.length < twentyFourHours.length);
   assert.ok(twentyFourHours.length < sevenDays.length);
   assert.equal(sevenDays.length, INITIAL_ALERTS.length);
+});
+
+test('formatDisplayTimestamp and computeRelativeTime handle ISO UTC, null, and invalid dates safely', () => {
+  assert.equal(formatDisplayTimestamp('2026-01-15T15:01:00Z'), '2026-01-15 15:01:00 UTC');
+  assert.equal(formatDisplayTimestamp('not-a-date'), 'Invalid timestamp');
+  assert.equal(formatDisplayTimestamp(null), 'Unknown timestamp');
+  assert.equal(computeRelativeTime('not-a-date'), 'Unknown');
+
+  const now = Date.parse('2026-01-15T15:05:00Z');
+  assert.equal(computeRelativeTime('2026-01-15T15:01:00Z', now), '4m ago');
+  assert.equal(computeRelativeTime('2026-01-15T15:04:45Z', now), 'Just now');
 });
 
 test('computeDashboardMetrics computes severity counts, snake_case fields, and incident counts dynamically', () => {
@@ -84,56 +102,207 @@ test('filterAlerts matches raw_reference, event_id, severity, and simulation tab
   assert.equal(simOnly[0].isSimulated, true);
 });
 
-test('API normalizers hydrate sparse FastAPI JSON payloads safely into full UI records', () => {
-  const minimalAlert = normalizeAlertFromApi({
-    event_id: 'EVT-LIVE-101',
-    timestamp: '2025-05-19 10:00:00',
-    host: 'edge-proxy-01.corp',
-    source_tool: 'Zeek Network',
-    event_type: 'Anomalous TLS Beacon',
-    severity: 'high',
-    description: 'Outbound TLS beacon on non-standard port',
-    status: 'active',
+test('API normalizers hydrate Pavan FastAPI JSON payloads (created_at, alert_id, active_incidents, null/unexpected values) safely', () => {
+  const backendAlert = normalizeAlertFromApi({
+    alert_id: 'SAMPLE-ALT-001',
+    event_id: 'SAMPLE-EVT-001',
+    title: 'Synthetic authentication anomaly',
+    severity: 'HIGH' as unknown as 'high',
+    description: 'SYNTHETIC SAMPLE ONLY — generated locally for dashboard preview; not a real alert.',
+    status: 'open' as unknown as 'active',
+    created_at: '2026-01-15T15:01:00Z',
+    isSimulated: true,
   });
-  assert.equal(minimalAlert.event_id, 'EVT-LIVE-101');
-  assert.equal(minimalAlert.dataOrigin, 'backend');
-  assert.equal(minimalAlert.sourceKey, 'zeek');
-  assert.equal(minimalAlert.hostKey, 'edge-proxy-01');
-  assert.equal(minimalAlert.attributes.originIp, 'Pending enrichment');
+  assert.equal(backendAlert.id, 'SAMPLE-ALT-001');
+  assert.equal(backendAlert.event_id, 'SAMPLE-EVT-001');
+  assert.equal(backendAlert.severity, 'high');
+  assert.equal(backendAlert.status, 'active');
+  assert.equal(backendAlert.timestamp, '2026-01-15 15:01:00 UTC');
+  assert.equal(backendAlert.isSimulated, true);
+  assert.equal(backendAlert.tabCategory, 'review');
+  assert.equal(filterAlerts([backendAlert], { tab: 'simulation' }).length, 1);
+  assert.equal(backendAlert.hasAnomalyScore, false);
+  assert.equal(backendAlert.anomalyScore, 0);
+  assert.equal(backendAlert.dataOrigin, 'backend');
 
-  const minimalIncident = normalizeIncidentFromApi({
-    incident_id: 'INC-LIVE-01',
-    title: 'Suspicious Root Shell on Bastion',
-    severity: 'critical',
-    status: 'open',
-    timestamp: '2025-05-19 10:05:00 UTC',
-    description: 'Unscheduled privilege escalation from external SSH hop',
+  const malformedAlert = normalizeAlertFromApi({
+    event_id: 'EVT-EDGE-1',
+    severity: 'urgent' as unknown as 'medium',
+    created_at: 'invalid-ts',
+    host: null as unknown as string,
   });
-  assert.equal(minimalIncident.id, 'INC-LIVE-01');
-  assert.equal(minimalIncident.incident_id, 'INC-LIVE-01');
-  assert.equal(minimalIncident.priority, 'CRITICAL P1');
-  assert.equal(minimalIncident.statusLabel, 'OPEN');
-  assert.equal(minimalIncident.dataOrigin, 'backend');
+  assert.equal(malformedAlert.severity, 'medium');
+  assert.equal(malformedAlert.timestamp, 'Invalid timestamp');
+  assert.equal(malformedAlert.host, 'Unattributed host');
 
-  const minimalMetrics = normalizeMetricsFromApi(
+  const backendIncident = normalizeIncidentFromApi({
+    incident_id: 'TEST-INC-001',
+    title: 'Test incident',
+    description: 'Correlated backend incident.',
+    severity: 'medium',
+    status: 'investigating',
+    created_at: '2026-01-15T15:02:00Z',
+    updated_at: '2026-01-15T15:02:00Z',
+  });
+  assert.equal(backendIncident.incident_id, 'TEST-INC-001');
+  assert.equal(backendIncident.timestamp, '2026-01-15 15:02:00 UTC');
+  assert.equal(backendIncident.statusLabel, 'UNDER INVESTIGATION');
+  assert.equal(backendIncident.dataOrigin, 'backend');
+
+  const zeroMetrics = normalizeMetricsFromApi(
     {
-      total_events: 120,
-      total_alerts: 14,
-      critical_alerts: 2,
-      high_alerts: 4,
-      medium_alerts: 5,
-      low_alerts: 3,
+      total_events: 0,
+      total_alerts: 0,
+      critical_alerts: 0,
+      high_alerts: 0,
+      medium_alerts: 0,
+      low_alerts: 0,
+      active_incidents: 0,
+      resolved_incidents: 0,
+      total_incidents: 0,
     },
     INITIAL_ALERTS,
     INITIAL_INCIDENTS,
-    '24h'
+    '7d'
   );
-  assert.equal(minimalMetrics.total_events, 120);
-  assert.equal(minimalMetrics.total_alerts, 14);
-  assert.equal(minimalMetrics.critical_alerts, 2);
-  assert.equal(minimalMetrics.severityCounts.high, 4);
-  assert.equal(minimalMetrics.dataOrigin, 'backend');
-  assert.equal(minimalMetrics.donutSegments.length, 4);
+  assert.equal(zeroMetrics.total_events, 0);
+  assert.equal(zeroMetrics.total_alerts, 0);
+  assert.equal(zeroMetrics.activeIncidents, 0);
+  assert.equal(zeroMetrics.resolvedIncidents, 0);
+  assert.equal(zeroMetrics.total_incidents, 0);
+  assert.equal(zeroMetrics.dataOrigin, 'backend');
+});
+
+test('trailguardApi integrates end-to-end against FastAPI contract server including duplicates and validation errors', async () => {
+  const alertsStore = [
+    {
+      alert_id: 'TEST-ALT-001',
+      event_id: 'TEST-EVT-001',
+      title: 'Suspicious SSH Brute Force',
+      severity: 'high',
+      description: 'Multiple failed SSH login attempts recorded by Wazuh.',
+      status: 'open',
+      created_at: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'),
+      isSimulated: false,
+    },
+    // Duplicate event_id to verify client-side deduplication
+    {
+      alert_id: 'TEST-ALT-001-DUP',
+      event_id: 'TEST-EVT-001',
+      title: 'Duplicate alert',
+      severity: 'high',
+      description: 'Duplicate entry',
+      status: 'open',
+      created_at: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'),
+      isSimulated: false,
+    },
+  ];
+
+  const server = http.createServer((req, res) => {
+    const url = req.url || '/';
+    if (req.method === 'GET' && url === '/health') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ status: 'ok', database: 'connected' }));
+      return;
+    }
+    if (req.method === 'GET' && url === '/api/alerts') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(alertsStore));
+      return;
+    }
+    if (req.method === 'GET' && url === '/api/incidents') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify([]));
+      return;
+    }
+    if (req.method === 'GET' && url.startsWith('/api/metrics')) {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          total_events: 1,
+          total_alerts: 1,
+          critical_alerts: 0,
+          high_alerts: 1,
+          medium_alerts: 0,
+          low_alerts: 0,
+          active_incidents: 0,
+          resolved_incidents: 0,
+          total_incidents: 0,
+        })
+      );
+      return;
+    }
+    if (req.method === 'POST' && url === '/api/events/ingest') {
+      let body = '';
+      req.on('data', (chunk) => {
+        body += chunk;
+      });
+      req.on('end', () => {
+        const parsed = JSON.parse(body) as { event_id?: string };
+        if (parsed.event_id === 'TEST-EVT-001') {
+          res.writeHead(409, { 'Content-Type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              status: 'error',
+              error: {
+                code: 'duplicate_event',
+                message: 'An event with this event_id already exists.',
+              },
+            })
+          );
+          return;
+        }
+        res.writeHead(201, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(parsed));
+      });
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  setRuntimeApiBaseUrl(`http://127.0.0.1:${address.port}`);
+
+  try {
+    const health = await checkHealth();
+    assert.equal(health.connectionState, 'connected');
+    assert.equal(health.database, 'connected');
+    assert.equal(health.dataOrigin, 'backend');
+
+    const alertsRes = await fetchAlerts();
+    assert.equal(alertsRes.dataOrigin, 'backend');
+    assert.equal(alertsRes.data.length, 1); // deduplicated!
+    assert.equal(alertsRes.data[0].event_id, 'TEST-EVT-001');
+
+    const incidentsRes = await fetchIncidents();
+    assert.equal(incidentsRes.dataOrigin, 'backend');
+    assert.equal(incidentsRes.data.length, 0);
+
+    const metricsRes = await fetchMetrics(alertsRes.data, incidentsRes.data, '7d');
+    assert.equal(metricsRes.dataOrigin, 'backend');
+    assert.equal(metricsRes.data.total_events, 1);
+    assert.equal(metricsRes.data.high_alerts, 1);
+    assert.equal(metricsRes.data.activeIncidents, 0);
+
+    const dupIngest = await ingestEvent({
+      event_id: 'TEST-EVT-001',
+      timestamp: '2026-01-15T10:00:00Z',
+      host: 'test-host-01',
+      source_tool: 'Wazuh',
+      event_type: 'Test',
+      severity: 'high',
+      description: 'Duplicate test',
+      raw_reference: 'test:dup',
+    });
+    assert.equal(dupIngest.dataOrigin, 'sample');
+    assert.ok(dupIngest.error?.includes('duplicate_event'));
+  } finally {
+    setRuntimeApiBaseUrl('');
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
 });
 
 test('trailguardApi falls back gracefully to labelled sample data when unconfigured or unavailable', async () => {
@@ -173,3 +342,310 @@ test('trailguardApi falls back gracefully to labelled sample data when unconfigu
   assert.equal(analysis.data.isAiGenerated, true);
   assert.equal(analysis.data.eventId, 'EVT-92807-TG');
 });
+
+test('TopHeader global search maps alert results to event_id for both backend and sample alerts', () => {
+  const backendAlert = normalizeAlertFromApi({
+    alert_id: 'SAMPLE-ALT-001',
+    event_id: 'SAMPLE-EVT-001',
+    title: 'Synthetic authentication anomaly',
+    severity: 'high',
+    description: 'SYNTHETIC SAMPLE ONLY',
+    status: 'open' as unknown as 'active',
+    created_at: '2026-01-15T15:01:00Z',
+    isSimulated: true,
+  });
+
+  // Backend alert has alert_id !== event_id (id === 'SAMPLE-ALT-001', event_id === 'SAMPLE-EVT-001')
+  assert.equal(backendAlert.id, 'SAMPLE-ALT-001');
+  assert.equal(backendAlert.event_id, 'SAMPLE-EVT-001');
+
+  // Searching by event_id or alert_id must return id: event_id for onInspectAlert
+  const byEventId = buildGlobalSearchResults('SAMPLE-EVT-001', [backendAlert], []);
+  assert.equal(byEventId.alerts.length, 1);
+  assert.equal(byEventId.alerts[0].kind, 'alert');
+  if (byEventId.alerts[0].kind === 'alert') {
+    assert.equal(byEventId.alerts[0].id, 'SAMPLE-EVT-001');
+  }
+
+  const byAlertId = buildGlobalSearchResults('SAMPLE-ALT-001', [backendAlert], []);
+  assert.equal(byAlertId.alerts.length, 1);
+  assert.equal(byAlertId.alerts[0].kind, 'alert');
+  if (byAlertId.alerts[0].kind === 'alert') {
+    assert.equal(byAlertId.alerts[0].id, 'SAMPLE-EVT-001');
+  }
+
+  // Sample alert continues to map to its event_id
+  const sampleSearch = buildGlobalSearchResults('EVT-92810-TG', INITIAL_ALERTS, INITIAL_INCIDENTS);
+  assert.equal(sampleSearch.alerts.length, 1);
+  assert.equal(sampleSearch.alerts[0].kind, 'alert');
+  if (sampleSearch.alerts[0].kind === 'alert') {
+    assert.equal(sampleSearch.alerts[0].id, 'EVT-92810-TG');
+  }
+});
+
+test('ingestLiveEventAndRefresh refreshes alerts and metrics on HTTP 201 without fabricating alerts, and handles failures gracefully', async () => {
+  let eventsCount = 1;
+  let generateAlertOnIngest = false;
+  let refreshMode: 'ok' | 'alerts_500' | 'metrics_500' | 'ingest_200_wrong_status' = 'ok';
+  let refreshCalls = { alerts: 0, metrics: 0 };
+
+  const storedAlerts: Array<Record<string, unknown>> = [
+    {
+      alert_id: 'SAMPLE-ALT-001',
+      event_id: 'SAMPLE-EVT-001',
+      title: 'Existing Backend Alert',
+      severity: 'high',
+      description: 'SYNTHETIC SAMPLE ONLY — existing alert.',
+      status: 'open',
+      created_at: new Date().toISOString(),
+      isSimulated: true,
+    },
+  ];
+
+  const server = http.createServer((req, res) => {
+    if (req.url === '/api/events/ingest' && req.method === 'POST') {
+      let body = '';
+      req.on('data', (chunk) => {
+        body += chunk;
+      });
+      req.on('end', () => {
+        const parsed = JSON.parse(body);
+        if (parsed.event_id === 'EVT-DUP-409') {
+          res.writeHead(409, { 'Content-Type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              status: 'error',
+              error: { code: 'duplicate_event', message: 'Duplicate event_id' },
+            })
+          );
+          return;
+        }
+        if (refreshMode === 'ingest_200_wrong_status') {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify(parsed));
+          return;
+        }
+        eventsCount += 1;
+        if (generateAlertOnIngest) {
+          storedAlerts.unshift({
+            alert_id: `ALT-${eventsCount}`,
+            event_id: parsed.event_id,
+            title: parsed.event_type,
+            severity: parsed.severity,
+            description: parsed.description,
+            status: 'open',
+            created_at: parsed.timestamp,
+            isSimulated: true,
+          });
+        }
+        res.writeHead(201, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(parsed));
+      });
+      return;
+    }
+
+    if (req.url === '/api/alerts') {
+      refreshCalls.alerts += 1;
+      if (refreshMode === 'alerts_500') {
+        res.writeHead(500, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            status: 'error',
+            error: { code: 'alerts_unavailable', message: 'Alerts query failed' },
+          })
+        );
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(storedAlerts));
+      return;
+    }
+
+    if (req.url?.startsWith('/api/metrics')) {
+      refreshCalls.metrics += 1;
+      if (refreshMode === 'metrics_500') {
+        res.writeHead(500, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            status: 'error',
+            error: { code: 'metrics_unavailable', message: 'Metrics query failed' },
+          })
+        );
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          total_events: eventsCount,
+          total_alerts: storedAlerts.length,
+          critical_alerts: storedAlerts.filter((a) => a.severity === 'critical').length,
+          high_alerts: storedAlerts.filter((a) => a.severity === 'high').length,
+          medium_alerts: storedAlerts.filter((a) => a.severity === 'medium').length,
+          low_alerts: storedAlerts.filter((a) => a.severity === 'low').length,
+          active_incidents: 0,
+          resolved_incidents: 0,
+          total_incidents: 0,
+        })
+      );
+      return;
+    }
+
+    res.writeHead(404);
+    res.end();
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const addr = server.address();
+  assert.ok(addr && typeof addr !== 'string');
+  setRuntimeApiBaseUrl(`http://127.0.0.1:${addr.port}`);
+
+  try {
+    // 1. Successful HTTP 201 where backend stores security_event only (does NOT generate alert)
+    const okNoAlert = await ingestLiveEventAndRefresh(
+      {
+        event_id: 'EVT-LIVE-201',
+        timestamp: '2026-01-15T15:10:00Z',
+        host: 'k8s-ingress-prod-02',
+        source_tool: 'Sysmon',
+        event_type: 'Container Escape Probe',
+        severity: 'high',
+        description: 'SYNTHETIC SAMPLE ONLY — test event.',
+        raw_reference: 'sample:sim_1',
+      },
+      { currentIncidents: [], timeRange: '7d' }
+    );
+    assert.equal(okNoAlert.ingested, true);
+    assert.equal(okNoAlert.statusCode, 201);
+    assert.equal(okNoAlert.alertGeneratedByBackend, false);
+    assert.equal(okNoAlert.refreshError, undefined);
+    assert.equal(refreshCalls.alerts, 1);
+    assert.equal(refreshCalls.metrics, 1);
+    assert.equal(okNoAlert.alertsResult?.data.length, 1); // No fabricated local alert!
+    assert.equal(okNoAlert.metricsResult?.data.total_events, 2);
+
+    // 2. Successful HTTP 201 when backend DOES generate an alert
+    generateAlertOnIngest = true;
+    const okWithAlert = await ingestLiveEventAndRefresh(
+      {
+        event_id: 'EVT-LIVE-202',
+        timestamp: '2026-01-15T15:11:00Z',
+        host: 'k8s-ingress-prod-02',
+        source_tool: 'Sysmon',
+        event_type: 'Generated Alert Event',
+        severity: 'critical',
+        description: 'SYNTHETIC SAMPLE ONLY — alert generated.',
+        raw_reference: 'sample:sim_2',
+      },
+      { currentIncidents: [], timeRange: '7d' }
+    );
+    assert.equal(okWithAlert.ingested, true);
+    assert.equal(okWithAlert.alertGeneratedByBackend, true);
+    assert.equal(okWithAlert.alertsResult?.data.length, 2);
+    assert.equal(okWithAlert.alertsResult?.data[0].event_id, 'EVT-LIVE-202');
+    assert.equal(okWithAlert.metricsResult?.data.total_events, 3);
+    assert.equal(okWithAlert.metricsResult?.data.critical_alerts, 1);
+
+    // 3. Failed ingestion (409 duplicate) does NOT call refresh endpoints
+    const prevAlertsCalls = refreshCalls.alerts;
+    const prevMetricsCalls = refreshCalls.metrics;
+    const dupFail = await ingestLiveEventAndRefresh(
+      {
+        event_id: 'EVT-DUP-409',
+        timestamp: '2026-01-15T15:12:00Z',
+        host: 'k8s-ingress-prod-02',
+        source_tool: 'Sysmon',
+        event_type: 'Dup Event',
+        severity: 'high',
+        description: 'Duplicate test',
+        raw_reference: 'sample:dup',
+      },
+      { currentIncidents: [], timeRange: '7d' }
+    );
+    assert.equal(dupFail.ingested, false);
+    assert.equal(dupFail.statusCode, 409);
+    assert.ok(dupFail.error?.includes('duplicate_event'));
+    assert.equal(refreshCalls.alerts, prevAlertsCalls);
+    assert.equal(refreshCalls.metrics, prevMetricsCalls);
+
+    // 4. Non-201 HTTP 200 status is rejected cleanly
+    refreshMode = 'ingest_200_wrong_status';
+    const wrongStatus = await ingestLiveEventAndRefresh(
+      {
+        event_id: 'EVT-200-BAD',
+        timestamp: '2026-01-15T15:13:00Z',
+        host: 'host-a',
+        source_tool: 'Wazuh',
+        event_type: 'Wrong status test',
+        severity: 'medium',
+        description: 'Non-201 test',
+        raw_reference: 'sample:200',
+      },
+      { currentIncidents: [], timeRange: '7d' }
+    );
+    assert.equal(wrongStatus.ingested, false);
+    assert.equal(wrongStatus.statusCode, 200);
+    assert.ok(wrongStatus.error?.includes('Expected HTTP 201'));
+
+    // 5. Refresh error after HTTP 201 (/api/alerts 500 & /api/metrics 500) handled gracefully
+    refreshMode = 'alerts_500';
+    const alertRefreshErr = await ingestLiveEventAndRefresh(
+      {
+        event_id: 'EVT-REF-ALERTS-500',
+        timestamp: '2026-01-15T15:14:00Z',
+        host: 'host-a',
+        source_tool: 'Wazuh',
+        event_type: 'Refresh alerts failure',
+        severity: 'high',
+        description: 'SYNTHETIC SAMPLE ONLY',
+        raw_reference: 'sample:err1',
+      },
+      { currentIncidents: [], timeRange: '7d' }
+    );
+    assert.equal(alertRefreshErr.ingested, true);
+    assert.ok(alertRefreshErr.refreshError?.includes('alerts_unavailable'));
+    assert.equal(alertRefreshErr.alertsResult?.dataOrigin, 'sample');
+    assert.equal(alertRefreshErr.metricsResult?.dataOrigin, 'backend');
+
+    refreshMode = 'metrics_500';
+    const metricsRefreshErr = await ingestLiveEventAndRefresh(
+      {
+        event_id: 'EVT-REF-METRICS-500',
+        timestamp: '2026-01-15T15:15:00Z',
+        host: 'host-a',
+        source_tool: 'Wazuh',
+        event_type: 'Refresh metrics failure',
+        severity: 'high',
+        description: 'SYNTHETIC SAMPLE ONLY',
+        raw_reference: 'sample:err2',
+      },
+      { currentIncidents: [], timeRange: '7d' }
+    );
+    assert.equal(metricsRefreshErr.ingested, true);
+    assert.ok(metricsRefreshErr.refreshError?.includes('metrics_unavailable'));
+    assert.equal(metricsRefreshErr.alertsResult?.dataOrigin, 'backend');
+    assert.equal(metricsRefreshErr.metricsResult?.dataOrigin, 'sample');
+
+    // 6. Demo mode fallback remains functional when unconfigured
+    setRuntimeApiBaseUrl('');
+    const demoIngest = await ingestLiveEventAndRefresh(
+      {
+        event_id: 'EVT-DEMO-MODE',
+        timestamp: '2026-01-15T15:16:00Z',
+        host: 'demo-host',
+        source_tool: 'Wazuh',
+        event_type: 'Demo Test',
+        severity: 'medium',
+        description: 'Demo mode test',
+        raw_reference: 'sample:demo',
+      },
+      { currentIncidents: INITIAL_INCIDENTS, timeRange: '7d' }
+    );
+    assert.equal(demoIngest.ingested, false);
+    assert.ok(demoIngest.error?.includes('not configured'));
+  } finally {
+    setRuntimeApiBaseUrl('');
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+

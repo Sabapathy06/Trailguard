@@ -196,9 +196,31 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
     (a) => a.tabCategory === 'suppressed' || a.status === 'false_positive'
   ).length;
   const simCount = alerts.filter((a) => a.isSimulated || a.tabCategory === 'simulation').length;
-  const anomaliesScoredCount = alerts.filter((a) => a.anomalyScore >= 70).length;
+  const anomaliesScoredCount = alerts.filter(
+    (a) => a.hasAnomalyScore !== false && a.anomalyScore >= 70
+  ).length;
   const suppressedRatePct =
     alerts.length > 0 ? ((suppressedCount / alerts.length) * 100).toFixed(1) : '0.0';
+
+  const sourceOptions = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const a of alerts) {
+      if (!map.has(a.sourceKey)) {
+        map.set(a.sourceKey, a.source_tool);
+      }
+    }
+    return Array.from(map.entries());
+  }, [alerts]);
+
+  const hostOptions = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const a of alerts) {
+      if (!map.has(a.hostKey)) {
+        map.set(a.hostKey, a.host);
+      }
+    }
+    return Array.from(map.entries());
+  }, [alerts]);
 
   const isBackendConnected = systemStatus.connectionState === 'connected';
 
@@ -521,11 +543,11 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
               className="appearance-none pl-3 pr-8 py-2 bg-surface-container-low text-text-secondary hover:text-text-primary rounded-lg text-[12px] focus:outline-none cursor-pointer"
             >
               <option value="all">Source: All Tools</option>
-              <option value="auditd">auditd / syslog</option>
-              <option value="zeek">Zeek Network</option>
-              <option value="suricata">Suricata IDS</option>
-              <option value="edr">CrowdStrike / Falco EDR</option>
-              <option value="auth">IAM & Okta</option>
+              {sourceOptions.map(([key, label]) => (
+                <option key={key} value={key}>
+                  {label}
+                </option>
+              ))}
             </select>
             <span className="material-symbols-outlined pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-text-muted text-[16px]">
               expand_more
@@ -543,10 +565,11 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
               className="appearance-none pl-3 pr-8 py-2 bg-surface-container-low text-text-secondary hover:text-text-primary rounded-lg text-[12px] focus:outline-none cursor-pointer"
             >
               <option value="all">Host: All Hosts</option>
-              <option value="auth-srv">auth-srv-us-east.corp</option>
-              <option value="k8s-ingress">k8s-ingress-prod-02</option>
-              <option value="db-cluster">db-cluster-node-04</option>
-              <option value="gw-vpn">vpn-edge-gateway-eu</option>
+              {hostOptions.map(([key, label]) => (
+                <option key={key} value={key}>
+                  {label}
+                </option>
+              ))}
             </select>
             <span className="material-symbols-outlined pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-text-muted text-[16px]">
               expand_more
@@ -699,6 +722,42 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
                     </td>
                   </tr>
                 ))
+              ) : alerts.length === 0 ? (
+                <tr>
+                  <td colSpan={8} className="py-12 px-6 text-center">
+                    <div className="flex flex-col items-center gap-2">
+                      <span className="material-symbols-outlined text-[32px] text-text-muted">
+                        verified_user
+                      </span>
+                      <p className="text-[14px] font-medium text-text-primary">
+                        No security alerts reported by the backend
+                      </p>
+                      <p className="text-[12px] text-text-muted max-w-md">
+                        {dataOrigin === 'backend'
+                          ? 'FastAPI /api/alerts returned an empty list (0 stored alerts). Poll again or inject a synthetic test event.'
+                          : 'No alert records are currently available.'}
+                      </p>
+                      <div className="flex items-center gap-2 mt-1">
+                        {onRetry && (
+                          <button
+                            type="button"
+                            onClick={onRetry}
+                            className="px-3 py-1.5 rounded-lg bg-surface-container text-text-primary hover:bg-surface-hover font-mono text-[11px] font-semibold"
+                          >
+                            Refresh Alerts
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={handleSimulateClick}
+                          className="px-3 py-1.5 rounded-lg bg-primary text-on-primary font-mono text-[11px] font-semibold"
+                        >
+                          Simulate Ingest
+                        </button>
+                      </div>
+                    </div>
+                  </td>
+                </tr>
               ) : pagedAlerts.length === 0 ? (
                 <tr>
                   <td colSpan={8} className="py-12 px-6 text-center">
@@ -791,9 +850,14 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
                             {row.relativeTime} · {row.streamSeq}
                           </div>
                         </td>
-                        <td className="py-3 px-2 max-w-[205px] xl:max-w-[250px]">
-                          <div className="text-[13px] text-text-primary font-semibold truncate flex items-center gap-1.5">
-                            <span className="truncate">{row.event_type}</span>
+                        <td className="py-3 px-2 min-w-[210px] max-w-[280px]">
+                          <div
+                            className="text-[13px] text-text-primary font-semibold truncate"
+                            title={row.event_type}
+                          >
+                            {row.event_type}
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1 mt-0.5">
                             <span className="px-1.5 py-0.5 bg-surface-container text-secondary text-[10px] font-mono rounded shrink-0">
                               {row.tag}
                             </span>
@@ -833,7 +897,7 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
                           <div className="inline-flex items-center gap-1.5 px-2 py-1 rounded bg-surface-container font-mono text-[11px]">
                             <span className={`w-2 h-2 rounded-full ${sevStyles.dot}`} />
                             <span className="text-text-primary font-bold">
-                              {row.anomalyScore}/100
+                              {row.hasAnomalyScore === false ? 'Unscored' : `${row.anomalyScore}/100`}
                             </span>
                           </div>
                         </td>

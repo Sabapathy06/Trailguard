@@ -14,12 +14,17 @@ import {
   ThreatAnalysis,
   TimeRangeFilter,
 } from '../types/soc';
-import { computeDashboardMetrics } from '../utils/socAnalytics';
+import {
+  computeDashboardMetrics,
+  computeRelativeTime,
+  formatDisplayTimestamp,
+} from '../utils/socAnalytics';
 
 export interface ApiResult<T> {
   data: T;
   dataOrigin: DataOrigin;
   connectionState: BackendConnectionState;
+  statusCode?: number;
   error?: string;
 }
 
@@ -40,11 +45,29 @@ export function setRuntimeApiBaseUrl(url: string): void {
   runtimeApiBaseUrlOverride = url.trim();
 }
 
+function extractFastApiErrorMessage(payload: unknown, status: number, statusText: string): string {
+  if (payload && typeof payload === 'object') {
+    const obj = payload as Record<string, unknown>;
+    if (obj.error && typeof obj.error === 'object') {
+      const errObj = obj.error as Record<string, unknown>;
+      const code = typeof errObj.code === 'string' ? errObj.code : `HTTP_${status}`;
+      const msg = typeof errObj.message === 'string' ? errObj.message : statusText;
+      return `${code}: ${msg}`;
+    }
+    if (typeof obj.detail === 'string') {
+      return `HTTP ${status}: ${obj.detail}`;
+    }
+  }
+  return `Backend responded with HTTP ${status} ${statusText}`;
+}
+
 async function fetchJsonWithTimeout<T>(
   path: string,
   options: RequestInit = {},
   timeoutMs = 2500
-): Promise<{ ok: true; data: T; latencyMs: number } | { ok: false; error: string }> {
+): Promise<
+  { ok: true; data: T; latencyMs: number; status: number } | { ok: false; error: string; status?: number }
+> {
   const baseUrl = getApiBaseUrl();
   if (!baseUrl) {
     return { ok: false, error: 'VITE_API_BASE_URL is not configured.' };
@@ -54,29 +77,41 @@ async function fetchJsonWithTimeout<T>(
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   const start = performance.now();
 
+  const headers: Record<string, string> = {};
+  if (options.body !== undefined) {
+    headers['Content-Type'] = 'application/json';
+  }
+
   try {
     const response = await fetch(`${baseUrl}${path}`, {
       ...options,
       signal: controller.signal,
       headers: {
-        'Content-Type': 'application/json',
+        ...headers,
         ...(options.headers || {}),
       },
     });
     const latencyMs = Math.round(performance.now() - start);
     if (!response.ok) {
+      let errorPayload: unknown = null;
+      try {
+        errorPayload = await response.json();
+      } catch {
+        // Non-JSON error body
+      }
       return {
         ok: false,
-        error: `Backend responded with HTTP ${response.status} ${response.statusText}`,
+        status: response.status,
+        error: extractFastApiErrorMessage(errorPayload, response.status, response.statusText),
       };
     }
     const data = (await response.json()) as T;
-    return { ok: true, data, latencyMs };
+    return { ok: true, data, latencyMs, status: response.status };
   } catch (err) {
     const message =
       err instanceof Error
         ? err.name === 'AbortError'
-          ? 'Backend health check timed out after 2.5s.'
+          ? 'Backend request timed out after 2.5s.'
           : err.message
         : 'Unable to reach FastAPI backend.';
     return { ok: false, error: message };
@@ -104,7 +139,7 @@ export async function checkHealth(): Promise<SystemStatus> {
       lastChecked: checkedAt,
       tools: [
         { name: 'FastAPI Core API', status: 'disconnected', detail: 'No VITE_API_BASE_URL set' },
-        { name: 'Telemetry Ingestor', status: 'unavailable', detail: 'Demo dataset active (not live)' },
+        { name: 'SQLite Telemetry Store', status: 'unavailable', detail: 'Demo dataset active (not live)' },
         { name: 'AI Investigation Engine', status: 'unavailable', detail: 'Demo synthesis active' },
         { name: 'SOAR Execution Bridge', status: 'unavailable', detail: 'Dry-run proposals staged locally' },
       ],
@@ -113,13 +148,15 @@ export async function checkHealth(): Promise<SystemStatus> {
 
   const res = await fetchJsonWithTimeout<{
     status?: string;
+    database?: string;
     service_name?: string;
     connection_status?: BackendConnectionState;
     last_updated?: string;
     services?: Record<string, string>;
   }>('/health');
 
-  if (!res.ok) {
+  if (!res.ok || res.data?.status === 'error') {
+    const errDetail = res.ok ? 'Backend reported health error status' : res.error;
     return {
       service_name: 'TrailGuard FastAPI Backend',
       connection_status: 'disconnected',
@@ -128,67 +165,131 @@ export async function checkHealth(): Promise<SystemStatus> {
       apiBaseUrl: baseUrl,
       latencyMs: null,
       dataOrigin: 'sample',
-      message: `FastAPI backend disconnected (${res.error}). Using labelled demo/sample data — not live security detections.`,
+      message: `FastAPI backend disconnected (${errDetail}). Using labelled demo/sample data — not live security detections.`,
       lastChecked: checkedAt,
       tools: [
-        { name: 'FastAPI Core API', status: 'disconnected', detail: res.error },
-        { name: 'Telemetry Ingestor', status: 'unavailable', detail: 'Demo dataset active (not live)' },
+        { name: 'FastAPI Core API', status: 'disconnected', detail: errDetail },
+        { name: 'SQLite Telemetry Store', status: 'unavailable', detail: 'Demo dataset active (not live)' },
         { name: 'AI Investigation Engine', status: 'unavailable', detail: 'Demo synthesis active' },
         { name: 'SOAR Execution Bridge', status: 'unavailable', detail: 'Backend unreachable' },
       ],
     };
   }
 
-  const serviceName = res.data?.service_name || 'TrailGuard FastAPI Backend';
+  const serviceName = res.data?.service_name || 'TrailGuard API';
   const lastUpdated = res.data?.last_updated || isoTimestamp;
+  const dbStatus = res.data?.database || 'connected';
 
   return {
     service_name: serviceName,
     connection_status: 'connected',
     last_updated: lastUpdated,
+    database: dbStatus,
     connectionState: 'connected',
     apiBaseUrl: baseUrl,
     latencyMs: res.latencyMs,
     dataOrigin: 'backend',
-    message: `Connected to ${serviceName} at ${baseUrl} (${res.latencyMs}ms).`,
+    message: `Connected to ${serviceName} at ${baseUrl} (${res.latencyMs}ms · DB ${dbStatus}).`,
     lastChecked: checkedAt,
     tools: [
       { name: 'FastAPI Core API', status: 'connected', detail: `HTTP 200 · ${res.latencyMs}ms` },
-      { name: 'Telemetry Ingestor', status: 'connected', detail: 'Streaming via /api/alerts' },
-      { name: 'AI Investigation Engine', status: 'connected', detail: 'Ready at /api/events/{id}/analyze' },
-      { name: 'SOAR Execution Bridge', status: 'disconnected', detail: 'Requires backend confirmation' },
+      {
+        name: 'SQLite Telemetry Store',
+        status: dbStatus === 'connected' ? 'connected' : 'unavailable',
+        detail: `Database: ${dbStatus} (/api/alerts, /api/metrics)`,
+      },
+      { name: 'AI Investigation Engine', status: 'unavailable', detail: 'Day 4 AI backend not active yet' },
+      { name: 'SOAR Execution Bridge', status: 'unavailable', detail: 'Requires backend SOAR confirmation' },
     ],
   };
 }
 
 function normalizeSeverity(val: unknown): Alert['severity'] {
-  const s = String(val ?? 'medium').toLowerCase();
+  const s = String(val ?? 'medium').trim().toLowerCase();
   if (s === 'critical' || s === 'high' || s === 'medium' || s === 'low') {
     return s;
   }
   return 'medium';
 }
 
+function normalizeAlertStatus(val: unknown): Alert['status'] {
+  const s = String(val ?? 'active').trim().toLowerCase();
+  if (s === 'active' || s === 'open' || s === 'new') return 'active';
+  if (s === 'triaged' || s === 'acknowledged' || s === 'investigating') return 'triaged';
+  if (s === 'false_positive' || s === 'suppressed' || s === 'closed') return 'false_positive';
+  if (s === 'proposal_staged' || s === 'staged') return 'proposal_staged';
+  return 'active';
+}
+
 function normalizeIncidentStatus(val: unknown): Incident['status'] {
-  const s = String(val ?? 'open').toLowerCase();
+  const s = String(val ?? 'open').trim().toLowerCase();
   if (s === 'open' || s === 'investigating' || s === 'pending' || s === 'resolved') {
     return s;
   }
   return 'open';
 }
 
+export interface BackendAlertPayload
+  extends Omit<Partial<Alert>, 'alert_id'>,
+    Partial<SecurityEvent> {
+  alert_id?: string | null;
+  created_at?: string | null;
+  is_simulated?: boolean | null;
+}
+
+export interface BackendIncidentPayload extends Partial<Incident> {
+  created_at?: string | null;
+  updated_at?: string | null;
+}
+
+export interface BackendMetricsPayload extends Omit<Partial<DashboardMetrics>, 'total_incidents'> {
+  active_incidents?: number | null;
+  resolved_incidents?: number | null;
+  total_incidents?: number | null;
+}
+
 export function normalizeAlertFromApi(
-  raw: Partial<Alert> & Partial<SecurityEvent>,
+  rawInput: BackendAlertPayload | null | undefined,
   index = 0
 ): Alert {
-  const eventId = raw.event_id || raw.id || `EVT-API-${index + 1}`;
+  const raw = rawInput && typeof rawInput === 'object' ? rawInput : {};
+  const eventId =
+    (typeof raw.event_id === 'string' && raw.event_id.trim()) ||
+    (typeof raw.alert_id === 'string' && raw.alert_id.trim()) ||
+    (typeof raw.id === 'string' && raw.id.trim()) ||
+    `EVT-API-${index + 1}`;
+  const alertId =
+    typeof raw.alert_id === 'string' && raw.alert_id.trim() ? raw.alert_id.trim() : undefined;
   const severity = normalizeSeverity(raw.severity);
-  const host = raw.host || 'unknown-host';
-  const sourceTool = raw.source_tool || raw.sourceTool || 'FastAPI Sensor';
-  const eventType = raw.event_type || raw.title || 'Security Event';
-  const timestamp = raw.timestamp || new Date().toISOString().slice(0, 19).replace('T', ' ');
-  const description = raw.description || `${eventType} detected on ${host}`;
-  const rawReference = raw.raw_reference || raw.attributes?.ref || `ref:${eventId.toLowerCase()}`;
+  const host =
+    typeof raw.host === 'string' && raw.host.trim() ? raw.host.trim() : 'Unattributed host';
+  const sourceTool =
+    (typeof raw.source_tool === 'string' && raw.source_tool.trim()) ||
+    (typeof raw.sourceTool === 'string' && raw.sourceTool.trim()) ||
+    'TrailGuard Backend';
+  const eventType =
+    (typeof raw.event_type === 'string' && raw.event_type.trim()) ||
+    (typeof raw.title === 'string' && raw.title.trim()) ||
+    'Security Alert';
+  const rawTimestamp = raw.timestamp ?? raw.created_at;
+  const timestamp = formatDisplayTimestamp(rawTimestamp);
+  const relativeTime =
+    typeof raw.relativeTime === 'string' && raw.relativeTime.trim()
+      ? raw.relativeTime.trim()
+      : computeRelativeTime(rawTimestamp);
+  const description =
+    (typeof raw.description === 'string' && raw.description.trim()) ||
+    `${eventType} reported by backend`;
+  const rawReference =
+    (typeof raw.raw_reference === 'string' && raw.raw_reference.trim()) ||
+    raw.attributes?.ref ||
+    (alertId ? `alert:${alertId}` : `ref:${eventId.toLowerCase()}`);
+
+  const isSimulated = Boolean(
+    raw.isSimulated ?? raw.is_simulated ?? description.startsWith('SYNTHETIC SAMPLE ONLY')
+  );
+  const normalizedStatus = normalizeAlertStatus(raw.status);
+
   const sourceLower = sourceTool.toLowerCase();
   const inferredSourceKey =
     raw.sourceKey ||
@@ -196,14 +297,29 @@ export function normalizeAlertFromApi(
       ? 'zeek'
       : sourceLower.includes('suricata')
         ? 'suricata'
-        : sourceLower.includes('falco') || sourceLower.includes('crowdstrike') || sourceLower.includes('edr')
-          ? 'edr'
-          : sourceLower.includes('okta') || sourceLower.includes('iam')
-            ? 'auth'
-            : 'auditd');
+        : sourceLower.includes('wazuh')
+          ? 'wazuh'
+          : sourceLower.includes('sysmon')
+            ? 'sysmon'
+            : sourceLower.includes('falco') ||
+                sourceLower.includes('crowdstrike') ||
+                sourceLower.includes('edr')
+              ? 'edr'
+              : sourceLower.includes('okta') || sourceLower.includes('iam')
+                ? 'auth'
+                : sourceLower.includes('auditd')
+                  ? 'auditd'
+                  : 'backend');
+
+  const hasAnomalyScore =
+    typeof raw.anomalyScore === 'number' && Number.isFinite(raw.anomalyScore);
+  const anomalyScore = hasAnomalyScore
+    ? Math.max(0, Math.min(100, Math.round(raw.anomalyScore as number)))
+    : 0;
 
   return {
-    id: raw.id || eventId,
+    id: alertId || raw.id || eventId,
+    alert_id: alertId,
     event_id: eventId,
     timestamp,
     host,
@@ -212,59 +328,80 @@ export function normalizeAlertFromApi(
     severity,
     description,
     raw_reference: rawReference,
-    relativeTime: raw.relativeTime || 'Live',
-    streamSeq: raw.streamSeq || `#${50000 + index}`,
-    title: raw.title || eventType,
-    tag: raw.tag || sourceTool,
+    relativeTime,
+    streamSeq: raw.streamSeq || (alertId ? `#${alertId}` : `#API-${index + 1}`),
+    title: (typeof raw.title === 'string' && raw.title.trim()) || eventType,
+    tag:
+      (typeof raw.tag === 'string' && raw.tag.trim()) ||
+      (isSimulated ? 'SYNTHETIC SAMPLE' : alertId || sourceTool),
     hostKey: raw.hostKey || host.split('.')[0] || host,
     sourceTool,
     sourceKey: inferredSourceKey,
-    sourceDetail: raw.sourceDetail || `${sourceTool} · live`,
-    anomalyScore:
-      typeof raw.anomalyScore === 'number'
-        ? raw.anomalyScore
-        : severity === 'critical'
-          ? 92
-          : severity === 'high'
-            ? 81
-            : severity === 'medium'
-              ? 64
-              : 24,
+    sourceDetail: raw.sourceDetail || `${sourceTool} · backend`,
+    anomalyScore,
+    hasAnomalyScore,
     anomalyLabel:
       raw.anomalyLabel ||
-      (severity === 'critical'
-        ? 'High Deviation'
-        : severity === 'high'
-          ? 'Elevated'
-          : 'Baseline'),
-    tabCategory: raw.tabCategory || (severity === 'critical' || severity === 'high' ? 'review' : 'all'),
-    status: raw.status || 'active',
-    isSimulated: Boolean(raw.isSimulated),
+      (hasAnomalyScore
+        ? anomalyScore >= 85
+          ? 'High Deviation'
+          : anomalyScore >= 70
+            ? 'Elevated'
+            : 'Baseline'
+        : 'Unscored (Rule-Based)'),
+    tabCategory:
+      raw.tabCategory ||
+      (normalizedStatus === 'false_positive'
+        ? 'suppressed'
+        : severity === 'critical' || severity === 'high'
+          ? 'review'
+          : isSimulated
+            ? 'simulation'
+            : 'all'),
+    status: normalizedStatus,
+    isSimulated,
     dataOrigin: 'backend',
     attributes: raw.attributes || {
       ref: rawReference,
-      originIp: 'Pending enrichment',
-      userTarget: 'Pending enrichment',
-      targetProcess: 'Pending enrichment',
-      spawnedChild: 'Pending enrichment',
+      originIp: 'Not provided by /api/alerts',
+      userTarget: 'Not provided by /api/alerts',
+      targetProcess: 'Not provided by /api/alerts',
+      spawnedChild: 'Not provided by /api/alerts',
       sessionTty: 'N/A',
       geoLocation: 'Backend Telemetry',
-      sha256: 'Pending hash',
+      sha256: 'Pending enrichment',
     },
     mitre: Array.isArray(raw.mitre) ? raw.mitre : [],
     rawPayload: raw.rawPayload || (raw as Record<string, unknown>),
   };
 }
 
-export function normalizeIncidentFromApi(raw: Partial<Incident>, index = 0): Incident {
-  const incidentId = raw.incident_id || raw.id || `INC-API-${index + 1}`;
+export function normalizeIncidentFromApi(
+  rawInput: BackendIncidentPayload | null | undefined,
+  index = 0
+): Incident {
+  const raw = rawInput && typeof rawInput === 'object' ? rawInput : {};
+  const incidentId =
+    (typeof raw.incident_id === 'string' && raw.incident_id.trim()) ||
+    (typeof raw.id === 'string' && raw.id.trim()) ||
+    `INC-API-${index + 1}`;
   const severity = normalizeSeverity(raw.severity);
   const status = normalizeIncidentStatus(raw.status);
-  const timestamp = raw.timestamp || raw.openedAt || new Date().toISOString().slice(0, 19).replace('T', ' ') + ' UTC';
-  const title = raw.title || `${incidentId}: Security Incident`;
-  const shortTitle = raw.shortTitle || title.replace(/^INC-[^:]+:\s*/i, '');
-  const description = raw.description || raw.signalSummary || 'Correlated incident ingested from FastAPI backend.';
-  const primaryHost = raw.primaryHost || 'Pending host attribution';
+  const rawTimestamp = raw.timestamp ?? raw.created_at ?? raw.updated_at ?? raw.openedAt;
+  const timestamp = formatDisplayTimestamp(rawTimestamp);
+  const relativeLabel = computeRelativeTime(rawTimestamp);
+  const title =
+    (typeof raw.title === 'string' && raw.title.trim()) || `${incidentId}: Security Incident`;
+  const shortTitle =
+    (typeof raw.shortTitle === 'string' && raw.shortTitle.trim()) ||
+    title.replace(/^INC-[^:]+:\s*/i, '');
+  const description =
+    (typeof raw.description === 'string' && raw.description.trim()) ||
+    (typeof raw.signalSummary === 'string' && raw.signalSummary.trim()) ||
+    'Correlated incident ingested from FastAPI backend.';
+  const primaryHost =
+    (typeof raw.primaryHost === 'string' && raw.primaryHost.trim()) ||
+    'Unattributed host';
   const priorityMap: Record<Alert['severity'], Incident['priority']> = {
     critical: 'CRITICAL P1',
     high: 'HIGH P2',
@@ -289,7 +426,7 @@ export function normalizeIncidentFromApi(raw: Partial<Incident>, index = 0): Inc
     statusLabel: raw.statusLabel || statusLabelMap[status],
     timestamp,
     description,
-    timeLabel: raw.timeLabel || timestamp,
+    timeLabel: raw.timeLabel || relativeLabel,
     slaCountdown: raw.slaCountdown,
     primaryHost,
     tierBadge: raw.tierBadge,
@@ -300,18 +437,18 @@ export function normalizeIncidentFromApi(raw: Partial<Incident>, index = 0): Inc
     footerRight: raw.footerRight || 'FastAPI Synced',
     openedAt: raw.openedAt || timestamp,
     blastRadiusLabel: raw.blastRadiusLabel || `BLAST RADIUS: ${severity.toUpperCase()}`,
-    tactics: Array.isArray(raw.tactics) && raw.tactics.length > 0 ? raw.tactics : ['Pending MITRE Triage'],
+    tactics: Array.isArray(raw.tactics) && raw.tactics.length > 0 ? raw.tactics : ['Pending Triage'],
     vectors: Array.isArray(raw.vectors) ? raw.vectors : [],
     isSampleData: false,
     dataOrigin: 'backend',
     scope: raw.scope || {
       primaryTarget: primaryHost,
-      primaryTargetSub: 'FastAPI Telemetry Target',
+      primaryTargetSub: 'FastAPI Incident Target',
       sourceOrigin: 'FastAPI Correlation',
-      sourceOriginSub: 'Backend Sensor Feed',
+      sourceOriginSub: 'Backend Database',
       detectedTactic: 'Pending Classification',
       detectedTacticSub: shortTitle,
-      aiConfidence: 'Pending',
+      aiConfidence: 'Unscored',
       aiEngine: 'TrailGuard FastAPI Backend',
     },
     timeline: Array.isArray(raw.timeline) ? raw.timeline : [],
@@ -321,55 +458,58 @@ export function normalizeIncidentFromApi(raw: Partial<Incident>, index = 0): Inc
     recommendation:
       raw.recommendation ||
       'Review correlated backend telemetry events before staging containment actions.',
-    linkedAlertId: raw.linkedAlertId || 'EVT-92810-TG',
+    linkedAlertId: raw.linkedAlertId || incidentId,
   };
 }
 
 export function normalizeMetricsFromApi(
-  raw: Partial<DashboardMetrics>,
+  rawInput: BackendMetricsPayload | null | undefined,
   fallbackAlerts: Alert[],
   fallbackIncidents: Incident[],
   timeRange: TimeRangeFilter
 ): DashboardMetrics {
+  const raw = rawInput && typeof rawInput === 'object' ? rawInput : {};
   const base = computeDashboardMetrics(fallbackAlerts, fallbackIncidents, timeRange, 'backend');
 
+  const safeNum = (val: unknown): number | null =>
+    typeof val === 'number' && Number.isFinite(val) && val >= 0 ? Math.round(val) : null;
+
   const critical =
-    typeof raw.critical_alerts === 'number'
-      ? raw.critical_alerts
-      : typeof raw.severityCounts?.critical === 'number'
-        ? raw.severityCounts.critical
-        : base.critical_alerts;
+    safeNum(raw.critical_alerts) ??
+    safeNum(raw.severityCounts?.critical) ??
+    base.critical_alerts;
   const high =
-    typeof raw.high_alerts === 'number'
-      ? raw.high_alerts
-      : typeof raw.severityCounts?.high === 'number'
-        ? raw.severityCounts.high
-        : base.high_alerts;
+    safeNum(raw.high_alerts) ??
+    safeNum(raw.severityCounts?.high) ??
+    base.high_alerts;
   const medium =
-    typeof raw.medium_alerts === 'number'
-      ? raw.medium_alerts
-      : typeof raw.severityCounts?.medium === 'number'
-        ? raw.severityCounts.medium
-        : base.medium_alerts;
+    safeNum(raw.medium_alerts) ??
+    safeNum(raw.severityCounts?.medium) ??
+    base.medium_alerts;
   const low =
-    typeof raw.low_alerts === 'number'
-      ? raw.low_alerts
-      : typeof raw.severityCounts?.low === 'number'
-        ? raw.severityCounts.low
-        : base.low_alerts;
+    safeNum(raw.low_alerts) ??
+    safeNum(raw.severityCounts?.low) ??
+    base.low_alerts;
 
   const totalAlerts =
-    typeof raw.total_alerts === 'number'
-      ? raw.total_alerts
-      : typeof raw.totalAlerts === 'number'
-        ? raw.totalAlerts
-        : critical + high + medium + low || base.total_alerts;
+    safeNum(raw.total_alerts) ??
+    safeNum(raw.totalAlerts) ??
+    critical + high + medium + low;
   const totalEvents =
-    typeof raw.total_events === 'number'
-      ? raw.total_events
-      : typeof raw.totalEvents === 'number'
-        ? raw.totalEvents
-        : totalAlerts;
+    safeNum(raw.total_events) ??
+    safeNum(raw.totalEvents) ??
+    totalAlerts;
+
+  const activeIncidents =
+    safeNum(raw.active_incidents) ??
+    safeNum(raw.activeIncidents) ??
+    base.activeIncidents;
+  const resolvedIncidents =
+    safeNum(raw.resolved_incidents) ??
+    safeNum(raw.resolvedIncidents) ??
+    base.resolvedIncidents;
+  const totalIncidents =
+    safeNum(raw.total_incidents) ?? activeIncidents + resolvedIncidents;
 
   const severityCounts: Record<Alert['severity'], number> = {
     critical,
@@ -413,7 +553,19 @@ export function normalizeMetricsFromApi(
     totalEvents,
     totalAlerts,
     severityCounts,
-    donutSegments: Array.isArray(raw.donutSegments) && raw.donutSegments.length > 0 ? raw.donutSegments : computedDonut,
+    activeIncidents,
+    resolvedIncidents,
+    total_incidents: totalIncidents,
+    meanTimeToTriage:
+      typeof raw.meanTimeToTriage === 'string' && raw.meanTimeToTriage.trim()
+        ? raw.meanTimeToTriage
+        : activeIncidents > 0
+          ? base.meanTimeToTriage
+          : '0m 00s',
+    donutSegments:
+      Array.isArray(raw.donutSegments) && raw.donutSegments.length > 0
+        ? raw.donutSegments
+        : computedDonut,
     timelineSeries:
       Array.isArray(raw.timelineSeries) && raw.timelineSeries.length > 0
         ? raw.timelineSeries
@@ -423,8 +575,35 @@ export function normalizeMetricsFromApi(
   };
 }
 
+function unwrapCollection<T>(payload: unknown, keys: string[]): T[] {
+  if (Array.isArray(payload)) {
+    return payload as T[];
+  }
+  if (payload && typeof payload === 'object') {
+    const obj = payload as Record<string, unknown>;
+    for (const k of keys) {
+      if (Array.isArray(obj[k])) {
+        return obj[k] as T[];
+      }
+    }
+  }
+  return [];
+}
+
+function deduplicateByKey<T>(items: T[], getKey: (item: T) => string): T[] {
+  const seen = new Set<string>();
+  const out: T[] = [];
+  for (const item of items) {
+    const key = getKey(item);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(item);
+  }
+  return out;
+}
+
 export async function fetchAlerts(): Promise<ApiResult<Alert[]>> {
-  const res = await fetchJsonWithTimeout<Array<Partial<Alert> & Partial<SecurityEvent>>>('/api/alerts');
+  const res = await fetchJsonWithTimeout<unknown>('/api/alerts');
   if (!res.ok) {
     return {
       data: INITIAL_ALERTS,
@@ -433,16 +612,18 @@ export async function fetchAlerts(): Promise<ApiResult<Alert[]>> {
       error: res.error,
     };
   }
-  const rows = Array.isArray(res.data) ? res.data : [];
+  const rows = unwrapCollection<BackendAlertPayload>(res.data, ['items', 'alerts', 'data']);
+  const normalized = rows.map((a, idx) => normalizeAlertFromApi(a, idx));
+  const uniqueAlerts = deduplicateByKey(normalized, (a) => a.event_id);
   return {
-    data: rows.map((a, idx) => normalizeAlertFromApi(a, idx)),
+    data: uniqueAlerts,
     dataOrigin: 'backend',
     connectionState: 'connected',
   };
 }
 
 export async function fetchIncidents(): Promise<ApiResult<Incident[]>> {
-  const res = await fetchJsonWithTimeout<Array<Partial<Incident>>>('/api/incidents');
+  const res = await fetchJsonWithTimeout<unknown>('/api/incidents');
   if (!res.ok) {
     return {
       data: INITIAL_INCIDENTS,
@@ -451,9 +632,11 @@ export async function fetchIncidents(): Promise<ApiResult<Incident[]>> {
       error: res.error,
     };
   }
-  const rows = Array.isArray(res.data) ? res.data : [];
+  const rows = unwrapCollection<BackendIncidentPayload>(res.data, ['items', 'incidents', 'data']);
+  const normalized = rows.map((inc, idx) => normalizeIncidentFromApi(inc, idx));
+  const uniqueIncidents = deduplicateByKey(normalized, (i) => i.incident_id);
   return {
-    data: rows.map((inc, idx) => normalizeIncidentFromApi(inc, idx)),
+    data: uniqueIncidents,
     dataOrigin: 'backend',
     connectionState: 'connected',
   };
@@ -464,7 +647,7 @@ export async function fetchMetrics(
   fallbackIncidents: Incident[],
   timeRange: TimeRangeFilter
 ): Promise<ApiResult<DashboardMetrics>> {
-  const res = await fetchJsonWithTimeout<Partial<DashboardMetrics>>(
+  const res = await fetchJsonWithTimeout<BackendMetricsPayload>(
     `/api/metrics?range=${timeRange}`
   );
   if (!res.ok) {
@@ -491,14 +674,82 @@ export async function ingestEvent(event: SecurityEvent): Promise<ApiResult<Secur
     return {
       data: event,
       dataOrigin: 'sample',
-      connectionState: 'disconnected',
+      connectionState: res.status !== undefined ? 'connected' : 'disconnected',
+      statusCode: res.status,
       error: res.error,
+    };
+  }
+  if (res.status !== 201) {
+    return {
+      data: event,
+      dataOrigin: 'sample',
+      connectionState: 'connected',
+      statusCode: res.status,
+      error: `Expected HTTP 201 from /api/events/ingest, received HTTP ${res.status}.`,
     };
   }
   return {
     data: res.data,
     dataOrigin: 'backend',
     connectionState: 'connected',
+    statusCode: res.status,
+  };
+}
+
+export interface LiveIngestRefreshOutcome {
+  ingested: boolean;
+  statusCode?: number;
+  ingestedEventId: string;
+  alertGeneratedByBackend: boolean;
+  alertsResult?: ApiResult<Alert[]>;
+  metricsResult?: ApiResult<DashboardMetrics>;
+  error?: string;
+  refreshError?: string;
+}
+
+export async function ingestLiveEventAndRefresh(
+  event: SecurityEvent,
+  options: { currentIncidents: Incident[]; timeRange: TimeRangeFilter }
+): Promise<LiveIngestRefreshOutcome> {
+  const ingestRes = await ingestEvent(event);
+  if (ingestRes.dataOrigin !== 'backend' || ingestRes.statusCode !== 201) {
+    return {
+      ingested: false,
+      statusCode: ingestRes.statusCode,
+      ingestedEventId: event.event_id,
+      alertGeneratedByBackend: false,
+      error:
+        ingestRes.error ??
+        `Event ingestion failed (expected HTTP 201, received ${ingestRes.statusCode ?? 'no response'}).`,
+    };
+  }
+
+  const alertsRes = await fetchAlerts();
+  const effectiveAlerts = alertsRes.dataOrigin === 'backend' ? alertsRes.data : [];
+  const effectiveIncidents = options.currentIncidents.filter(
+    (inc) => inc.dataOrigin === 'backend'
+  );
+  const metricsRes = await fetchMetrics(
+    effectiveAlerts,
+    effectiveIncidents,
+    options.timeRange
+  );
+
+  const refreshErrors = [alertsRes.error, metricsRes.error].filter(
+    (msg): msg is string => Boolean(msg)
+  );
+  const alertGeneratedByBackend =
+    alertsRes.dataOrigin === 'backend' &&
+    alertsRes.data.some((a) => a.event_id === event.event_id);
+
+  return {
+    ingested: true,
+    statusCode: 201,
+    ingestedEventId: event.event_id,
+    alertGeneratedByBackend,
+    alertsResult: alertsRes,
+    metricsResult: metricsRes,
+    refreshError: refreshErrors.length > 0 ? refreshErrors.join(' · ') : undefined,
   };
 }
 

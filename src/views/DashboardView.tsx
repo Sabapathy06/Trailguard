@@ -288,17 +288,37 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       </div>
 
       {/* Backend Connection & Provenance Notice */}
-      {!bannerDismissed && !isBackendConnected && (
-        <div className="relative overflow-hidden rounded-xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 border bg-severity-medium/10 border-severity-medium/25">
+      {!bannerDismissed && (!isBackendConnected || apiError) && (
+        <div
+          className={`relative overflow-hidden rounded-xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 border ${
+            isBackendConnected
+              ? 'bg-severity-high/10 border-severity-high/30'
+              : 'bg-severity-medium/10 border-severity-medium/25'
+          }`}
+        >
           <div className="flex items-center gap-2 min-w-0">
-            <div className="p-1 rounded flex items-center justify-center shrink-0 bg-severity-medium/20">
-              <span className="material-symbols-outlined text-[18px] text-severity-medium">
-                cloud_off
+            <div
+              className={`p-1 rounded flex items-center justify-center shrink-0 ${
+                isBackendConnected ? 'bg-severity-high/20' : 'bg-severity-medium/20'
+              }`}
+            >
+              <span
+                className={`material-symbols-outlined text-[18px] ${
+                  isBackendConnected ? 'text-severity-high' : 'text-severity-medium'
+                }`}
+              >
+                {isBackendConnected ? 'warning' : 'cloud_off'}
               </span>
             </div>
             <div className="flex flex-col min-w-0">
-              <span className="font-mono text-[11px] font-semibold truncate text-severity-medium">
-                FastAPI backend disconnected ({apiError ?? 'VITE_API_BASE_URL unset'}). Using demo data fallback — not real security detections.
+              <span
+                className={`font-mono text-[11px] font-semibold truncate ${
+                  isBackendConnected ? 'text-severity-high' : 'text-severity-medium'
+                }`}
+              >
+                {isBackendConnected
+                  ? `Backend reachable with partial endpoint error (${apiError}). Failed sections retain safe fallback.`
+                  : `FastAPI backend disconnected (${apiError ?? 'VITE_API_BASE_URL unset'}). Using demo data fallback — not real security detections.`}
               </span>
             </div>
           </div>
@@ -315,7 +335,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               onClick={onReconnectApi}
               className="px-3 py-1 rounded bg-primary text-on-primary font-mono text-[11px] font-semibold hover:bg-secondary transition-colors"
             >
-              Check /health
+              {isBackendConnected ? 'Retry Sync' : 'Check /health'}
             </button>
           </div>
         </div>
@@ -492,20 +512,32 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               <div className="h-3 w-full rounded bg-surface-container" />
             </div>
           ) : metrics.total_alerts === 0 ? (
-            <div className="h-56 flex flex-col items-center justify-center gap-2 text-center bg-surface-container-low rounded-lg">
+            <div className="h-56 flex flex-col items-center justify-center gap-2 text-center bg-surface-container-low rounded-lg px-4">
               <span className="material-symbols-outlined text-[28px] text-text-muted">
                 timeline
               </span>
               <p className="text-[13px] font-medium text-text-primary">
-                No alerts recorded in the {timeRange} window
+                {metrics.dataOrigin === 'backend'
+                  ? `No alerts reported by backend in the ${timeRange} window`
+                  : `No alerts recorded in the ${timeRange} window`}
               </p>
-              <button
-                type="button"
-                onClick={() => onChangeTimeRange('7d')}
-                className="font-mono text-[11px] text-primary hover:underline"
-              >
-                Expand to 7d window
-              </button>
+              {timeRange !== '7d' ? (
+                <button
+                  type="button"
+                  onClick={() => onChangeTimeRange('7d')}
+                  className="font-mono text-[11px] text-primary hover:underline"
+                >
+                  Expand to 7d window
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleRefresh}
+                  className="font-mono text-[11px] text-primary hover:underline"
+                >
+                  Refresh telemetry
+                </button>
+              )}
             </div>
           ) : (
             <>
@@ -824,7 +856,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               ))
             ) : scopedAlerts.length === 0 ? (
               <div className="p-6 rounded-lg bg-surface-container-low text-center font-mono text-[11px] text-text-muted">
-                No security events found within {timeRange}.
+                {metrics.dataOrigin === 'backend'
+                  ? 'Backend connected · 0 security alerts reported in this window.'
+                  : `No security events found within ${timeRange}.`}
               </div>
             ) : (
               scopedAlerts.slice(0, 3).map((ev) => {
@@ -900,7 +934,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           <div className="pt-3 flex items-center justify-between text-text-muted font-mono text-[11px]">
             <span>Showing top {Math.min(3, scopedAlerts.length)} of {scopedAlerts.length}</span>
             <span className="text-text-secondary">
-              {systemStatus.latencyMs !== null ? `API ${systemStatus.latencyMs}ms` : 'Demo Sample Stream'}
+              {metrics.dataOrigin === 'backend'
+                ? systemStatus.latencyMs !== null
+                  ? `FastAPI ${systemStatus.latencyMs}ms`
+                  : 'FastAPI Stream'
+                : 'Demo Sample Stream'}
             </span>
           </div>
         </div>

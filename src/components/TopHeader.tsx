@@ -29,10 +29,96 @@ const SECTION_TITLES: Record<NavSection, string> = {
   settings: 'Settings',
 };
 
-type SearchResultItem =
+export type SearchResultItem =
   | { kind: 'alert'; id: string; title: string; subtitle: string; severity: string }
   | { kind: 'incident'; id: string; title: string; subtitle: string; status: string }
   | { kind: 'host'; hostname: string; subtitle: string; count: number };
+
+export function buildGlobalSearchResults(
+  query: string,
+  alerts: AlertEvent[],
+  incidents: Incident[]
+): {
+  alerts: SearchResultItem[];
+  incidents: SearchResultItem[];
+  hosts: SearchResultItem[];
+  flat: SearchResultItem[];
+} {
+  const q = query.trim().toLowerCase();
+  if (!q) return { alerts: [], incidents: [], hosts: [], flat: [] };
+
+  const matchedAlerts = alerts
+    .filter((a) =>
+      `${a.event_id} ${a.alert_id ?? ''} ${a.event_type} ${a.title} ${a.tag} ${a.host} ${a.source_tool} ${a.raw_reference}`
+        .toLowerCase()
+        .includes(q)
+    )
+    .slice(0, 4)
+    .map(
+      (a): SearchResultItem => ({
+        kind: 'alert',
+        id: a.event_id,
+        title: a.title,
+        subtitle: `${a.event_id} · ${a.host} · ${a.source_tool}`,
+        severity: a.severity,
+      })
+    );
+
+  const matchedIncidents = incidents
+    .filter((inc) =>
+      `${inc.incident_id} ${inc.id} ${inc.title} ${inc.primaryHost} ${inc.statusLabel} ${inc.tactics.join(' ')}`
+        .toLowerCase()
+        .includes(q)
+    )
+    .slice(0, 4)
+    .map(
+      (inc): SearchResultItem => ({
+        kind: 'incident',
+        id: inc.id,
+        title: inc.shortTitle,
+        subtitle: `${inc.id} · ${inc.primaryHost}`,
+        status: inc.statusLabel,
+      })
+    );
+
+  const hostMap = new Map<string, { sources: Set<string>; count: number }>();
+  alerts.forEach((a) => {
+    const entry = hostMap.get(a.host) ?? { sources: new Set<string>(), count: 0 };
+    entry.sources.add(a.sourceTool);
+    entry.count += 1;
+    hostMap.set(a.host, entry);
+  });
+  incidents.forEach((inc) => {
+    const entry = hostMap.get(inc.primaryHost) ?? { sources: new Set<string>(), count: 0 };
+    entry.sources.add(inc.id);
+    entry.count += 1;
+    hostMap.set(inc.primaryHost, entry);
+    inc.signals.forEach((sig) => {
+      const sigEntry = hostMap.get(sig.host) ?? { sources: new Set<string>(), count: 0 };
+      sigEntry.sources.add(sig.sourceTool);
+      sigEntry.count += 1;
+      hostMap.set(sig.host, sigEntry);
+    });
+  });
+
+  const matchedHosts: SearchResultItem[] = Array.from(hostMap.entries())
+    .filter(([hostname]) => hostname.toLowerCase().includes(q))
+    .slice(0, 4)
+    .map(([hostname, meta]) => ({
+      kind: 'host',
+      hostname,
+      subtitle: Array.from(meta.sources).slice(0, 2).join(' · '),
+      count: meta.count,
+    }));
+
+  const flat = [...matchedAlerts, ...matchedIncidents, ...matchedHosts];
+  return {
+    alerts: matchedAlerts,
+    incidents: matchedIncidents,
+    hosts: matchedHosts,
+    flat,
+  };
+}
 
 export const TopHeader: React.FC<TopHeaderProps> = ({
   activeSection,
@@ -88,82 +174,10 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
   }, []);
 
   // Build unified index of alerts, incidents, and hostnames
-  const results = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return { alerts: [], incidents: [], hosts: [], flat: [] as SearchResultItem[] };
-
-    const matchedAlerts = alerts
-      .filter((a) =>
-        `${a.event_id} ${a.event_type} ${a.title} ${a.tag} ${a.host} ${a.source_tool} ${a.raw_reference}`
-          .toLowerCase()
-          .includes(q)
-      )
-      .slice(0, 4)
-      .map(
-        (a): SearchResultItem => ({
-          kind: 'alert',
-          id: a.id,
-          title: a.title,
-          subtitle: `${a.event_id} · ${a.host} · ${a.source_tool}`,
-          severity: a.severity,
-        })
-      );
-
-    const matchedIncidents = incidents
-      .filter((inc) =>
-        `${inc.id} ${inc.title} ${inc.primaryHost} ${inc.statusLabel} ${inc.tactics.join(' ')}`
-          .toLowerCase()
-          .includes(q)
-      )
-      .slice(0, 4)
-      .map(
-        (inc): SearchResultItem => ({
-          kind: 'incident',
-          id: inc.id,
-          title: inc.shortTitle,
-          subtitle: `${inc.id} · ${inc.primaryHost}`,
-          status: inc.statusLabel,
-        })
-      );
-
-    const hostMap = new Map<string, { sources: Set<string>; count: number }>();
-    alerts.forEach((a) => {
-      const entry = hostMap.get(a.host) ?? { sources: new Set<string>(), count: 0 };
-      entry.sources.add(a.sourceTool);
-      entry.count += 1;
-      hostMap.set(a.host, entry);
-    });
-    incidents.forEach((inc) => {
-      const entry = hostMap.get(inc.primaryHost) ?? { sources: new Set<string>(), count: 0 };
-      entry.sources.add(inc.id);
-      entry.count += 1;
-      hostMap.set(inc.primaryHost, entry);
-      inc.signals.forEach((sig) => {
-        const sigEntry = hostMap.get(sig.host) ?? { sources: new Set<string>(), count: 0 };
-        sigEntry.sources.add(sig.sourceTool);
-        sigEntry.count += 1;
-        hostMap.set(sig.host, sigEntry);
-      });
-    });
-
-    const matchedHosts: SearchResultItem[] = Array.from(hostMap.entries())
-      .filter(([hostname]) => hostname.toLowerCase().includes(q))
-      .slice(0, 4)
-      .map(([hostname, meta]) => ({
-        kind: 'host',
-        hostname,
-        subtitle: Array.from(meta.sources).slice(0, 2).join(' · '),
-        count: meta.count,
-      }));
-
-    const flat = [...matchedAlerts, ...matchedIncidents, ...matchedHosts];
-    return {
-      alerts: matchedAlerts,
-      incidents: matchedIncidents,
-      hosts: matchedHosts,
-      flat,
-    };
-  }, [query, alerts, incidents]);
+  const results = useMemo(
+    () => buildGlobalSearchResults(query, alerts, incidents),
+    [query, alerts, incidents]
+  );
 
   const handleSelectResult = (item: SearchResultItem) => {
     setSearchFocused(false);

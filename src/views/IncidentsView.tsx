@@ -624,47 +624,53 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
                 </div>
 
                 <div className="relative pl-6 space-y-4 before:absolute before:left-2 before:top-2 before:bottom-2 before:w-[2px] before:bg-border-subtle">
-                  {activeIncident.timeline.map((step, idx) => {
-                    const dotColor =
-                      step.severity === 'critical'
-                        ? 'bg-severity-critical'
-                        : step.severity === 'high'
-                          ? 'bg-severity-high'
+                  {activeIncident.timeline.length === 0 ? (
+                    <p className="font-mono text-[11px] text-text-muted py-2">
+                      No reconstructed timeline steps attached to this backend incident yet.
+                    </p>
+                  ) : (
+                    activeIncident.timeline.map((step, idx) => {
+                      const dotColor =
+                        step.severity === 'critical'
+                          ? 'bg-severity-critical'
+                          : step.severity === 'high'
+                            ? 'bg-severity-high'
+                            : step.severity === 'primary'
+                              ? 'bg-primary'
+                              : step.severity === 'secondary'
+                                ? 'bg-secondary animate-pulse'
+                                : 'bg-severity-medium';
+                      const titleColor =
+                        step.severity === 'critical'
+                          ? 'text-severity-critical'
                           : step.severity === 'primary'
-                            ? 'bg-primary'
+                            ? 'text-primary'
                             : step.severity === 'secondary'
-                              ? 'bg-secondary animate-pulse'
-                              : 'bg-severity-medium';
-                    const titleColor =
-                      step.severity === 'critical'
-                        ? 'text-severity-critical'
-                        : step.severity === 'primary'
-                          ? 'text-primary'
-                          : step.severity === 'secondary'
-                            ? 'text-secondary'
-                            : 'text-tertiary';
-                    return (
-                      <div key={idx} className="relative flex flex-col gap-1">
-                        <span
-                          className={`absolute -left-6 top-1 w-2.5 h-2.5 rounded-full ring-4 ring-surface-card ${dotColor}`}
-                        />
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <span className="font-mono text-[11px] text-text-muted tabular-nums">
-                            {step.time}
-                          </span>
-                          <span className={`font-mono text-[11px] font-semibold ${titleColor}`}>
-                            {step.title}
-                          </span>
-                          <span className="px-1.5 py-0.5 rounded bg-surface-container font-mono text-[10px] text-text-secondary">
-                            {step.badge}
-                          </span>
+                              ? 'text-secondary'
+                              : 'text-tertiary';
+                      return (
+                        <div key={idx} className="relative flex flex-col gap-1">
+                          <span
+                            className={`absolute -left-6 top-1 w-2.5 h-2.5 rounded-full ring-4 ring-surface-card ${dotColor}`}
+                          />
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="font-mono text-[11px] text-text-muted tabular-nums">
+                              {step.time}
+                            </span>
+                            <span className={`font-mono text-[11px] font-semibold ${titleColor}`}>
+                              {step.title}
+                            </span>
+                            <span className="px-1.5 py-0.5 rounded bg-surface-container font-mono text-[10px] text-text-secondary">
+                              {step.badge}
+                            </span>
+                          </div>
+                          <p className="text-[12px] text-text-secondary leading-relaxed">
+                            {step.description}
+                          </p>
                         </div>
-                        <p className="text-[12px] text-text-secondary leading-relaxed">
-                          {step.description}
-                        </p>
-                      </div>
-                    );
-                  })}
+                      );
+                    })
+                  )}
                 </div>
               </div>
 
@@ -702,54 +708,62 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-border-subtle font-mono text-[11px] text-text-secondary">
-                      {activeIncident.signals.map((sig) => (
-                        <tr key={sig.eventId} className="hover:bg-surface-hover/70 transition-colors">
-                          <td className="py-2 px-3 font-semibold text-text-primary whitespace-nowrap">
-                            {sig.eventId}
-                          </td>
-                          <td className="py-2 px-3 text-text-muted tabular-nums whitespace-nowrap">
-                            {sig.timestamp}
-                          </td>
-                          <td className="py-2 px-3 text-text-primary whitespace-nowrap">
-                            {sig.host}
-                          </td>
-                          <td className="py-2 px-3 whitespace-nowrap">
-                            <span className="inline-flex items-center gap-1.5">
-                              <span
-                                className={`w-2 h-2 rounded-full ${
-                                  sig.sourceColor === 'critical'
-                                    ? 'bg-severity-critical'
-                                    : sig.sourceColor === 'primary'
-                                      ? 'bg-primary'
-                                      : 'bg-secondary'
-                                }`}
-                              />
-                              <span>{sig.sourceTool}</span>
-                            </span>
-                          </td>
-                          <td className="py-2 px-3 text-text-primary">
-                            <div>{sig.classification}</div>
-                            {sig.rawReference && (
-                              <div className="text-[10px] text-text-muted">{sig.rawReference}</div>
-                            )}
-                          </td>
-                          <td className="py-2 px-3">
-                            <span
-                              className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
-                                sig.severity === 'CRIT'
-                                  ? 'bg-severity-critical/15 text-severity-critical'
-                                  : sig.severity === 'HIGH'
-                                    ? 'bg-severity-high/15 text-severity-high'
-                                    : sig.severity === 'MED'
-                                      ? 'bg-severity-medium/15 text-severity-medium'
-                                      : 'bg-severity-low/15 text-severity-low'
-                              }`}
-                            >
-                              {sig.severity}
-                            </span>
+                      {activeIncident.signals.length === 0 ? (
+                        <tr>
+                          <td colSpan={6} className="py-4 px-3 text-center text-text-muted">
+                            No correlated raw signals linked by /api/incidents yet.
                           </td>
                         </tr>
-                      ))}
+                      ) : (
+                        activeIncident.signals.map((sig) => (
+                          <tr key={sig.eventId} className="hover:bg-surface-hover/70 transition-colors">
+                            <td className="py-2 px-3 font-semibold text-text-primary whitespace-nowrap">
+                              {sig.eventId}
+                            </td>
+                            <td className="py-2 px-3 text-text-muted tabular-nums whitespace-nowrap">
+                              {sig.timestamp}
+                            </td>
+                            <td className="py-2 px-3 text-text-primary whitespace-nowrap">
+                              {sig.host}
+                            </td>
+                            <td className="py-2 px-3 whitespace-nowrap">
+                              <span className="inline-flex items-center gap-1.5">
+                                <span
+                                  className={`w-2 h-2 rounded-full ${
+                                    sig.sourceColor === 'critical'
+                                      ? 'bg-severity-critical'
+                                      : sig.sourceColor === 'primary'
+                                        ? 'bg-primary'
+                                        : 'bg-secondary'
+                                  }`}
+                                />
+                                <span>{sig.sourceTool}</span>
+                              </span>
+                            </td>
+                            <td className="py-2 px-3 text-text-primary">
+                              <div>{sig.classification}</div>
+                              {sig.rawReference && (
+                                <div className="text-[10px] text-text-muted">{sig.rawReference}</div>
+                              )}
+                            </td>
+                            <td className="py-2 px-3">
+                              <span
+                                className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                                  sig.severity === 'CRIT'
+                                    ? 'bg-severity-critical/15 text-severity-critical'
+                                    : sig.severity === 'HIGH'
+                                      ? 'bg-severity-high/15 text-severity-high'
+                                      : sig.severity === 'MED'
+                                        ? 'bg-severity-medium/15 text-severity-medium'
+                                        : 'bg-severity-low/15 text-severity-low'
+                                }`}
+                              >
+                                {sig.severity}
+                              </span>
+                            </td>
+                          </tr>
+                        ))
+                      )}
                     </tbody>
                   </table>
                 </div>

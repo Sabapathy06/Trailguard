@@ -17,18 +17,70 @@ const SEVERITY_RANK: Record<Severity, number> = {
   low: 1,
 };
 
+export function parseTimestampMs(raw: unknown): number | null {
+  if (typeof raw !== 'string' || !raw.trim()) return null;
+  const trimmed = raw.trim();
+  // Normalize "YYYY-MM-DD HH:mm:ss" (with optional " UTC") into ISO UTC for consistent parsing
+  const normalized = /^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}(\s+UTC)?$/i.test(trimmed)
+    ? trimmed.replace(/\s+UTC$/i, '').replace(/\s+/, 'T') + 'Z'
+    : trimmed;
+  const ms = Date.parse(normalized);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+export function formatDisplayTimestamp(raw: unknown): string {
+  if (typeof raw !== 'string' || !raw.trim()) {
+    return 'Unknown timestamp';
+  }
+  const ms = parseTimestampMs(raw);
+  if (ms === null) {
+    return 'Invalid timestamp';
+  }
+  return new Date(ms).toISOString().slice(0, 19).replace('T', ' ') + ' UTC';
+}
+
+export function computeRelativeTime(raw: unknown, nowMs = Date.now()): string {
+  const ms = parseTimestampMs(raw);
+  if (ms === null) return 'Unknown';
+  const diffSec = Math.max(0, Math.floor((nowMs - ms) / 1000));
+  if (diffSec < 45) return 'Just now';
+  if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m ago`;
+  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h ago`;
+  return `${Math.floor(diffSec / 86400)}d ago`;
+}
+
 export function filterAlertsByTimeRange(alerts: Alert[], timeRange: TimeRangeFilter): Alert[] {
   if (timeRange === '7d') return alerts;
-  if (timeRange === '24h') {
-    return alerts.filter((a) => !a.relativeTime.includes('d ago'));
-  }
-  // 1h filter: keep recent alerts within minutes or "Just now"
-  return alerts.filter(
-    (a) =>
+  const nowMs = Date.now();
+  const windowMs = timeRange === '1h' ? 3600 * 1000 : 24 * 3600 * 1000;
+
+  return alerts.filter((a) => {
+    // For sample/demo records with relativeTime markers, preserve deterministic relative slicing
+    if (a.dataOrigin === 'sample') {
+      if (timeRange === '24h') {
+        return !a.relativeTime.includes('d ago');
+      }
+      return (
+        a.relativeTime === 'Just now' ||
+        a.relativeTime.includes('s ago') ||
+        a.relativeTime.includes('m ago')
+      );
+    }
+
+    const parsedMs = parseTimestampMs(a.timestamp);
+    if (parsedMs !== null) {
+      return nowMs - parsedMs <= windowMs;
+    }
+
+    if (timeRange === '24h') {
+      return !a.relativeTime.includes('d ago');
+    }
+    return (
       a.relativeTime === 'Just now' ||
       a.relativeTime.includes('s ago') ||
       a.relativeTime.includes('m ago')
-  );
+    );
+  });
 }
 
 export function computeDashboardMetrics(
@@ -51,7 +103,7 @@ export function computeDashboardMetrics(
 
   for (const alert of scopedAlerts) {
     severityCounts[alert.severity] += 1;
-    if (alert.anomalyScore >= 70) {
+    if (alert.hasAnomalyScore !== false && alert.anomalyScore >= 70) {
       anomaliesScored += 1;
     }
     if (alert.tabCategory === 'suppressed' || alert.status === 'false_positive') {
