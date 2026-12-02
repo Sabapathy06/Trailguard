@@ -35,6 +35,81 @@ class SecurityEvent(BaseModel):
         return value.astimezone(timezone.utc)
 
 
+class WazuhAgent(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    name: str = Field(min_length=1, max_length=255)
+
+    @field_validator("name")
+    @classmethod
+    def normalize_name(cls, value: str) -> str:
+        normalized = value.strip()
+        if not normalized:
+            raise ValueError("agent name must not be blank")
+        return normalized
+
+
+class WazuhRule(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    id: str | int
+    level: int = Field(ge=0, le=15)
+    description: str = Field(min_length=1, max_length=4000)
+    groups: list[str] = Field(default_factory=list)
+
+    @field_validator("id", mode="before")
+    @classmethod
+    def normalize_id(cls, value: object) -> str:
+        if isinstance(value, bool) or not isinstance(value, (str, int)):
+            raise ValueError("rule id must be a string or integer")
+        normalized = str(value).strip()
+        if not normalized or len(normalized) > 100:
+            raise ValueError("rule id must contain 1 to 100 characters")
+        return normalized
+
+    @field_validator("description")
+    @classmethod
+    def normalize_description(cls, value: str) -> str:
+        normalized = value.strip()
+        if not normalized:
+            raise ValueError("rule description must not be blank")
+        return normalized
+
+    @field_validator("groups")
+    @classmethod
+    def validate_groups(cls, values: list[str]) -> list[str]:
+        normalized = [value.strip() for value in values]
+        if any(len(value) > 200 for value in normalized):
+            raise ValueError("rule groups must not exceed 200 characters")
+        return normalized
+
+
+class WazuhAlertInput(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    id: str
+    timestamp: datetime
+    agent: WazuhAgent
+    rule: WazuhRule
+
+    @field_validator("id", mode="before")
+    @classmethod
+    def normalize_id(cls, value: object) -> str:
+        if isinstance(value, bool) or not isinstance(value, (str, int)):
+            raise ValueError("alert id must be a string or integer")
+        normalized = str(value).strip()
+        if not normalized or len(normalized) > 90:
+            raise ValueError("alert id must contain 1 to 90 characters")
+        return normalized
+
+    @field_validator("timestamp")
+    @classmethod
+    def require_timezone_and_normalize_utc(cls, value: datetime) -> datetime:
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise ValueError("timestamp must include a timezone")
+        return value.astimezone(timezone.utc)
+
+
 class Alert(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -58,3 +133,8 @@ class Incident(BaseModel):
     status: str
     created_at: datetime
     updated_at: datetime
+
+
+class WazuhIngestionResult(BaseModel):
+    event: SecurityEvent
+    alert: Alert

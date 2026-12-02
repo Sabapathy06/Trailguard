@@ -58,6 +58,14 @@ class TrailGuardApiTests(unittest.TestCase):
             "https://trailguard-frontend.onrender.com",
         )
 
+    def test_pagination_headers_are_exposed_to_frontend(self) -> None:
+        response = self.client.get(
+            "/api/alerts",
+            headers={"Origin": "https://trailguard-frontend.onrender.com"},
+        )
+
+        self.assertIn("X-Total-Count", response.headers["access-control-expose-headers"])
+
     def test_ingest_validation_and_duplicate_handling(self) -> None:
         response = self.client.post("/api/events/ingest", json=self.sample_event())
         self.assertEqual(response.status_code, 201)
@@ -82,6 +90,130 @@ class TrailGuardApiTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 422)
         self.assertEqual(response.json()["error"]["code"], "validation_error")
+
+    @staticmethod
+    def sample_wazuh_alert(
+        alert_id: str = "1774600000.123",
+        timestamp: str = "2026-01-15T10:00:00-05:00",
+        level: int = 10,
+    ) -> dict[str, object]:
+        return {
+            "id": alert_id,
+            "timestamp": timestamp,
+            "rule": {
+                "id": "5710",
+                "level": level,
+                "description": "SYNTHETIC FIXTURE: repeated authentication failures",
+                "groups": ["authentication_failed", "syslog"],
+            },
+            "agent": {"id": "001", "name": "fixture-endpoint-01"},
+            "full_log": "SYNTHETIC FIXTURE ONLY; no host activity was performed.",
+        }
+
+    def test_wazuh_ingest_normalizes_and_persists_event_and_alert(self) -> None:
+        response = self.client.post(
+            "/api/events/ingest/wazuh",
+            json=self.sample_wazuh_alert(),
+        )
+
+        self.assertEqual(response.status_code, 201)
+        result = response.json()
+        self.assertEqual(result["event"]["event_id"], "WAZUH-1774600000.123")
+        self.assertEqual(result["event"]["timestamp"], "2026-01-15T15:00:00Z")
+        self.assertEqual(result["event"]["host"], "fixture-endpoint-01")
+        self.assertEqual(result["event"]["source_tool"], "Wazuh")
+        self.assertEqual(result["event"]["event_type"], "Authentication Failed")
+        self.assertEqual(result["event"]["severity"], "high")
+        self.assertEqual(result["event"]["raw_reference"], "wazuh:alert:1774600000.123")
+        self.assertFalse(result["alert"]["isSimulated"])
+
+        with database_connection() as connection:
+            event_count = connection.execute(
+                "SELECT COUNT(*) FROM security_events"
+            ).fetchone()[0]
+            alert = connection.execute(
+                "SELECT event_id, severity, status FROM alerts"
+            ).fetchone()
+        self.assertEqual(event_count, 1)
+        self.assertEqual(alert["event_id"], result["event"]["event_id"])
+        self.assertEqual(alert["severity"], "high")
+        self.assertEqual(alert["status"], "open")
+
+    def test_wazuh_ingest_duplicate_and_invalid_alerts(self) -> None:
+        payload = self.sample_wazuh_alert()
+        first = self.client.post("/api/events/ingest/wazuh", json=payload)
+        duplicate = self.client.post("/api/events/ingest/wazuh", json=payload)
+        self.assertEqual(first.status_code, 201)
+        self.assertEqual(duplicate.status_code, 409)
+        self.assertEqual(duplicate.json()["error"]["code"], "duplicate_event")
+
+        invalid_timestamp = self.client.post(
+            "/api/events/ingest/wazuh",
+            json=self.sample_wazuh_alert(
+                alert_id="fixture-no-timezone",
+                timestamp="2026-01-15T10:00:00",
+            ),
+        )
+        invalid_level = self.client.post(
+            "/api/events/ingest/wazuh",
+            json=self.sample_wazuh_alert(alert_id="fixture-invalid-level", level=16),
+        )
+        invalid_host_payload = self.sample_wazuh_alert(alert_id="fixture-blank-host")
+        invalid_host_payload["agent"] = {"name": "  "}
+        invalid_host = self.client.post(
+            "/api/events/ingest/wazuh",
+            json=invalid_host_payload,
+        )
+        self.assertEqual(invalid_timestamp.status_code, 422)
+        self.assertEqual(invalid_timestamp.json()["error"]["code"], "validation_error")
+        self.assertEqual(invalid_level.status_code, 422)
+        self.assertEqual(invalid_host.status_code, 422)
+
+    def test_wazuh_severity_mapping(self) -> None:
+        expected = {
+            0: "low",
+            3: "low",
+            4: "medium",
+            7: "medium",
+            8: "high",
+            11: "high",
+            12: "critical",
+            15: "critical",
+        }
+        for level, severity in expected.items():
+            with self.subTest(level=level):
+                response = self.client.post(
+                    "/api/events/ingest/wazuh",
+                    json=self.sample_wazuh_alert(alert_id=f"fixture-level-{level}", level=level),
+                )
+                self.assertEqual(response.status_code, 201)
+                self.assertEqual(response.json()["event"]["severity"], severity)
+
+    def test_alert_pagination_preserves_array_response(self) -> None:
+        for alert_id, timestamp in [
+            ("fixture-page-1", "2026-01-15T10:00:00Z"),
+            ("fixture-page-2", "2026-01-16T10:00:00Z"),
+            ("fixture-page-3", "2026-01-17T10:00:00Z"),
+        ]:
+            response = self.client.post(
+                "/api/events/ingest/wazuh",
+                json=self.sample_wazuh_alert(alert_id=alert_id, timestamp=timestamp),
+            )
+            self.assertEqual(response.status_code, 201)
+
+        page = self.client.get("/api/alerts?limit=2&offset=1")
+        self.assertEqual(page.status_code, 200)
+        self.assertIsInstance(page.json(), list)
+        self.assertEqual(len(page.json()), 2)
+        self.assertEqual(
+            [alert["event_id"] for alert in page.json()],
+            ["WAZUH-fixture-page-2", "WAZUH-fixture-page-1"],
+        )
+        self.assertEqual(page.headers["x-total-count"], "3")
+        self.assertEqual(page.headers["x-limit"], "2")
+        self.assertEqual(page.headers["x-offset"], "1")
+        self.assertEqual(self.client.get("/api/alerts?offset=3").json(), [])
+        self.assertEqual(self.client.get("/api/alerts?limit=101").status_code, 422)
 
     def test_persistence_lists_and_metrics(self) -> None:
         self.client.post("/api/events/ingest", json=self.sample_event())
