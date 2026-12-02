@@ -46,12 +46,43 @@ Interactive API documentation is available at <http://127.0.0.1:8000/docs>.
 | Method | Path | Behavior |
 | --- | --- | --- |
 | `GET` | `/health` | Returns service and SQLite health. |
-| `GET` | `/api/alerts` | Returns stored alerts, or `[]`. |
+| `GET` | `/api/alerts` | Returns a paginated array of stored alerts, or `[]`. |
 | `GET` | `/api/incidents` | Returns stored incidents, or `[]`. |
 | `GET` | `/api/metrics` | Returns stored event, alert, and incident counts. |
 | `POST` | `/api/events/ingest` | Validates and stores a normalized event; returns it with HTTP `201`. |
+| `POST` | `/api/events/ingest/wazuh` | Adapts one Wazuh JSON alert into a normalized event and matching alert; returns both with HTTP `201`. |
 
 Events require `event_id`, an ISO 8601 `timestamp` with a timezone, `host`, `source_tool` (`Wazuh`, `Sysmon`, or `Suricata`), `event_type`, `severity` (`low`, `medium`, `high`, or `critical`), `description`, and `raw_reference`. Timestamps are normalized to UTC. Duplicate event IDs return HTTP `409`; invalid payloads return HTTP `422` with a structured error body.
+
+### Wazuh alert ingestion
+
+The Wazuh adapter accepts a single standard alert object with `id`, a timezone-aware `timestamp`, `agent.name`, and `rule.id`, `rule.level` (integer 0–15), `rule.description`, and optional `rule.groups`. Other Wazuh alert fields are accepted but not persisted. The event ID is `WAZUH-<id>`, its raw reference is `wazuh:alert:<id>`, and its host and description come from `agent.name` and `rule.description`. The first non-empty rule group becomes the title-cased event type (underscores become spaces); without one, the event type is `Wazuh rule <rule.id>`. Rule levels map to severity as 0–3 low, 4–7 medium, 8–11 high, and 12–15 critical. The same transaction stores an open alert linked to the event. Replayed IDs return HTTP `409`; malformed or timezone-naive timestamps return HTTP `422`.
+
+This is an HTTP adapter, not a Wazuh collector: it neither connects to Wazuh nor verifies that a supplied alert originated there. Only use source alerts from a trusted integration. Tests and this documentation use synthetic fixture data, not live security activity.
+
+Synthetic request example (PowerShell):
+
+```powershell
+$wazuhAlert = @{
+  id = "FIXTURE-ALERT-001"
+  timestamp = "2026-01-15T10:00:00-05:00"
+  agent = @{ id = "001"; name = "fixture-endpoint-01" }
+  rule = @{
+    id = "5710"
+    level = 10
+    description = "SYNTHETIC FIXTURE: repeated authentication failures"
+    groups = @("authentication_failed", "syslog")
+  }
+  full_log = "SYNTHETIC FIXTURE ONLY; no host activity was performed."
+} | ConvertTo-Json -Depth 5
+
+Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/api/events/ingest/wazuh `
+  -ContentType "application/json" -Body $wazuhAlert
+```
+
+### Alert pagination
+
+`GET /api/alerts` accepts `limit` (default `50`, range `1`–`100`) and `offset` (default `0`, non-negative). The JSON response remains a plain array for existing frontend clients. Pagination metadata is returned in `X-Total-Count`, `X-Limit`, and `X-Offset` headers. Results are ordered by `created_at` descending, then `alert_id` ascending for stable ties. For example, `/api/alerts?limit=25&offset=25` requests the second page of 25.
 
 Example:
 
@@ -90,10 +121,10 @@ From the repository root:
 python -m unittest discover -s backend\tests -v
 ```
 
-The tests use a temporary SQLite database and cover health, empty collection responses, event validation and UTC normalization, duplicate handling, persistence, list responses, and stored-data metrics. The sample-data command can be run separately to check seeding.
+The tests use a temporary SQLite database and cover health, empty collection responses, normalized and Wazuh event validation/UTC normalization, duplicate handling, event-plus-alert persistence, alert pagination, stored-data metrics, and clearly labeled synthetic seeding. Wazuh-shaped test inputs are fixtures; no live source is configured.
 
 ## Integration notes
 
 - The frontend can connect using its existing API client and `VITE_API_BASE_URL=http://localhost:8000`; no UI or frontend code changes are required.
-- `/api/alerts` and `/api/incidents` expose stored records and return empty lists when none are stored. The sample script adds synthetic alerts for preview; this foundation has no live alert generation, incident-creation, or telemetry-collector endpoints.
+- `/api/alerts` exposes a paginated stored-alert array; `/api/incidents` returns stored incidents. The sample script adds synthetic alerts for preview; this foundation has no live telemetry collector or incident-creation endpoint.
 - Share the endpoint contract and local base URL with Saba and Kevin when wiring their respective frontend/integration work.
