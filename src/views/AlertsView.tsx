@@ -9,6 +9,7 @@ import {
 } from '../types/soc';
 import {
   AlertSortField,
+  buildAlertsCsvContent,
   filterAlerts,
   filterAlertsByTimeRange,
   SortDirection,
@@ -148,34 +149,8 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
 
   const handleExportCsv = () => {
     setExporting(true);
-    const headers = [
-      'event_id',
-      'severity',
-      'timestamp',
-      'event_type',
-      'host',
-      'source_tool',
-      'raw_reference',
-      'anomaly_score',
-      'data_origin',
-    ];
-    const lines = [
-      headers.join(','),
-      ...filteredAlerts.map((a) =>
-        [
-          a.event_id,
-          a.severity.toUpperCase(),
-          `"${a.timestamp}"`,
-          `"${a.event_type.replace(/"/g, '""')}"`,
-          a.host,
-          `"${a.source_tool}"`,
-          `"${a.raw_reference}"`,
-          a.anomalyScore,
-          a.dataOrigin,
-        ].join(',')
-      ),
-    ];
-    const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const csvContent = buildAlertsCsvContent(filteredAlerts);
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;

@@ -3,11 +3,13 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import { INITIAL_ALERTS, INITIAL_INCIDENTS } from '../src/data/mockSocData';
 import {
+  buildAlertsCsvContent,
   computeDashboardMetrics,
   computeRelativeTime,
   filterAlerts,
   filterAlertsByTimeRange,
   formatDisplayTimestamp,
+  pruneStaleInvestigationCache,
   sortAlerts,
 } from '../src/utils/socAnalytics';
 import { buildGlobalSearchResults } from '../src/components/TopHeader';
@@ -963,6 +965,167 @@ test('Day 4 normalizeAlertFromApi and analyzeEvent handle ML/AI fields, omitted 
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });
+
+test('buildAlertsCsvContent exports Unscored when hasAnomalyScore is false while preserving real scores and columns', () => {
+  const unscoredBackend = normalizeAlertFromApi({
+    alert_id: 'ALT-UNSCORED-1',
+    event_id: 'EVT-UNSCORED-1',
+    title: 'Firewall "Blocked" Scan',
+    event_type: 'Firewall "Blocked" Scan',
+    severity: 'medium',
+    host: 'edge-gw-01',
+    source_tool: 'Suricata',
+    raw_reference: 'suricata:1001',
+    status: 'open' as unknown as 'active',
+    created_at: '2026-01-15T15:10:00Z',
+  });
+  const scoredBackend = normalizeAlertFromApi({
+    alert_id: 'ALT-SCORED-1',
+    event_id: 'EVT-SCORED-1',
+    title: 'ML High Deviation',
+    event_type: 'ML High Deviation',
+    severity: 'critical',
+    host: 'app-node-02',
+    source_tool: 'Wazuh',
+    raw_reference: 'wazuh:2002',
+    status: 'open' as unknown as 'active',
+    created_at: '2026-01-15T15:11:00Z',
+    anomaly_score: 91,
+  });
+  const zeroScoredBackend = normalizeAlertFromApi({
+    alert_id: 'ALT-ZERO-1',
+    event_id: 'EVT-ZERO-1',
+    title: 'Explicit Zero Score',
+    event_type: 'Explicit Zero Score',
+    severity: 'low',
+    host: 'app-node-03',
+    source_tool: 'Wazuh',
+    raw_reference: 'wazuh:2003',
+    status: 'open' as unknown as 'active',
+    created_at: '2026-01-15T15:12:00Z',
+    anomaly_score: 0,
+  });
+
+  const csv = buildAlertsCsvContent([unscoredBackend, scoredBackend, zeroScoredBackend]);
+  const lines = csv.split('\n');
+
+  assert.equal(
+    lines[0],
+    'event_id,severity,timestamp,event_type,host,source_tool,raw_reference,anomaly_score,data_origin'
+  );
+  assert.equal(lines.length, 4);
+
+  // Unscored alert must NOT export 0
+  assert.equal(
+    lines[1],
+    'EVT-UNSCORED-1,MEDIUM,"2026-01-15 15:10:00 UTC","Firewall ""Blocked"" Scan",edge-gw-01,"Suricata","suricata:1001",Unscored,backend'
+  );
+  // Scored alert preserves actual numeric score 91
+  assert.equal(
+    lines[2],
+    'EVT-SCORED-1,CRITICAL,"2026-01-15 15:11:00 UTC","ML High Deviation",app-node-02,"Wazuh","wazuh:2002",91,backend'
+  );
+  // Explicit 0 from ML model preserves 0
+  assert.equal(
+    lines[3],
+    'EVT-ZERO-1,LOW,"2026-01-15 15:12:00 UTC","Explicit Zero Score",app-node-03,"Wazuh","wazuh:2003",0,backend'
+  );
+});
+
+test('pruneStaleInvestigationCache evicts stale unavailable/error entries on backend alert reload while preserving completed dossiers', async () => {
+  const unavailableAlert = normalizeAlertFromApi({
+    alert_id: 'ALT-1',
+    event_id: 'EVT-UNAVAIL-1',
+    title: 'SSH Anomaly',
+    severity: 'high',
+    status: 'open' as unknown as 'active',
+    created_at: '2026-01-15T15:20:00Z',
+  });
+  const completedAlert = normalizeAlertFromApi({
+    alert_id: 'ALT-2',
+    event_id: 'EVT-DONE-2',
+    title: 'Completed Alert',
+    severity: 'medium',
+    status: 'open' as unknown as 'active',
+    created_at: '2026-01-15T15:21:00Z',
+  });
+
+  const unavailableDossier = (
+    await analyzeEvent('EVT-UNAVAIL-1', unavailableAlert, { backendConnected: false })
+  ).data;
+  // Simulate a cached backend 'unavailable' dossier (e.g. from earlier 503 missing_ai_credentials)
+  const cachedUnavailable = {
+    ...unavailableDossier,
+    eventId: 'EVT-UNAVAIL-1',
+    dataOrigin: 'backend' as const,
+    analysisState: 'unavailable' as const,
+    hasAnomalyScore: false,
+    anomalyScore: null,
+    narrativeParagraphs: [],
+  };
+  const cachedCompleted = {
+    ...cachedUnavailable,
+    eventId: 'EVT-DONE-2',
+    analysisState: 'completed' as const,
+    hasAnomalyScore: true,
+    anomalyScore: 84,
+    modelVersion: 'iforest-v2.0',
+    narrativeParagraphs: ['Verified ML/AI dossier.'],
+  };
+
+  const cache = {
+    'live:EVT-UNAVAIL-1': cachedUnavailable,
+    'live:EVT-DONE-2': cachedCompleted,
+  };
+  const errors = {
+    'live:EVT-UNAVAIL-1': '503 missing_ai_credentials',
+  };
+
+  // Disconnected state must NOT evict live entries
+  const disconnectedRes = pruneStaleInvestigationCache(
+    cache,
+    errors,
+    [unavailableAlert, completedAlert],
+    false
+  );
+  assert.equal(disconnectedRes.cacheChanged, false);
+  assert.equal(disconnectedRes.errorsChanged, false);
+
+  // Successful backend alerts reload evicts unavailable entry & error, preserves completed dossier
+  const reloadedRes = pruneStaleInvestigationCache(
+    cache,
+    errors,
+    [unavailableAlert, completedAlert],
+    true
+  );
+  assert.equal(reloadedRes.cacheChanged, true);
+  assert.equal(reloadedRes.errorsChanged, true);
+  assert.deepEqual(reloadedRes.evictedKeys, ['live:EVT-UNAVAIL-1']);
+  assert.equal(reloadedRes.nextCache['live:EVT-UNAVAIL-1'], undefined);
+  assert.equal(reloadedRes.nextCache['live:EVT-DONE-2'], cachedCompleted);
+  assert.equal(reloadedRes.nextErrors['live:EVT-UNAVAIL-1'], undefined);
+
+  // Subsequent reload when EVT-DONE-2 carries a newly updated ML score DOES invalidate stale score
+  const rescoredAlert = normalizeAlertFromApi({
+    alert_id: 'ALT-2',
+    event_id: 'EVT-DONE-2',
+    title: 'Completed Alert',
+    severity: 'high',
+    status: 'open' as unknown as 'active',
+    created_at: '2026-01-15T15:21:00Z',
+    anomaly_score: 95,
+    model_version: 'iforest-v2.1',
+  });
+  const rescoredRes = pruneStaleInvestigationCache(
+    reloadedRes.nextCache,
+    reloadedRes.nextErrors,
+    [unavailableAlert, rescoredAlert],
+    true
+  );
+  assert.equal(rescoredRes.cacheChanged, true);
+  assert.deepEqual(rescoredRes.evictedKeys, ['live:EVT-DONE-2']);
+});
+
 
 
 

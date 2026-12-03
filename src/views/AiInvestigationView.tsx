@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { FORENSIC_ARTIFACTS, INVESTIGATION_CASES } from '../data/mockSocData';
 import {
   AlertEvent,
@@ -6,6 +6,7 @@ import {
   SystemStatus,
   ThreatAnalysis,
 } from '../types/soc';
+import { pruneStaleInvestigationCache } from '../utils/socAnalytics';
 
 interface AiInvestigationViewProps {
   selectedEventId: string;
@@ -48,6 +49,37 @@ export const AiInvestigationView: React.FC<AiInvestigationViewProps> = ({
   );
 
   const isBackendConnected = systemStatus.connectionState === 'connected';
+  const lastAlertsRef = useRef<AlertEvent[]>(alerts);
+
+  useEffect(() => {
+    if (isLoading || alerts === lastAlertsRef.current) {
+      return;
+    }
+    lastAlertsRef.current = alerts;
+    if (!isBackendConnected) {
+      return;
+    }
+
+    setLiveAnalyses((prev) => {
+      const { nextCache, cacheChanged } = pruneStaleInvestigationCache(
+        prev,
+        {},
+        alerts,
+        isBackendConnected
+      );
+      return cacheChanged ? nextCache : prev;
+    });
+
+    setAnalysisErrors((prev) => {
+      const { nextErrors, errorsChanged } = pruneStaleInvestigationCache(
+        {},
+        prev,
+        alerts,
+        isBackendConnected
+      );
+      return errorsChanged ? nextErrors : prev;
+    });
+  }, [alerts, isLoading, isBackendConnected]);
 
   const caseOptions = useMemo(() => {
     if (isBackendConnected) {
@@ -71,7 +103,7 @@ export const AiInvestigationView: React.FC<AiInvestigationViewProps> = ({
 
   useEffect(() => {
     let active = true;
-    if (!effectiveEventId || cachedDossier) {
+    if (!effectiveEventId || cachedDossier || cachedError) {
       return () => {
         active = false;
       };
@@ -103,7 +135,7 @@ export const AiInvestigationView: React.FC<AiInvestigationViewProps> = ({
     return () => {
       active = false;
     };
-  }, [effectiveEventId, cacheKey, cachedDossier, onAnalyzeEvent]);
+  }, [effectiveEventId, cacheKey, cachedDossier, cachedError, onAnalyzeEvent]);
 
   const handleRerunCorrelation = useCallback(async () => {
     if (!effectiveEventId) return;

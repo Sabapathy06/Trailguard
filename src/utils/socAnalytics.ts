@@ -4,6 +4,7 @@ import {
   DataOrigin,
   Incident,
   Severity,
+  ThreatAnalysis,
   TimeRangeFilter,
 } from '../types/soc';
 
@@ -268,4 +269,128 @@ export function filterAlerts(
     }
     return true;
   });
+}
+
+export function buildAlertsCsvContent(alerts: Alert[]): string {
+  const headers = [
+    'event_id',
+    'severity',
+    'timestamp',
+    'event_type',
+    'host',
+    'source_tool',
+    'raw_reference',
+    'anomaly_score',
+    'data_origin',
+  ];
+  const lines = [
+    headers.join(','),
+    ...alerts.map((a) =>
+      [
+        a.event_id,
+        a.severity.toUpperCase(),
+        `"${a.timestamp}"`,
+        `"${a.event_type.replace(/"/g, '""')}"`,
+        a.host,
+        `"${a.source_tool}"`,
+        `"${a.raw_reference}"`,
+        a.hasAnomalyScore === false ? 'Unscored' : a.anomalyScore,
+        a.dataOrigin,
+      ].join(',')
+    ),
+  ];
+  return lines.join('\n');
+}
+
+export function pruneStaleInvestigationCache(
+  cache: Record<string, ThreatAnalysis>,
+  errors: Record<string, string>,
+  reloadedAlerts: Alert[],
+  isBackendConnected: boolean
+): {
+  nextCache: Record<string, ThreatAnalysis>;
+  nextErrors: Record<string, string>;
+  cacheChanged: boolean;
+  errorsChanged: boolean;
+  evictedKeys: string[];
+} {
+  if (!isBackendConnected) {
+    return {
+      nextCache: cache,
+      nextErrors: errors,
+      cacheChanged: false,
+      errorsChanged: false,
+      evictedKeys: [],
+    };
+  }
+
+  const backendAlertByEventId = new Map<string, Alert>();
+  for (const alert of reloadedAlerts) {
+    if (alert.dataOrigin === 'backend' && alert.event_id) {
+      backendAlertByEventId.set(alert.event_id, alert);
+    }
+  }
+
+  if (backendAlertByEventId.size === 0) {
+    return {
+      nextCache: cache,
+      nextErrors: errors,
+      cacheChanged: false,
+      errorsChanged: false,
+      evictedKeys: [],
+    };
+  }
+
+  const evictedKeys: string[] = [];
+  const nextCache: Record<string, ThreatAnalysis> = {};
+  let cacheChanged = false;
+
+  for (const [key, entry] of Object.entries(cache)) {
+    const isLiveKey = key.startsWith('live:');
+    const eventId = isLiveKey ? key.slice('live:'.length) : entry.eventId;
+    const reloadedAlert = backendAlertByEventId.get(eventId);
+
+    if (isLiveKey && reloadedAlert) {
+      const isStaleStatus =
+        entry.analysisState === 'unavailable' ||
+        entry.analysisState === 'pending' ||
+        entry.analysisState === 'error';
+
+      const alertHasNewerAnalysis =
+        entry.analysisState === 'completed' &&
+        ((Boolean(reloadedAlert.hasAnomalyScore) &&
+          (!entry.hasAnomalyScore || reloadedAlert.anomalyScore !== entry.anomalyScore)) ||
+          (Boolean(reloadedAlert.modelVersion) &&
+            reloadedAlert.modelVersion !== entry.modelVersion) ||
+          (Boolean(reloadedAlert.aiExplanation) && entry.narrativeParagraphs.length === 0));
+
+      if (isStaleStatus || alertHasNewerAnalysis) {
+        evictedKeys.push(key);
+        cacheChanged = true;
+        continue;
+      }
+    }
+
+    nextCache[key] = entry;
+  }
+
+  const nextErrors: Record<string, string> = {};
+  let errorsChanged = false;
+  for (const [key, message] of Object.entries(errors)) {
+    const isLiveKey = key.startsWith('live:');
+    const eventId = isLiveKey ? key.slice('live:'.length) : '';
+    if (isLiveKey && backendAlertByEventId.has(eventId)) {
+      errorsChanged = true;
+      continue;
+    }
+    nextErrors[key] = message;
+  }
+
+  return {
+    nextCache: cacheChanged ? nextCache : cache,
+    nextErrors: errorsChanged ? nextErrors : errors,
+    cacheChanged,
+    errorsChanged,
+    evictedKeys,
+  };
 }
