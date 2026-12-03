@@ -782,5 +782,187 @@ test('fetchAlerts handles X-Total-Count, empty [], HTTP 500 error, and retry rec
   }
 });
 
+test('Day 4 normalizeAlertFromApi and analyzeEvent handle ML/AI fields, omitted scores, 404/503 unavailable states, and 500 errors without fabrication', async () => {
+  const enrichedAlert = normalizeAlertFromApi({
+    alert_id: 'ALT-ML-1',
+    event_id: 'EVT-ML-1',
+    title: 'Suspicious Sudo Execution',
+    event_type: 'Privilege Escalation',
+    severity: 'high',
+    host: 'app-node-01',
+    source_tool: 'Wazuh',
+    raw_reference: 'wazuh:9001',
+    status: 'open' as unknown as 'active',
+    created_at: '2026-01-15T15:05:00Z',
+    anomaly_score: 0.91,
+    model_version: 'iforest-v1.2',
+    investigation_status: 'completed',
+    ai_explanation: 'Sudo executed with unusual parent process chain.',
+    recommended_actions: ['Review sudoers policy', 'Inspect parent process PID 4412'],
+  });
+  assert.equal(enrichedAlert.hasAnomalyScore, true);
+  assert.equal(enrichedAlert.anomalyScore, 91);
+  assert.equal(enrichedAlert.modelVersion, 'iforest-v1.2');
+  assert.equal(enrichedAlert.investigationStatus, 'completed');
+  assert.equal(enrichedAlert.aiExplanation, 'Sudo executed with unusual parent process chain.');
+  assert.deepEqual(enrichedAlert.recommendedSteps, [
+    'Review sudoers policy',
+    'Inspect parent process PID 4412',
+  ]);
+
+  const unanalyzedAlert = normalizeAlertFromApi({
+    alert_id: 'ALT-NO-ML',
+    event_id: 'EVT-NO-ML',
+    title: 'Rule-based Alert',
+    severity: 'critical',
+    description: 'Static rule match without ML scoring',
+    status: 'open' as unknown as 'active',
+    created_at: '2026-01-15T15:06:00Z',
+  });
+  assert.equal(unanalyzedAlert.hasAnomalyScore, false);
+  assert.equal(unanalyzedAlert.modelVersion, null);
+  assert.equal(unanalyzedAlert.aiExplanation, null);
+  assert.equal(unanalyzedAlert.recommendedSteps, null);
+
+  let mode: 'full' | 'no_ml_score' | 'missing_creds_503' | 'unimplemented_404' | 'server_error_500' =
+    'full';
+
+  const server = http.createServer((req, res) => {
+    if (req.method === 'POST' && req.url?.includes('/analyze')) {
+      if (mode === 'full') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            event_id: 'EVT-NO-ML',
+            alert_id: 'ALT-NO-ML',
+            timestamp: '2026-01-15T15:06:00Z',
+            host: 'prod-auth-01',
+            source_tool: 'Wazuh',
+            event_type: 'Privilege Escalation Attempt',
+            description: 'Static rule match without ML scoring',
+            raw_reference: 'ref:auditd_101',
+            severity: 'high',
+            anomaly_score: 88,
+            model_version: 'iforest-v2.0',
+            investigation_status: 'completed',
+            ai_explanation: 'Correlated sudoedit buffer spike after SSH key login.',
+            recommended_next_steps: [
+              'Verify authorized_keys for deploy-worker',
+              'Collect auditd logs for host prod-auth-01',
+            ],
+            is_ai_generated: true,
+          })
+        );
+        return;
+      }
+      if (mode === 'no_ml_score') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            event_id: 'EVT-NO-ML',
+            severity: 'critical',
+            investigation_status: 'completed',
+            ai_explanation: 'Rule-based explanation without ML anomaly score.',
+          })
+        );
+        return;
+      }
+      if (mode === 'missing_creds_503') {
+        res.writeHead(503, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            status: 'error',
+            error: {
+              code: 'missing_ai_credentials',
+              message: 'Backend AI API key is not configured.',
+            },
+          })
+        );
+        return;
+      }
+      if (mode === 'unimplemented_404') {
+        res.writeHead(404, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ detail: 'Not Found' }));
+        return;
+      }
+      res.writeHead(500, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          status: 'error',
+          error: { code: 'analysis_error', message: 'ML inference service crashed.' },
+        })
+      );
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const addr = server.address();
+  assert.ok(addr && typeof addr !== 'string');
+  setRuntimeApiBaseUrl(`http://127.0.0.1:${addr.port}`);
+
+  try {
+    // 1. Full ML + AI backend response
+    const fullRes = await analyzeEvent('EVT-NO-ML', unanalyzedAlert, { backendConnected: true });
+    assert.equal(fullRes.dataOrigin, 'backend');
+    assert.equal(fullRes.data.analysisState, 'completed');
+    assert.equal(fullRes.data.hasAnomalyScore, true);
+    assert.equal(fullRes.data.anomalyScore, 88);
+    assert.equal(fullRes.data.modelVersion, 'iforest-v2.0');
+    assert.equal(fullRes.data.investigationStatus, 'completed');
+    assert.equal(fullRes.data.isAiGenerated, true);
+    assert.equal(
+      fullRes.data.narrativeParagraphs[0],
+      'Correlated sudoedit buffer spike after SSH key login.'
+    );
+    assert.equal(fullRes.data.recommendedSteps?.length, 2);
+    assert.equal(fullRes.data.blastRadiusNodes, null);
+
+    // 2. Backend omits anomaly_score -> frontend must NOT invent one
+    mode = 'no_ml_score';
+    const noScoreRes = await analyzeEvent('EVT-NO-ML', unanalyzedAlert, {
+      backendConnected: true,
+    });
+    assert.equal(noScoreRes.data.hasAnomalyScore, false);
+    assert.equal(noScoreRes.data.anomalyScore, null);
+    assert.equal(noScoreRes.data.severity, 'critical');
+
+    // 3. Missing AI credentials (503) -> unavailable state, no fake AI narrative or score
+    mode = 'missing_creds_503';
+    const credsRes = await analyzeEvent('EVT-NO-ML', unanalyzedAlert, {
+      backendConnected: true,
+    });
+    assert.equal(credsRes.dataOrigin, 'backend');
+    assert.equal(credsRes.data.analysisState, 'unavailable');
+    assert.equal(credsRes.data.hasAnomalyScore, false);
+    assert.equal(credsRes.data.anomalyScore, null);
+    assert.equal(credsRes.data.narrativeParagraphs.length, 0);
+    assert.ok(credsRes.data.errorMessage?.includes('missing_ai_credentials'));
+
+    // 4. Unimplemented endpoint (404) -> unavailable state (never falls back to sample mock!)
+    mode = 'unimplemented_404';
+    const notImplRes = await analyzeEvent('EVT-92810-TG', unanalyzedAlert, {
+      backendConnected: true,
+    });
+    assert.equal(notImplRes.dataOrigin, 'backend');
+    assert.equal(notImplRes.data.analysisState, 'unavailable');
+    assert.equal(notImplRes.data.modelVersion, null);
+    assert.equal(notImplRes.data.narrativeParagraphs.length, 0);
+
+    // 5. Server 500 error -> explicit error state for Retry UI
+    mode = 'server_error_500';
+    const errRes = await analyzeEvent('EVT-NO-ML', unanalyzedAlert, { backendConnected: true });
+    assert.equal(errRes.dataOrigin, 'backend');
+    assert.equal(errRes.data.analysisState, 'error');
+    assert.equal(errRes.data.statusCode, 500);
+    assert.ok(errRes.data.errorMessage?.includes('analysis_error'));
+  } finally {
+    setRuntimeApiBaseUrl('');
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
 
 

@@ -46,20 +46,27 @@ export function setRuntimeApiBaseUrl(url: string): void {
   runtimeApiBaseUrlOverride = url.trim();
 }
 
-function extractFastApiErrorMessage(payload: unknown, status: number, statusText: string): string {
+function extractFastApiError(
+  payload: unknown,
+  status: number,
+  statusText: string
+): { code: string; message: string } {
   if (payload && typeof payload === 'object') {
     const obj = payload as Record<string, unknown>;
     if (obj.error && typeof obj.error === 'object') {
       const errObj = obj.error as Record<string, unknown>;
       const code = typeof errObj.code === 'string' ? errObj.code : `HTTP_${status}`;
       const msg = typeof errObj.message === 'string' ? errObj.message : statusText;
-      return `${code}: ${msg}`;
+      return { code, message: `${code}: ${msg}` };
     }
     if (typeof obj.detail === 'string') {
-      return `HTTP ${status}: ${obj.detail}`;
+      return { code: `HTTP_${status}`, message: `HTTP ${status}: ${obj.detail}` };
     }
   }
-  return `Backend responded with HTTP ${status} ${statusText}`;
+  return {
+    code: `HTTP_${status}`,
+    message: `Backend responded with HTTP ${status} ${statusText}`,
+  };
 }
 
 async function fetchJsonWithTimeout<T>(
@@ -68,11 +75,15 @@ async function fetchJsonWithTimeout<T>(
   timeoutMs = 2500
 ): Promise<
   | { ok: true; data: T; latencyMs: number; status: number; headers: Headers }
-  | { ok: false; error: string; status?: number }
+  | { ok: false; error: string; errorCode?: string; status?: number }
 > {
   const baseUrl = getApiBaseUrl();
   if (!baseUrl) {
-    return { ok: false, error: 'VITE_API_BASE_URL is not configured.' };
+    return {
+      ok: false,
+      errorCode: 'NO_API_BASE_URL',
+      error: 'VITE_API_BASE_URL is not configured.',
+    };
   }
 
   const controller = new AbortController();
@@ -101,22 +112,25 @@ async function fetchJsonWithTimeout<T>(
       } catch {
         // Non-JSON error body
       }
+      const parsed = extractFastApiError(errorPayload, response.status, response.statusText);
       return {
         ok: false,
         status: response.status,
-        error: extractFastApiErrorMessage(errorPayload, response.status, response.statusText),
+        errorCode: parsed.code,
+        error: parsed.message,
       };
     }
     const data = (await response.json()) as T;
     return { ok: true, data, latencyMs, status: response.status, headers: response.headers };
   } catch (err) {
+    const isAbort = err instanceof Error && err.name === 'AbortError';
     const message =
       err instanceof Error
-        ? err.name === 'AbortError'
+        ? isAbort
           ? 'Backend request timed out after 2.5s.'
           : err.message
         : 'Unable to reach FastAPI backend.';
-    return { ok: false, error: message };
+    return { ok: false, errorCode: isAbort ? 'TIMEOUT' : 'NETWORK_ERROR', error: message };
   } finally {
     clearTimeout(timer);
   }
@@ -232,11 +246,50 @@ function normalizeIncidentStatus(val: unknown): Incident['status'] {
 }
 
 export interface BackendAlertPayload
-  extends Omit<Partial<Alert>, 'alert_id'>,
+  extends Omit<Partial<Alert>, 'alert_id' | 'modelVersion' | 'investigationStatus' | 'aiExplanation' | 'recommendedSteps'>,
     Partial<SecurityEvent> {
   alert_id?: string | null;
   created_at?: string | null;
   is_simulated?: boolean | null;
+  anomaly_score?: number | null;
+  model_version?: string | null;
+  modelVersion?: string | null;
+  investigation_status?: string | null;
+  investigationStatus?: string | null;
+  ai_explanation?: string | null;
+  aiExplanation?: string | null;
+  recommended_steps?: string[] | null;
+  recommended_actions?: string[] | null;
+  recommendedSteps?: string[] | null;
+}
+
+function parseMlAnomalyScore(val: unknown): { hasScore: boolean; score: number | null } {
+  if (typeof val !== 'number' || !Number.isFinite(val) || val < 0) {
+    return { hasScore: false, score: null };
+  }
+  const normalized =
+    val > 0 && val < 1 && !Number.isInteger(val)
+      ? Math.round(val * 100)
+      : Math.max(0, Math.min(100, Math.round(val)));
+  return { hasScore: true, score: normalized };
+}
+
+function parseRecommendedStrings(rawList: unknown): string[] | null {
+  if (!Array.isArray(rawList)) return null;
+  const cleaned = rawList
+    .map((item) => {
+      if (typeof item === 'string') return item.trim();
+      if (item && typeof item === 'object') {
+        const obj = item as Record<string, unknown>;
+        const title = typeof obj.title === 'string' ? obj.title.trim() : '';
+        const detail = typeof obj.detail === 'string' ? obj.detail.trim() : '';
+        if (title && detail) return `${title}: ${detail}`;
+        return title || detail;
+      }
+      return '';
+    })
+    .filter((s) => s.length > 0);
+  return cleaned.length > 0 ? cleaned : null;
 }
 
 export interface BackendIncidentPayload extends Partial<Incident> {
@@ -318,11 +371,25 @@ export function normalizeAlertFromApi(
                   ? 'auditd'
                   : 'backend');
 
-  const hasAnomalyScore =
-    typeof raw.anomalyScore === 'number' && Number.isFinite(raw.anomalyScore);
-  const anomalyScore = hasAnomalyScore
-    ? Math.max(0, Math.min(100, Math.round(raw.anomalyScore as number)))
-    : 0;
+  const parsedScore = parseMlAnomalyScore(raw.anomaly_score ?? raw.anomalyScore);
+  const hasAnomalyScore = parsedScore.hasScore;
+  const anomalyScore = parsedScore.score ?? 0;
+
+  const modelVersion =
+    (typeof raw.model_version === 'string' && raw.model_version.trim()) ||
+    (typeof raw.modelVersion === 'string' && raw.modelVersion.trim()) ||
+    null;
+  const investigationStatus =
+    (typeof raw.investigation_status === 'string' && raw.investigation_status.trim()) ||
+    (typeof raw.investigationStatus === 'string' && raw.investigationStatus.trim()) ||
+    null;
+  const aiExplanation =
+    (typeof raw.ai_explanation === 'string' && raw.ai_explanation.trim()) ||
+    (typeof raw.aiExplanation === 'string' && raw.aiExplanation.trim()) ||
+    null;
+  const recommendedSteps = parseRecommendedStrings(
+    raw.recommended_steps ?? raw.recommended_actions ?? raw.recommendedSteps
+  );
 
   return {
     id: alertId || raw.id || eventId,
@@ -353,11 +420,15 @@ export function normalizeAlertFromApi(
       raw.anomalyLabel ||
       (hasAnomalyScore
         ? anomalyScore >= 85
-          ? 'High Deviation'
+          ? 'ML High Deviation'
           : anomalyScore >= 70
-            ? 'Elevated'
-            : 'Baseline'
-        : 'Unscored (Rule-Based)'),
+            ? 'ML Elevated Deviation'
+            : 'ML Baseline Deviation'
+        : 'Unavailable (Not scored by backend)'),
+    modelVersion,
+    investigationStatus,
+    aiExplanation,
+    recommendedSteps,
     tabCategory:
       raw.tabCategory ||
       (normalizedStatus === 'false_positive'
@@ -783,26 +854,453 @@ export async function ingestLiveEventAndRefresh(
   };
 }
 
+export interface BackendThreatAnalysisPayload extends Partial<ThreatAnalysis> {
+  event_id?: string | null;
+  alert_id?: string | null;
+  created_at?: string | null;
+  source_tool?: string | null;
+  event_type?: string | null;
+  title?: string | null;
+  raw_reference?: string | null;
+  anomaly_score?: number | null;
+  ml_score_label?: string | null;
+  model_version?: string | null;
+  model_name?: string | null;
+  investigation_status?: string | null;
+  analysis_state?: ThreatAnalysis['analysisState'] | null;
+  status?: string | null;
+  ai_explanation?: string | string[] | null;
+  aiExplanation?: string | string[] | null;
+  explanation?: string | string[] | null;
+  summary?: string | string[] | null;
+  is_ai_generated?: boolean | null;
+  recommended_next_steps?: Array<string | { title?: string; detail?: string }> | null;
+  recommended_steps?: Array<string | { title?: string; detail?: string }> | null;
+  recommended_actions?: Array<string | { title?: string; detail?: string }> | null;
+  analysis_confidence?: number | null;
+  tokens_used?: number | null;
+  evidence?: Array<Record<string, unknown>> | null;
+}
+
+function parseNarrativeParagraphs(
+  ...candidates: Array<string | string[] | null | undefined>
+): string[] {
+  for (const cand of candidates) {
+    if (Array.isArray(cand)) {
+      const cleaned = cand.map((s) => String(s ?? '').trim()).filter((s) => s.length > 0);
+      if (cleaned.length > 0) return cleaned;
+    } else if (typeof cand === 'string' && cand.trim().length > 0) {
+      const parts = cand
+        .split(/\n+/)
+        .map((s) => s.trim())
+        .filter((s) => s.length > 0);
+      if (parts.length > 0) return parts;
+    }
+  }
+  return [];
+}
+
+function toShortSeverity(sev: Alert['severity']): 'CRIT' | 'HIGH' | 'MED' | 'LOW' {
+  if (sev === 'critical') return 'CRIT';
+  if (sev === 'high') return 'HIGH';
+  if (sev === 'medium') return 'MED';
+  return 'LOW';
+}
+
+export function normalizeThreatAnalysisFromApi(
+  rawInput: BackendThreatAnalysisPayload | null | undefined,
+  fallbackAlert?: Alert
+): ThreatAnalysis {
+  const raw = rawInput && typeof rawInput === 'object' ? rawInput : {};
+  const eventId =
+    (typeof raw.event_id === 'string' && raw.event_id.trim()) ||
+    (typeof raw.eventId === 'string' && raw.eventId.trim()) ||
+    fallbackAlert?.event_id ||
+    'Unavailable';
+  const alertId =
+    (typeof raw.alert_id === 'string' && raw.alert_id.trim()) ||
+    (typeof raw.alertId === 'string' && raw.alertId.trim()) ||
+    fallbackAlert?.alert_id ||
+    null;
+
+  const rawTs = raw.timestamp ?? raw.created_at;
+  const timestamp =
+    rawTs !== undefined && rawTs !== null
+      ? formatDisplayTimestamp(rawTs)
+      : fallbackAlert?.timestamp ?? null;
+  const host =
+    (typeof raw.host === 'string' && raw.host.trim()) ||
+    fallbackAlert?.host ||
+    'Unattributed host';
+  const sourceTool =
+    (typeof raw.source_tool === 'string' && raw.source_tool.trim()) ||
+    (typeof raw.sourceTool === 'string' && raw.sourceTool.trim()) ||
+    fallbackAlert?.source_tool ||
+    'Unavailable';
+  const eventType =
+    (typeof raw.event_type === 'string' && raw.event_type.trim()) ||
+    (typeof raw.eventType === 'string' && raw.eventType.trim()) ||
+    (typeof raw.title === 'string' && raw.title.trim()) ||
+    fallbackAlert?.event_type ||
+    'Security Alert';
+  const description =
+    (typeof raw.description === 'string' && raw.description.trim()) ||
+    fallbackAlert?.description ||
+    'No description provided';
+  const rawReference =
+    (typeof raw.raw_reference === 'string' && raw.raw_reference.trim()) ||
+    (typeof raw.rawReference === 'string' && raw.rawReference.trim()) ||
+    fallbackAlert?.raw_reference ||
+    'Unavailable';
+  const severity = normalizeSeverity(raw.severity ?? fallbackAlert?.severity);
+
+  const parsedBackendScore = parseMlAnomalyScore(
+    raw.anomaly_score ?? raw.anomalyScore ?? raw.deviationScore
+  );
+  const hasAnomalyScore = parsedBackendScore.hasScore
+    ? true
+    : Boolean(fallbackAlert?.hasAnomalyScore);
+  const anomalyScore = parsedBackendScore.hasScore
+    ? parsedBackendScore.score
+    : fallbackAlert?.hasAnomalyScore
+      ? fallbackAlert.anomalyScore
+      : null;
+
+  const modelVersion =
+    (typeof raw.model_version === 'string' && raw.model_version.trim()) ||
+    (typeof raw.modelVersion === 'string' && raw.modelVersion.trim()) ||
+    (typeof raw.model_name === 'string' && raw.model_name.trim()) ||
+    (typeof raw.modelName === 'string' && raw.modelName.trim()) ||
+    fallbackAlert?.modelVersion ||
+    null;
+
+  const rawInvestigationStatus =
+    (typeof raw.investigation_status === 'string' && raw.investigation_status.trim()) ||
+    (typeof raw.investigationStatus === 'string' && raw.investigationStatus.trim()) ||
+    (typeof raw.status === 'string' && raw.status.trim()) ||
+    fallbackAlert?.investigationStatus ||
+    null;
+
+  const narrativeParagraphs = parseNarrativeParagraphs(
+    raw.narrativeParagraphs,
+    raw.ai_explanation,
+    raw.aiExplanation,
+    raw.explanation,
+    raw.summary,
+    fallbackAlert?.aiExplanation
+  );
+
+  const recommendedSteps =
+    parseRecommendedStrings(
+      raw.recommended_next_steps ??
+        raw.recommended_steps ??
+        raw.recommended_actions ??
+        raw.recommendedSteps ??
+        raw.playbookActions
+    ) ??
+    fallbackAlert?.recommendedSteps ??
+    null;
+
+  const playbookActions: ThreatAnalysis['playbookActions'] = Array.isArray(raw.playbookActions)
+    ? raw.playbookActions
+    : (recommendedSteps ?? []).map((step, idx) => ({
+        icon: idx % 2 === 0 ? 'task_alt' : 'shield',
+        title: step,
+        detail: 'Recommended by backend investigation',
+        accent: idx % 2 === 0 ? 'primary' : 'secondary',
+      }));
+
+  const statusLower = (rawInvestigationStatus ?? '').toLowerCase();
+  const explicitState = raw.analysis_state ?? raw.analysisState;
+  const analysisState: ThreatAnalysis['analysisState'] =
+    explicitState === 'completed' ||
+    explicitState === 'pending' ||
+    explicitState === 'unavailable' ||
+    explicitState === 'error'
+      ? explicitState
+      : statusLower === 'pending' ||
+          statusLower === 'in_progress' ||
+          statusLower === 'queued'
+        ? 'pending'
+        : statusLower === 'unavailable' ||
+            statusLower === 'disabled' ||
+            statusLower === 'not_configured'
+          ? 'unavailable'
+          : statusLower === 'error' || statusLower === 'failed'
+            ? 'error'
+            : narrativeParagraphs.length === 0 && !hasAnomalyScore
+              ? 'unavailable'
+              : 'completed';
+
+  const normalizedInvestigationStatus =
+    rawInvestigationStatus ||
+    (analysisState === 'completed'
+      ? 'COMPLETED'
+      : analysisState === 'pending'
+        ? 'PENDING BACKEND ANALYSIS'
+        : analysisState === 'error'
+          ? 'ANALYSIS ERROR'
+          : 'UNAVAILABLE');
+
+  const rawTelemetry = Array.isArray(raw.telemetryRows)
+    ? raw.telemetryRows
+    : Array.isArray(raw.evidence)
+      ? raw.evidence.map((ev, idx) => ({
+          eventId: String(ev.event_id ?? ev.eventId ?? `${eventId}-${idx + 1}`),
+          timestamp: formatDisplayTimestamp(ev.timestamp ?? rawTs),
+          host: String(ev.host ?? host),
+          sourceTool: String(ev.source_tool ?? ev.sourceTool ?? sourceTool),
+          severity: toShortSeverity(normalizeSeverity(ev.severity ?? severity)),
+          rawRef: String(ev.raw_reference ?? ev.rawRef ?? rawReference),
+          highlight: idx === 0,
+        }))
+      : [
+          {
+            eventId,
+            timestamp: timestamp || 'Unavailable',
+            host,
+            sourceTool,
+            severity: toShortSeverity(severity),
+            rawRef: rawReference,
+            highlight: true,
+          },
+        ];
+
+  const rawConfidence = raw.analysis_confidence ?? raw.analysisConfidence;
+  const analysisConfidence =
+    typeof rawConfidence === 'number' && Number.isFinite(rawConfidence)
+      ? Math.max(0, Math.min(100, Math.round(rawConfidence)))
+      : null;
+
+  const rawTokens = raw.tokens_used ?? raw.tokensUsed;
+  const tokensUsed =
+    typeof rawTokens === 'number' && Number.isFinite(rawTokens) ? Math.round(rawTokens) : null;
+
+  return {
+    eventId,
+    alertId,
+    timestamp,
+    host,
+    sourceTool,
+    eventType,
+    description,
+    rawReference,
+    vpc: (typeof raw.vpc === 'string' && raw.vpc.trim()) || 'Unavailable',
+    severity,
+    triageStatus: raw.triageStatus ?? 'UNCONFIRMED TRIAGE',
+    triageStage:
+      raw.triageStage ??
+      (analysisState === 'completed'
+        ? 'ML/AI Analyzed (Unconfirmed)'
+        : 'Pending Backend Analysis'),
+    investigationStatus: normalizedInvestigationStatus,
+    analysisState,
+    hasAnomalyScore,
+    anomalyScore,
+    mlScoreLabel:
+      (typeof raw.ml_score_label === 'string' && raw.ml_score_label.trim()) ||
+      (typeof raw.mlScoreLabel === 'string' && raw.mlScoreLabel.trim()) ||
+      (hasAnomalyScore
+        ? 'ML-Derived Anomaly Score (Not a confirmed cyberattack)'
+        : 'Unavailable (Not scored by backend ML model)'),
+    deviationScore: anomalyScore ?? 0,
+    deviationSummary:
+      (typeof raw.deviationSummary === 'string' && raw.deviationSummary.trim()) ||
+      (hasAnomalyScore && anomalyScore !== null
+        ? `ML-derived statistical deviation (${anomalyScore}/100) — does not confirm an attack on its own`
+        : 'No ML anomaly score returned by backend'),
+    hypothesisTitle:
+      (typeof raw.hypothesisTitle === 'string' && raw.hypothesisTitle.trim()) || eventType,
+    confidenceWeight:
+      (typeof raw.confidenceWeight === 'string' && raw.confidenceWeight.trim()) ||
+      (analysisConfidence !== null ? (analysisConfidence / 100).toFixed(2) : 'Unavailable'),
+    correlatedSensors:
+      (typeof raw.correlatedSensors === 'string' && raw.correlatedSensors.trim()) || sourceTool,
+    isAiGenerated: Boolean(raw.is_ai_generated ?? raw.isAiGenerated ?? narrativeParagraphs.length > 0),
+    dataOrigin: 'backend',
+    modelName: modelVersion ?? 'Unavailable',
+    modelVersion,
+    analysisConfidence,
+    generatedAgo:
+      (typeof raw.generatedAgo === 'string' && raw.generatedAgo.trim()) ||
+      (analysisState === 'completed' ? 'Backend response' : 'Not generated'),
+    tokensUsed,
+    narrativeParagraphs,
+    recommendedSteps,
+    playbookActions,
+    telemetryRows: rawTelemetry,
+    blastRadiusNodes: raw.blastRadiusNodes ?? null,
+    mitrePhases: Array.isArray(raw.mitrePhases) ? raw.mitrePhases : [],
+  };
+}
+
+function buildUnavailableBackendDossier(
+  eventId: string,
+  fallbackAlert: Alert | undefined,
+  errInfo: { status?: number; errorCode?: string; error: string }
+): ThreatAnalysis {
+  const status = errInfo.status;
+  const codeLower = (errInfo.errorCode ?? '').toLowerCase();
+  const msgLower = errInfo.error.toLowerCase();
+
+  const isMissingCredentials =
+    status === 503 ||
+    codeLower.includes('credential') ||
+    codeLower.includes('api_key') ||
+    codeLower.includes('ai_unavailable') ||
+    msgLower.includes('credential') ||
+    msgLower.includes('api key');
+  const isUnimplemented = status === 404 || status === 501;
+
+  const analysisState: ThreatAnalysis['analysisState'] =
+    isMissingCredentials || isUnimplemented ? 'unavailable' : 'error';
+
+  const investigationStatus = isMissingCredentials
+    ? 'UNAVAILABLE · MISSING AI CREDENTIALS'
+    : isUnimplemented
+      ? 'UNAVAILABLE · ENDPOINT NOT IMPLEMENTED'
+      : 'ERROR · ANALYSIS FAILED';
+
+  const host = fallbackAlert?.host ?? 'Unattributed host';
+  const sourceTool = fallbackAlert?.source_tool ?? 'Unavailable';
+  const eventType = fallbackAlert?.event_type ?? 'Security Event';
+  const description = fallbackAlert?.description ?? 'No description provided by backend';
+  const rawReference = fallbackAlert?.raw_reference ?? 'Unavailable';
+  const timestamp = fallbackAlert?.timestamp ?? null;
+  const severity = fallbackAlert?.severity ?? 'medium';
+
+  const hasAnomalyScore = Boolean(fallbackAlert?.hasAnomalyScore);
+  const anomalyScore = hasAnomalyScore ? (fallbackAlert?.anomalyScore ?? null) : null;
+  const modelVersion = fallbackAlert?.modelVersion ?? null;
+  const narrativeParagraphs = fallbackAlert?.aiExplanation ? [fallbackAlert.aiExplanation] : [];
+  const recommendedSteps = fallbackAlert?.recommendedSteps ?? null;
+
+  return {
+    eventId,
+    alertId: fallbackAlert?.alert_id ?? null,
+    timestamp,
+    host,
+    sourceTool,
+    eventType,
+    description,
+    rawReference,
+    vpc: 'Unavailable',
+    severity,
+    triageStatus: 'UNCONFIRMED TRIAGE',
+    triageStage:
+      analysisState === 'unavailable'
+        ? 'Backend ML/AI Unavailable'
+        : 'Backend Analysis Error',
+    investigationStatus,
+    analysisState,
+    hasAnomalyScore,
+    anomalyScore,
+    mlScoreLabel: hasAnomalyScore
+      ? 'ML-Derived Anomaly Score (Not a confirmed cyberattack)'
+      : 'Unavailable (Not scored by backend ML model)',
+    deviationScore: anomalyScore ?? 0,
+    deviationSummary: hasAnomalyScore
+      ? `ML-derived deviation (${anomalyScore}/100) from alert telemetry`
+      : 'ML anomaly score unavailable — backend scoring service not active',
+    hypothesisTitle: eventType,
+    confidenceWeight: 'Unavailable',
+    correlatedSensors: sourceTool,
+    isAiGenerated: narrativeParagraphs.length > 0,
+    dataOrigin: 'backend',
+    modelName: modelVersion ?? 'Unavailable',
+    modelVersion,
+    analysisConfidence: null,
+    generatedAgo: 'Not generated',
+    tokensUsed: null,
+    narrativeParagraphs,
+    recommendedSteps,
+    playbookActions: [],
+    telemetryRows: [
+      {
+        eventId,
+        timestamp: timestamp ?? 'Unavailable',
+        host,
+        sourceTool,
+        severity: toShortSeverity(severity),
+        rawRef: rawReference,
+        highlight: true,
+      },
+    ],
+    blastRadiusNodes: null,
+    mitrePhases: [],
+    statusCode: status,
+    errorCode: errInfo.errorCode,
+    errorMessage: errInfo.error,
+  };
+}
+
+function hydrateDemoDossier(
+  preset: ThreatAnalysis,
+  matchingAlert?: Alert
+): ThreatAnalysis {
+  return {
+    ...preset,
+    alertId: matchingAlert?.alert_id ?? null,
+    timestamp: matchingAlert?.timestamp ?? preset.telemetryRows[0]?.timestamp ?? 'Demo Timestamp',
+    sourceTool: matchingAlert?.source_tool ?? preset.correlatedSensors,
+    eventType: matchingAlert?.event_type ?? preset.hypothesisTitle,
+    description: matchingAlert?.description ?? preset.narrativeParagraphs[0] ?? 'Demo security telemetry',
+    rawReference: matchingAlert?.raw_reference ?? preset.telemetryRows[0]?.rawRef ?? 'sample:demo_ref',
+    hasAnomalyScore: true,
+    anomalyScore: preset.deviationScore,
+    mlScoreLabel: 'Demo ML Deviation Sample (Not live telemetry)',
+    modelVersion: preset.modelName,
+    investigationStatus: preset.triageStatus,
+    analysisState: 'completed',
+    recommendedSteps: preset.playbookActions.map((p) => `${p.title} — ${p.detail}`),
+    dataOrigin: 'sample',
+  };
+}
+
 export async function analyzeEvent(
   eventId: string,
-  fallbackAlert?: Alert
+  fallbackAlert?: Alert,
+  options?: { backendConnected?: boolean }
 ): Promise<ApiResult<ThreatAnalysis>> {
-  const res = await fetchJsonWithTimeout<ThreatAnalysis>(
+  const res = await fetchJsonWithTimeout<BackendThreatAnalysisPayload>(
     `/api/events/${encodeURIComponent(eventId)}/analyze`,
     { method: 'POST' }
   );
+
   if (res.ok) {
     return {
-      data: { ...res.data, dataOrigin: 'backend', isAiGenerated: true },
+      data: normalizeThreatAnalysisFromApi(res.data, fallbackAlert),
       dataOrigin: 'backend',
       connectionState: 'connected',
+      statusCode: res.status,
+    };
+  }
+
+  // If backend is configured & reachable (responded with HTTP status) OR UI is in connected backend mode,
+  // NEVER synthesize fake ML anomaly scores or fake AI explanations.
+  const isLiveBackendContext =
+    res.status !== undefined || Boolean(options?.backendConnected);
+  if (isLiveBackendContext) {
+    const unavailableDossier = buildUnavailableBackendDossier(eventId, fallbackAlert, {
+      status: res.status,
+      errorCode: res.errorCode,
+      error: res.error,
+    });
+    return {
+      data: unavailableDossier,
+      dataOrigin: 'backend',
+      connectionState: res.status !== undefined ? 'connected' : 'disconnected',
+      statusCode: res.status,
+      error: res.error,
     };
   }
 
   const preset = INVESTIGATION_CASES[eventId];
   if (preset) {
+    const matchedAlert =
+      fallbackAlert ?? INITIAL_ALERTS.find((item) => item.event_id === eventId);
     return {
-      data: preset,
+      data: hydrateDemoDossier(preset, matchedAlert),
       dataOrigin: 'sample',
       connectionState: 'disconnected',
       error: res.error,
@@ -815,11 +1313,25 @@ export async function analyzeEvent(
     INITIAL_ALERTS[0];
   const synthesized: ThreatAnalysis = {
     eventId: a.event_id,
+    alertId: a.alert_id ?? null,
+    timestamp: a.timestamp,
     host: a.host,
+    sourceTool: a.source_tool,
+    eventType: a.event_type,
+    description: a.description,
+    rawReference: a.raw_reference,
     vpc: 'VPC-0994',
     severity: a.severity,
     triageStatus: 'UNCONFIRMED TRIAGE',
-    triageStage: 'Triage Stage 1',
+    triageStage: 'Demo Sample Stage 1',
+    investigationStatus: 'UNCONFIRMED TRIAGE (DEMO SAMPLE)',
+    analysisState: 'completed',
+    hasAnomalyScore: a.hasAnomalyScore !== false,
+    anomalyScore: a.hasAnomalyScore !== false ? a.anomalyScore : null,
+    mlScoreLabel:
+      a.hasAnomalyScore !== false
+        ? 'Demo ML Deviation Sample (Not live telemetry)'
+        : 'Unscored Simulated Event',
     deviationScore: a.anomalyScore,
     deviationSummary: `${a.anomalyLabel} — Statistical baseline deviation on ${a.host}`,
     hypothesisTitle: `Potential ${a.event_type} (${a.tag})`,
@@ -827,19 +1339,24 @@ export async function analyzeEvent(
     correlatedSensors: a.source_tool,
     isAiGenerated: true,
     dataOrigin: 'sample',
-    modelName: 'TrailGuard-SecLLM-v2.4 (Sample)',
+    modelName: 'TrailGuard-SecLLM-v2.4 (Demo Sample)',
+    modelVersion: 'TrailGuard-SecLLM-v2.4 (Demo Sample)',
     analysisConfidence: Math.min(97, Math.max(76, a.anomalyScore - 3)),
     generatedAgo: 'Just now',
     tokensUsed: 286,
     narrativeParagraphs: [
-      `At ${a.timestamp} UTC, sensor ${a.source_tool} recorded ${a.event_type.toLowerCase()} originating from ${a.attributes.originIp} targeting ${a.attributes.userTarget}.`,
-      `${a.description}. Observed process path (${a.attributes.spawnedChild}) produced an engine deviation score of ${a.anomalyScore}/100 (sample heuristic).`,
+      `At ${a.timestamp}, sensor ${a.source_tool} recorded ${a.event_type.toLowerCase()} originating from ${a.attributes.originIp} targeting ${a.attributes.userTarget}.`,
+      `${a.description}. Observed process path (${a.attributes.spawnedChild}) produced a demo deviation score of ${a.anomalyScore}/100 (sample heuristic).`,
+    ],
+    recommendedSteps: [
+      `Propose Host Quarantine: ${a.hostKey} — Stage isolation proposal for ${a.host}`,
+      `Propose Credential Review: ${a.attributes.userTarget} — Stage review for session ${a.attributes.sessionTty}`,
     ],
     playbookActions: [
       {
         icon: 'lock_reset',
         title: `Propose Host Quarantine: ${a.hostKey}`,
-        detail: `Stage isolation proposal for ${a.host} (Requires backend SOAR)`,
+        detail: `Stage isolation proposal for ${a.host} (Demo dry-run)`,
         accent: 'primary',
       },
       {
@@ -855,14 +1372,7 @@ export async function analyzeEvent(
         timestamp: a.timestamp.split(' ')[1] || a.timestamp,
         host: a.hostKey,
         sourceTool: a.source_tool,
-        severity:
-          a.severity === 'critical'
-            ? 'CRIT'
-            : a.severity === 'high'
-              ? 'HIGH'
-              : a.severity === 'medium'
-                ? 'MED'
-                : 'LOW',
+        severity: toShortSeverity(a.severity),
         rawRef: `${a.raw_reference} · ${a.attributes.targetProcess}`,
         highlight: true,
       },
@@ -875,7 +1385,7 @@ export async function analyzeEvent(
       compromisedMeta: a.event_type,
       vector2Label: 'Downstream Telemetry Probe',
       targetEndpoint: a.attributes.userTarget,
-      targetStatus: 'Monitoring Active (No Auto-Block)',
+      targetStatus: 'Monitoring Active (Demo Mode)',
     },
     mitrePhases: a.mitre.map((m, idx) => ({
       phase: `Phase 0${idx + 1}: ${m.tactic}`,

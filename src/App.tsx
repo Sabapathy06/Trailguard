@@ -166,12 +166,18 @@ export default function App() {
             setAlertsOrigin('backend');
             setAlertsTotalCount(alertsRes.totalCount ?? alertsRes.data.length);
             setAlertsError(null);
+            setSelectedInvestigationId((prev) =>
+              alertsRes.data.some((a) => a.event_id === prev)
+                ? prev
+                : (alertsRes.data[0]?.event_id ?? '')
+            );
           } else {
             // Backend /health is connected, but /api/alerts failed: do not mix sample alerts into live mode
             setAlerts([]);
             setAlertsOrigin('backend');
             setAlertsTotalCount(0);
             setAlertsError(alertsRes.error ?? 'Unable to load alerts from /api/alerts.');
+            setSelectedInvestigationId('');
           }
         } else {
           setAlerts(INITIAL_ALERTS);
@@ -580,10 +586,12 @@ export default function App() {
   const handleAnalyzeEvent = useCallback(
     async (eventId: string): Promise<ThreatAnalysis> => {
       const targetAlert = alerts.find((a) => a.event_id === eventId);
-      const res = await analyzeEvent(eventId, targetAlert);
+      const res = await analyzeEvent(eventId, targetAlert, {
+        backendConnected: systemStatus.connectionState === 'connected',
+      });
       return res.data;
     },
-    [alerts]
+    [alerts, systemStatus.connectionState]
   );
 
   const handleAiAnalystAction = (
@@ -776,11 +784,13 @@ export default function App() {
               selectedEventId={selectedInvestigationId}
               alerts={alerts}
               systemStatus={systemStatus}
-              apiError={apiError}
+              isLoading={isLoading}
+              apiError={alertsError ?? apiError}
               onSelectEventId={setSelectedInvestigationId}
               onAnalyzeEvent={handleAnalyzeEvent}
               onAnalystAction={handleAiAnalystAction}
-              onRetry={() => void synchronizeFromBackend(true)}
+              onNavigateAlerts={() => setActiveSection('threat-detection')}
+              onRetry={() => void synchronizeFromBackend(true, dashboardTimeRange)}
             />
           )}
 

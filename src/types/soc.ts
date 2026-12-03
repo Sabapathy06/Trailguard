@@ -53,6 +53,10 @@ export interface Alert extends SecurityEvent {
   anomalyScore: number;
   hasAnomalyScore?: boolean;
   anomalyLabel: string;
+  modelVersion?: string | null;
+  investigationStatus?: string | null;
+  aiExplanation?: string | null;
+  recommendedSteps?: string[] | null;
   tabCategory: AlertTab;
   status: 'active' | 'triaged' | 'false_positive' | 'proposal_staged';
   apiStatus?: string;
@@ -201,13 +205,30 @@ export interface SystemStatus {
   }>;
 }
 
+export type InvestigationAnalysisState =
+  | 'completed'
+  | 'pending'
+  | 'unavailable'
+  | 'error';
+
 export interface ThreatAnalysis {
   eventId: string;
+  alertId?: string | null;
+  timestamp?: string | null;
   host: string;
+  sourceTool?: string | null;
+  eventType?: string | null;
+  description?: string | null;
+  rawReference?: string | null;
   vpc: string;
   severity: Severity;
   triageStatus: 'UNCONFIRMED TRIAGE' | 'CONFIRMED THREAT' | 'ESCALATED TIER 2' | 'FALSE POSITIVE';
   triageStage: string;
+  investigationStatus?: string | null;
+  analysisState?: InvestigationAnalysisState;
+  hasAnomalyScore?: boolean;
+  anomalyScore?: number | null;
+  mlScoreLabel?: string | null;
   deviationScore: number;
   deviationSummary: string;
   hypothesisTitle: string;
@@ -216,10 +237,12 @@ export interface ThreatAnalysis {
   isAiGenerated: boolean;
   dataOrigin: DataOrigin;
   modelName: string;
-  analysisConfidence: number;
+  modelVersion?: string | null;
+  analysisConfidence: number | null;
   generatedAgo: string;
-  tokensUsed: number;
+  tokensUsed: number | null;
   narrativeParagraphs: string[];
+  recommendedSteps?: string[] | null;
   playbookActions: Array<{
     icon: string;
     title: string;
@@ -235,7 +258,7 @@ export interface ThreatAnalysis {
     rawRef: string;
     highlight?: boolean;
   }>;
-  blastRadiusNodes: {
+  blastRadiusNodes?: {
     originIp: string;
     originMeta: string;
     vector1Label: string;
@@ -244,7 +267,7 @@ export interface ThreatAnalysis {
     vector2Label: string;
     targetEndpoint: string;
     targetStatus: string;
-  };
+  } | null;
   mitrePhases: Array<{
     phase: string;
     code: string;
@@ -252,6 +275,9 @@ export interface ThreatAnalysis {
     detail: string;
     color: 'secondary' | 'high' | 'critical';
   }>;
+  statusCode?: number;
+  errorCode?: string;
+  errorMessage?: string;
 }
 
 /** Alias preserved for backward compatibility */

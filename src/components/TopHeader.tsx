@@ -529,17 +529,17 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
             <div className="flex flex-col gap-1.5 max-h-72 overflow-y-auto">
               {criticalAlerts.slice(0, 4).map((item) => (
                 <button
-                  key={item.id}
+                  key={item.event_id}
                   type="button"
                   onClick={() => {
                     setNotifOpen(false);
-                    onInspectAlert(item.id);
+                    onInspectAlert(item.event_id);
                   }}
                   className="p-2.5 rounded-lg bg-surface-container-low hover:bg-surface-hover text-left transition-colors flex flex-col gap-1"
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-mono text-[11px] font-semibold text-primary">
-                      {item.id}
+                      {item.alert_id ?? item.event_id}
                     </span>
                     <span
                       className={`font-mono text-[10px] font-semibold uppercase ${
