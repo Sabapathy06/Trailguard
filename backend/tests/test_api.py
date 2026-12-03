@@ -215,6 +215,82 @@ class TrailGuardApiTests(unittest.TestCase):
         self.assertEqual(self.client.get("/api/alerts?offset=3").json(), [])
         self.assertEqual(self.client.get("/api/alerts?limit=101").status_code, 422)
 
+    def test_event_analysis_is_persisted_and_retrievable(self) -> None:
+        event = self.sample_event("TEST-EVT-ANALYSIS")
+        self.client.post("/api/events/ingest", json=event)
+
+        analysis_response = self.client.post(
+            "/api/events/TEST-EVT-ANALYSIS/analyze"
+        )
+        self.assertEqual(analysis_response.status_code, 200)
+        analysis = analysis_response.json()
+        self.assertEqual(analysis["event_id"], "TEST-EVT-ANALYSIS")
+        self.assertEqual(analysis["input_event_reference"], event["raw_reference"])
+        self.assertEqual(analysis["score"], 65)
+        self.assertEqual(analysis["severity"], "high")
+        self.assertEqual(analysis["model_version"], "severity-priority-v1")
+        self.assertIn("not a probability", analysis["explanation"])
+        self.assertIn("does not confirm malicious activity", analysis["recommendations"][1])
+
+        repeated_analysis = self.client.post(
+            "/api/events/TEST-EVT-ANALYSIS/analyze"
+        )
+        self.assertEqual(repeated_analysis.status_code, 200)
+        self.assertEqual(repeated_analysis.json()["score"], analysis["score"])
+        self.assertEqual(
+            repeated_analysis.json()["input_event_reference"],
+            analysis["input_event_reference"],
+        )
+
+        fetched = self.client.get(
+            "/api/events/TEST-EVT-ANALYSIS/analysis"
+        )
+        self.assertEqual(fetched.status_code, 200)
+        self.assertEqual(fetched.json(), repeated_analysis.json())
+        with database_connection() as connection:
+            row = connection.execute(
+                "SELECT score, model_version, input_event_reference "
+                "FROM event_analyses WHERE event_id = ?",
+                ("TEST-EVT-ANALYSIS",),
+            ).fetchone()
+            analysis_count = connection.execute(
+                "SELECT COUNT(*) FROM event_analyses WHERE event_id = ?",
+                ("TEST-EVT-ANALYSIS",),
+            ).fetchone()[0]
+        self.assertEqual(row["score"], 65)
+        self.assertEqual(row["model_version"], "severity-priority-v1")
+        self.assertEqual(row["input_event_reference"], event["raw_reference"])
+        self.assertEqual(analysis_count, 1)
+
+    def test_analysis_scores_are_severity_mappings_and_missing_ids_return_404(self) -> None:
+        expected = {
+            "low": 10,
+            "medium": 35,
+            "high": 65,
+            "critical": 90,
+        }
+        for severity, score in expected.items():
+            event = self.sample_event(f"TEST-EVT-{severity.upper()}")
+            event["severity"] = severity
+            with self.subTest(severity=severity):
+                ingested = self.client.post("/api/events/ingest", json=event)
+                self.assertEqual(ingested.status_code, 201)
+                response = self.client.post(
+                    f"/api/events/{event['event_id']}/analyze"
+                )
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.json()["score"], score)
+
+        missing_event = self.client.post("/api/events/DOES-NOT-EXIST/analyze")
+        missing_analysis = self.client.get("/api/events/DOES-NOT-EXIST/analysis")
+        self.assertEqual(missing_event.status_code, 404)
+        self.assertEqual(missing_event.json()["error"]["code"], "event_not_found")
+        self.assertEqual(missing_analysis.status_code, 404)
+        self.assertEqual(
+            missing_analysis.json()["error"]["code"],
+            "analysis_not_found",
+        )
+
     def test_persistence_lists_and_metrics(self) -> None:
         self.client.post("/api/events/ingest", json=self.sample_event())
         with database_connection() as connection:

@@ -138,3 +138,14 @@ class Incident(BaseModel):
 class WazuhIngestionResult(BaseModel):
     event: SecurityEvent
     alert: Alert
+
+
+class EventAnalysis(BaseModel):
+    event_id: str
+    input_event_reference: str
+    score: int = Field(ge=0, le=100)
+    severity: Severity
+    model_version: str
+    explanation: str
+    recommendations: list[str]
+    analyzed_at: datetime
