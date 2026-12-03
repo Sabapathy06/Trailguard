@@ -51,6 +51,8 @@ Interactive API documentation is available at <http://127.0.0.1:8000/docs>.
 | `GET` | `/api/metrics` | Returns stored event, alert, and incident counts. |
 | `POST` | `/api/events/ingest` | Validates and stores a normalized event; returns it with HTTP `201`. |
 | `POST` | `/api/events/ingest/wazuh` | Adapts one Wazuh JSON alert into a normalized event and matching alert; returns both with HTTP `201`. |
+| `POST` | `/api/events/{event_id}/analyze` | Creates or refreshes a persisted rule-based event priority analysis. |
+| `GET` | `/api/events/{event_id}/analysis` | Returns the stored analysis for an event. |
 
 Events require `event_id`, an ISO 8601 `timestamp` with a timezone, `host`, `source_tool` (`Wazuh`, `Sysmon`, or `Suricata`), `event_type`, `severity` (`low`, `medium`, `high`, or `critical`), `description`, and `raw_reference`. Timestamps are normalized to UTC. Duplicate event IDs return HTTP `409`; invalid payloads return HTTP `422` with a structured error body.
 
@@ -83,6 +85,12 @@ Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/api/events/ingest/wazu
 ### Alert pagination
 
 `GET /api/alerts` accepts `limit` (default `50`, range `1`–`100`) and `offset` (default `0`, non-negative). The JSON response remains a plain array for existing frontend clients. Pagination metadata is returned in `X-Total-Count`, `X-Limit`, and `X-Offset` headers. Results are ordered by `created_at` descending, then `alert_id` ascending for stable ties. For example, `/api/alerts?limit=25&offset=25` requests the second page of 25.
+
+### Event analysis (Day 4)
+
+Call `POST /api/events/{event_id}/analyze` after storing an event. The current provider-independent `EventInvestigator` interface uses a local rule-based implementation with no external service or additional dependency. It maps normalized severity to a stable priority score (low `10`, medium `35`, high `65`, critical `90`) and stores the result in SQLite, including `event_id`, `input_event_reference`, `score`, `severity`, `model_version`, `explanation`, `recommendations`, and `analyzed_at`. Repeating the request refreshes the same event's stored analysis; `GET /api/events/{event_id}/analysis` retrieves it. Unknown events or analyses return HTTP `404`.
+
+The score is a severity-based triage aid, not a probability, machine-learning output, independent detection, or confirmation of malicious activity. The fallback recommends analyst review only; it performs no blocking, containment, or other response action. An external AI provider is not configured, and no credentials or provider dependency are required.
 
 Example:
 
@@ -121,7 +129,7 @@ From the repository root:
 python -m unittest discover -s backend\tests -v
 ```
 
-The tests use a temporary SQLite database and cover health, empty collection responses, normalized and Wazuh event validation/UTC normalization, duplicate handling, event-plus-alert persistence, alert pagination, stored-data metrics, and clearly labeled synthetic seeding. Wazuh-shaped test inputs are fixtures; no live source is configured.
+The tests use a temporary SQLite database and cover health, empty collection responses, normalized and Wazuh event validation/UTC normalization, duplicate handling, event-plus-alert persistence, alert pagination, persisted event analysis and severity score mappings, stored-data metrics, and clearly labeled synthetic seeding. Wazuh-shaped test inputs are fixtures; no live source is configured.
 
 ## Integration notes
 

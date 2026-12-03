@@ -1,3 +1,4 @@
+import json
 import sqlite3
 from contextlib import asynccontextmanager
 from typing import Any, AsyncIterator
@@ -7,9 +8,11 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
+from .analysis import EventInvestigator, RuleBasedInvestigator
 from .database import database_connection, initialize_database
 from .models import (
     Alert,
+    EventAnalysis,
     Incident,
     SecurityEvent,
     WazuhAlertInput,
@@ -43,6 +46,8 @@ app.add_middleware(
     allow_headers=["Content-Type"],
     expose_headers=["X-Total-Count", "X-Limit", "X-Offset"],
 )
+
+event_investigator: EventInvestigator = RuleBasedInvestigator()
 
 
 def error_response(status_code: int, code: str, message: str, details: Any = None) -> JSONResponse:
@@ -239,3 +244,77 @@ def ingest_wazuh_alert(alert: WazuhAlertInput) -> WazuhIngestionResult | JSONRes
         raise
 
     return WazuhIngestionResult(event=event, alert=Alert(**alert_data))
+
+
+@app.post("/api/events/{event_id}/analyze", response_model=EventAnalysis)
+def analyze_event(event_id: str) -> EventAnalysis | JSONResponse:
+    with database_connection() as connection:
+        row = connection.execute(
+            """
+            SELECT event_id, timestamp, host, source_tool, event_type,
+                   severity, description, raw_reference
+            FROM security_events
+            WHERE event_id = ?
+            """,
+            (event_id,),
+        ).fetchone()
+        if row is None:
+            return error_response(404, "event_not_found", "No event exists with this event_id.")
+
+        event = SecurityEvent(**dict(row))
+        analysis = event_investigator.investigate(event)
+        analysis_data = analysis.model_dump(mode="json")
+        connection.execute(
+            """
+            INSERT INTO event_analyses (
+                event_id, input_event_reference, score, severity, model_version,
+                explanation, recommendations_json, analyzed_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(event_id) DO UPDATE SET
+                input_event_reference = excluded.input_event_reference,
+                score = excluded.score,
+                severity = excluded.severity,
+                model_version = excluded.model_version,
+                explanation = excluded.explanation,
+                recommendations_json = excluded.recommendations_json,
+                analyzed_at = excluded.analyzed_at
+            """,
+            (
+                analysis_data["event_id"],
+                analysis_data["input_event_reference"],
+                analysis_data["score"],
+                analysis_data["severity"],
+                analysis_data["model_version"],
+                analysis_data["explanation"],
+                json.dumps(analysis_data["recommendations"]),
+                analysis_data["analyzed_at"],
+            ),
+        )
+    return analysis
+
+
+@app.get("/api/events/{event_id}/analysis", response_model=EventAnalysis)
+def get_event_analysis(event_id: str) -> EventAnalysis | JSONResponse:
+    with database_connection() as connection:
+        row = connection.execute(
+            """
+            SELECT event_id, input_event_reference, score, severity, model_version,
+                   explanation, recommendations_json, analyzed_at
+            FROM event_analyses
+            WHERE event_id = ?
+            """,
+            (event_id,),
+        ).fetchone()
+    if row is None:
+        return error_response(404, "analysis_not_found", "No analysis exists for this event_id.")
+
+    return EventAnalysis(
+        event_id=row["event_id"],
+        input_event_reference=row["input_event_reference"],
+        score=row["score"],
+        severity=row["severity"],
+        model_version=row["model_version"],
+        explanation=row["explanation"],
+        recommendations=json.loads(row["recommendations_json"]),
+        analyzed_at=row["analyzed_at"],
+    )

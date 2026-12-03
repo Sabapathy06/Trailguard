@@ -37,6 +37,17 @@ CREATE TABLE IF NOT EXISTS incidents (
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS event_analyses (
+    event_id TEXT PRIMARY KEY REFERENCES security_events(event_id),
+    input_event_reference TEXT NOT NULL,
+    score INTEGER NOT NULL CHECK (score BETWEEN 0 AND 100),
+    severity TEXT NOT NULL CHECK (severity IN ('low', 'medium', 'high', 'critical')),
+    model_version TEXT NOT NULL,
+    explanation TEXT NOT NULL,
+    recommendations_json TEXT NOT NULL,
+    analyzed_at TEXT NOT NULL
+);
 """
 
 
