@@ -83,17 +83,23 @@ export function buildGlobalSearchResults(
 
   const hostMap = new Map<string, { sources: Set<string>; count: number }>();
   alerts.forEach((a) => {
+    if (a.hasHost === false || a.host === 'Unattributed host' || a.host === 'Unavailable') {
+      return;
+    }
     const entry = hostMap.get(a.host) ?? { sources: new Set<string>(), count: 0 };
     entry.sources.add(a.sourceTool);
     entry.count += 1;
     hostMap.set(a.host, entry);
   });
   incidents.forEach((inc) => {
-    const entry = hostMap.get(inc.primaryHost) ?? { sources: new Set<string>(), count: 0 };
-    entry.sources.add(inc.id);
-    entry.count += 1;
-    hostMap.set(inc.primaryHost, entry);
+    if (inc.hasPrimaryHost !== false && inc.primaryHost !== 'Unavailable') {
+      const entry = hostMap.get(inc.primaryHost) ?? { sources: new Set<string>(), count: 0 };
+      entry.sources.add(inc.id);
+      entry.count += 1;
+      hostMap.set(inc.primaryHost, entry);
+    }
     inc.signals.forEach((sig) => {
+      if (!sig.host || sig.host === 'Unavailable') return;
       const sigEntry = hostMap.get(sig.host) ?? { sources: new Set<string>(), count: 0 };
       sigEntry.sources.add(sig.sourceTool);
       sigEntry.count += 1;
@@ -141,25 +147,28 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
 
   const searchContainerRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const notifContainerRef = useRef<HTMLDivElement>(null);
 
   const criticalAlerts = alerts.filter(
     (a) => a.severity === 'critical' || a.severity === 'high'
   );
 
-  // Global Cmd+K / Ctrl+K shortcut to focus header search
+  // Global Cmd+K / Ctrl+K shortcut to focus header search, Escape to close notifications
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         searchInputRef.current?.focus();
         setSearchFocused(true);
+      } else if (e.key === 'Escape') {
+        setNotifOpen(false);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
-  // Close search dropdown on outside click
+  // Close search dropdown and notification popover on outside click
   useEffect(() => {
     const onClickOutside = (e: MouseEvent) => {
       if (
@@ -167,6 +176,12 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
         !searchContainerRef.current.contains(e.target as Node)
       ) {
         setSearchFocused(false);
+      }
+      if (
+        notifContainerRef.current &&
+        !notifContainerRef.current.contains(e.target as Node)
+      ) {
+        setNotifOpen(false);
       }
     };
     document.addEventListener('mousedown', onClickOutside);
@@ -214,7 +229,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
   const showDropdown = searchFocused && query.trim().length > 0;
 
   return (
-    <header className="fixed top-0 left-0 lg:left-64 right-0 h-16 bg-surface-container-lowest/90 backdrop-blur-xl z-30 flex items-center justify-between gap-4 px-4 sm:px-6 border-b border-border-subtle">
+    <header className="fixed top-0 left-0 lg:left-64 right-0 h-16 bg-surface-container-lowest/90 backdrop-blur-xl z-30 flex items-center justify-between gap-2 sm:gap-4 px-3 sm:px-6 border-b border-border-subtle">
       {/* Left: Menu + Breadcrumb */}
       <div className="flex items-center gap-3 min-w-0 shrink-0">
         <button
@@ -435,7 +450,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
       </div>
 
       {/* Right: Theme Switcher, Pipeline Status, Notifications, Profile */}
-      <div className="flex items-center gap-2 sm:gap-3 shrink-0 relative">
+      <div ref={notifContainerRef} className="flex items-center gap-1.5 sm:gap-3 shrink-0 relative">
         <button
           type="button"
           onClick={onToggleTheme}

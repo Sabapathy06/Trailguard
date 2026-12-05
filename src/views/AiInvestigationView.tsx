@@ -448,8 +448,10 @@ export const AiInvestigationView: React.FC<AiInvestigationViewProps> = ({
             <span className="font-mono text-[11px] uppercase">
               {baseDossier.dataOrigin === 'backend' && isBackendConnected
                 ? baseDossier.analysisState === 'completed'
-                  ? 'POST /api/events/{id}/analyze: LIVE'
-                  : 'Backend Connected · AI Engine Unavailable'
+                  ? baseDossier.isAiGenerated
+                    ? 'POST /api/events/{id}/analyze: LIVE'
+                    : 'Event Analysis: RULE-BASED LIVE'
+                  : 'Backend Connected · Investigation Unavailable'
                 : 'Backend Disconnected · Demo Data'}
             </span>
           </div>
@@ -493,13 +495,21 @@ export const AiInvestigationView: React.FC<AiInvestigationViewProps> = ({
                 {isAnalysisError
                   ? 'BACKEND INVESTIGATION ERROR'
                   : isAnalysisUnavailable
-                    ? 'BACKEND ML / AI INVESTIGATION UNAVAILABLE'
+                    ? baseDossier.errorCode === 'event_not_found'
+                      ? 'EVENT NOT FOUND IN BACKEND SECURITY_EVENTS'
+                      : 'BACKEND ML / AI INVESTIGATION UNAVAILABLE'
                     : baseDossier.dataOrigin === 'sample'
                       ? 'DEMO SAMPLE INVESTIGATION · NOT LIVE SECURITY TELEMETRY'
-                      : 'AI-GENERATED HYPOTHESIS · REQUIRES HUMAN VERIFICATION'}
+                      : baseDossier.isAiGenerated
+                        ? 'AI-GENERATED HYPOTHESIS · REQUIRES HUMAN VERIFICATION'
+                        : 'RULE-BASED BACKEND INVESTIGATION · VERIFY AGAINST EVIDENCE'}
               </span>
               <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-surface-container text-text-secondary font-bold">
-                NON-DETERMINISTIC
+                {baseDossier.dataOrigin === 'backend' &&
+                baseDossier.analysisState === 'completed' &&
+                !baseDossier.isAiGenerated
+                  ? 'RULE-BASED PRIORITY'
+                  : 'NON-DETERMINISTIC'}
               </span>
               {(analyzing || rerunning) && (
                 <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-primary/15 text-primary font-semibold animate-pulse">
@@ -509,12 +519,16 @@ export const AiInvestigationView: React.FC<AiInvestigationViewProps> = ({
             </div>
             <p className="text-[12px] text-text-secondary leading-relaxed">
               {isAnalysisError
-                ? `Failed to retrieve backend AI investigation (${errorText ?? 'Unknown API error'}). Real event metadata is preserved below without fabricating scores or narratives.`
+                ? `Failed to retrieve backend investigation (${errorText ?? 'Unknown API error'}). Real event metadata is preserved below without fabricating scores or narratives.`
                 : isAnalysisUnavailable
-                  ? `FastAPI backend is connected, but ML/AI investigation returned unavailable (${errorText ?? baseDossier.investigationStatus}). Verify missing backend AI credentials or Day 4 /api/events/{event_id}/analyze deployment.`
+                  ? baseDossier.errorCode === 'event_not_found'
+                    ? `FastAPI backend connected, but ${effectiveEventId} was not found in backend security_events (${errorText ?? 'HTTP 404 event_not_found'}). Refresh alerts or ingest the event first.`
+                    : `FastAPI backend is connected, but investigation returned unavailable (${errorText ?? baseDossier.investigationStatus}). Verify missing backend AI credentials or /api/events/{event_id}/analyze deployment.`
                   : baseDossier.dataOrigin === 'sample'
                     ? 'Backend is disconnected. Displaying labelled demonstration telemetry and sample ML/AI synthesis — not real security detections.'
-                    : 'Anomaly scores represent statistical deviation only (never a confirmed cyberattack). Verify AI explanations against raw event evidence before acting.'}
+                    : baseDossier.isAiGenerated
+                      ? 'Anomaly scores represent statistical deviation only (never a confirmed cyberattack). Verify AI explanations against raw event evidence before acting.'
+                      : 'Backend returned deterministic rule-based severity priority scoring (external LLM/ML inference not yet configured). Verify against raw event evidence before acting.'}
             </p>
           </div>
         </div>
@@ -645,7 +659,8 @@ export const AiInvestigationView: React.FC<AiInvestigationViewProps> = ({
               <div className="flex flex-col gap-1.5">
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-mono text-[10px] font-semibold text-text-muted uppercase">
-                    ML-Derived Anomaly Score (Not a Confirmed Attack)
+                    {baseDossier.mlScoreLabel ??
+                      'ML-Derived Anomaly Score (Not a Confirmed Attack)'}
                   </span>
                   <span
                     className={`font-mono text-[12px] font-bold tabular-nums whitespace-nowrap shrink-0 ${
@@ -716,11 +731,17 @@ export const AiInvestigationView: React.FC<AiInvestigationViewProps> = ({
                   </div>
                   <div className="flex items-center gap-1.5 flex-wrap">
                     <span className="font-mono text-[10px] text-primary font-bold tracking-widest uppercase">
-                      AI-GENERATED EXPLANATION
+                      {baseDossier.dataOrigin === 'backend' &&
+                      !baseDossier.isAiGenerated &&
+                      baseDossier.narrativeParagraphs.length > 0
+                        ? 'RULE-BASED INVESTIGATION'
+                        : 'AI-GENERATED EXPLANATION'}
                     </span>
                     <span className="px-1.5 py-0.5 rounded text-[9px] font-mono bg-primary/10 text-primary uppercase">
                       {baseDossier.narrativeParagraphs.length > 0
-                        ? 'AI-Generated · Verify Evidence'
+                        ? baseDossier.dataOrigin === 'backend' && !baseDossier.isAiGenerated
+                          ? 'Rule-Based · Not LLM'
+                          : 'AI-Generated · Verify Evidence'
                         : 'Unavailable'}
                     </span>
                     <span className="px-1.5 py-0.5 rounded text-[9px] font-mono bg-surface-container text-severity-medium uppercase">

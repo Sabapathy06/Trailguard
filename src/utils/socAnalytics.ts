@@ -2,8 +2,10 @@ import {
   Alert,
   DashboardMetrics,
   DataOrigin,
+  EndpointCapabilityStatus,
   Incident,
   Severity,
+  SystemStatus,
   ThreatAnalysis,
   TimeRangeFilter,
 } from '../types/soc';
@@ -393,4 +395,132 @@ export function pruneStaleInvestigationCache(
     errorsChanged,
     evictedKeys,
   };
+}
+
+export function sanitizeApiUrlForDisplay(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return 'Not configured (Demo fallback active)';
+  try {
+    const parsed = new URL(trimmed);
+    parsed.username = '';
+    parsed.password = '';
+    parsed.search = '';
+    parsed.hash = '';
+    return parsed.toString().replace(/\/+$/, '');
+  } catch {
+    return trimmed.replace(/\/\/[^@/]+@/, '//');
+  }
+}
+
+export function buildSystemEndpointStatuses(params: {
+  health: Pick<SystemStatus, 'connectionState' | 'database' | 'latencyMs' | 'error' | 'lastChecked'>;
+  alertsOk: boolean | null;
+  alertsError?: string | null;
+  incidentsOk: boolean | null;
+  incidentsError?: string | null;
+  metricsOk: boolean | null;
+  metricsError?: string | null;
+  lastSuccessfulSync?: string | null;
+}): EndpointCapabilityStatus[] {
+  const isUp = params.health.connectionState === 'connected';
+  const syncStamp = params.lastSuccessfulSync ?? null;
+
+  return [
+    {
+      endpoint: '/health',
+      method: 'GET',
+      category: 'core',
+      status: isUp ? 'connected' : 'disconnected',
+      detail: isUp
+        ? `HTTP 200 · database: ${params.health.database ?? 'unknown'} (${params.health.latencyMs ?? 0}ms)`
+        : params.health.error || 'FastAPI /health unreachable or disconnected',
+      lastSync: isUp ? params.health.lastChecked : null,
+    },
+    {
+      endpoint: '/api/alerts',
+      method: 'GET',
+      category: 'telemetry',
+      status: !isUp
+        ? 'disconnected'
+        : params.alertsOk === true
+          ? 'connected'
+          : params.alertsOk === false
+            ? 'unavailable'
+            : 'disconnected',
+      detail: !isUp
+        ? 'Requires active backend connection'
+        : params.alertsOk === true
+          ? 'Synced live alert feed from FastAPI backend'
+          : params.alertsError || 'Alert feed sync pending or failed',
+      lastSync: isUp && params.alertsOk ? syncStamp : null,
+    },
+    {
+      endpoint: '/api/incidents',
+      method: 'GET',
+      category: 'operations',
+      status: !isUp
+        ? 'disconnected'
+        : params.incidentsOk === true
+          ? 'connected'
+          : params.incidentsOk === false
+            ? 'unavailable'
+            : 'disconnected',
+      detail: !isUp
+        ? 'Requires active backend connection'
+        : params.incidentsOk === true
+          ? 'Synced read-only incident dossiers from FastAPI backend'
+          : params.incidentsError || 'Incident feed sync pending or failed',
+      lastSync: isUp && params.incidentsOk ? syncStamp : null,
+    },
+    {
+      endpoint: '/api/metrics',
+      method: 'GET',
+      category: 'core',
+      status: !isUp
+        ? 'disconnected'
+        : params.metricsOk === true
+          ? 'connected'
+          : params.metricsOk === false
+            ? 'unavailable'
+            : 'disconnected',
+      detail: !isUp
+        ? 'Requires active backend connection'
+        : params.metricsOk === true
+          ? 'Synced database event, alert, and incident aggregates'
+          : params.metricsError || 'Metrics query pending or failed',
+      lastSync: isUp && params.metricsOk ? syncStamp : null,
+    },
+    {
+      endpoint: '/api/events/ingest',
+      method: 'POST',
+      category: 'telemetry',
+      status: isUp ? 'connected' : 'disconnected',
+      detail: isUp
+        ? 'Event ingestion pipeline ready (/api/events/ingest & /wazuh)'
+        : 'Backend offline; simulation injections run in Demo Mode only',
+      lastSync: isUp ? params.health.lastChecked : null,
+    },
+    {
+      endpoint: '/api/events/{event_id}/analyze',
+      method: 'POST',
+      category: 'ml_ai',
+      status: !isUp
+        ? 'disconnected'
+        : params.health.database === 'error'
+          ? 'unavailable'
+          : 'connected',
+      detail: !isUp
+        ? 'Requires active backend connection'
+        : 'Rule-based analysis active (POST /api/events/{event_id}/analyze · severity-priority-v1; external ML/AI pending)',
+      lastSync: isUp ? params.health.lastChecked : null,
+    },
+    {
+      endpoint: '/api/incidents & /api/soar/*',
+      method: 'POST/PATCH',
+      category: 'soar',
+      status: 'unavailable',
+      detail: 'Incident creation/updates and SOAR actions require backend write APIs & auth',
+      lastSync: null,
+    },
+  ];
 }

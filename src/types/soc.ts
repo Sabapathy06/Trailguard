@@ -93,6 +93,15 @@ export interface TimelineStep {
   badge: string;
   severity: Severity | 'primary' | 'secondary';
   description: string;
+  timestampMs?: number | null;
+}
+
+export interface IncidentNote {
+  id?: string;
+  content: string;
+  author?: string | null;
+  timestamp?: string | null;
+  rawTimestamp?: string | null;
 }
 
 export interface CorrelatedSignal {
@@ -116,13 +125,16 @@ export interface Incident {
   status: IncidentStatus;
   statusLabel: string;
   timestamp: string;
+  updatedAt?: string | null;
   description: string;
   timeLabel: string;
   slaCountdown?: string;
   primaryHost: string;
+  hasPrimaryHost?: boolean;
   tierBadge?: string;
   signalSummary: string;
   assignee: string;
+  hasAssignee?: boolean;
   assigneeInitials: string;
   assigneeType: 'sa' | 'unassigned' | 'mk' | 'automation';
   footerRight: string;
@@ -132,6 +144,15 @@ export interface Incident {
   vectors: string[];
   isSampleData?: boolean;
   dataOrigin?: DataOrigin;
+  investigationStatus?: string | null;
+  hasInvestigationStatus?: boolean;
+  anomalyScore?: number | null;
+  hasAnomalyScore?: boolean;
+  hasTimeline?: boolean;
+  notes?: IncidentNote[];
+  hasNotes?: boolean;
+  notesSupported?: boolean;
+  hasRecommendation?: boolean;
   scope: {
     primaryTarget: string;
     primaryTargetSub: string;
@@ -147,7 +168,8 @@ export interface Incident {
   playbookName: string;
   isolateTarget: string;
   recommendation: string;
-  linkedAlertId: string;
+  linkedAlertId: string | null;
+  rawPayload?: Record<string, unknown>;
 }
 
 export interface DashboardMetrics {
@@ -187,22 +209,34 @@ export interface DashboardMetrics {
   }>;
 }
 
+export interface EndpointCapabilityStatus {
+  endpoint: string;
+  method: string;
+  category: 'core' | 'telemetry' | 'operations' | 'ml_ai' | 'soar';
+  status: BackendConnectionState;
+  detail: string;
+  lastSync?: string | null;
+}
+
 export interface SystemStatus {
   service_name: string;
   connection_status: BackendConnectionState;
   last_updated: string;
+  lastSuccessfulSync?: string | null;
   database?: string;
   connectionState: BackendConnectionState;
   apiBaseUrl: string;
   latencyMs: number | null;
   dataOrigin: DataOrigin;
   message: string;
+  error?: string | null;
   lastChecked: string;
   tools: Array<{
     name: string;
     status: BackendConnectionState;
     detail: string;
   }>;
+  endpoints?: EndpointCapabilityStatus[];
 }
 
 export type InvestigationAnalysisState =

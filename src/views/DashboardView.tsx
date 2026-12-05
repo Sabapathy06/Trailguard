@@ -20,6 +20,7 @@ interface DashboardViewProps {
   apiError: string | null;
   alertsError?: string | null;
   alertsOrigin?: DataOrigin;
+  incidentsOrigin?: DataOrigin;
   timeRange: TimeRangeFilter;
   onChangeTimeRange: (range: TimeRangeFilter) => void;
   bannerDismissed: boolean;
@@ -48,6 +49,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   apiError,
   alertsError = null,
   alertsOrigin,
+  incidentsOrigin,
   timeRange,
   onChangeTimeRange,
   bannerDismissed,
@@ -121,12 +123,21 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       {
         id: 'investigate',
         label: 'Investigate',
-        status: aiTool?.status === 'connected' ? 'AI LIVE' : 'AI SAMPLE',
+        status: isBackendConnected
+          ? aiTool?.status === 'connected'
+            ? 'ANALYZE API'
+            : 'UNAVAILABLE'
+          : 'AI SAMPLE',
         icon: 'auto_awesome',
         colorClass: 'text-text-secondary bg-surface-container',
-        statusClass: aiTool?.status === 'connected' ? 'text-status-operational' : 'text-text-muted',
+        statusClass:
+          isBackendConnected && aiTool?.status === 'connected'
+            ? 'text-status-operational'
+            : 'text-text-muted',
         detail:
-          'Separates severity classification, statistical anomaly score, and non-deterministic AI explanation.',
+          isBackendConnected && aiTool?.status === 'connected'
+            ? 'RuleBasedInvestigator (severity-priority-v1) active via /api/events/{id}/analyze; external LLM/ML pending.'
+            : 'Separates severity classification, anomaly/priority score, and investigation explanation.',
       },
       {
         id: 'respond',
@@ -608,8 +619,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                         fill="var(--tg-surface-card)"
                         stroke={pt.isSpike ? 'var(--tg-severity-critical)' : 'var(--tg-primary)'}
                         strokeWidth={safeHoveredIdx === idx ? 3 : 2}
-                        className="cursor-pointer transition-all"
+                        className="cursor-pointer transition-all focus:outline-none"
+                        tabIndex={0}
+                        aria-label={`${pt.label}: ${pt.rate}`}
                         onMouseEnter={() => setHoveredPointIdx(idx)}
+                        onFocus={() => setHoveredPointIdx(idx)}
+                        onClick={() => setHoveredPointIdx(idx)}
                       />
                     </g>
                   ))}
@@ -779,13 +794,17 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     ? 'text-severity-critical bg-severity-critical/15'
                     : inc.severity === 'high'
                       ? 'text-severity-high bg-severity-high/15'
-                      : 'text-severity-medium bg-severity-medium/15';
+                      : inc.severity === 'low'
+                        ? 'text-severity-low bg-severity-low/15'
+                        : 'text-severity-medium bg-severity-medium/15';
                 const idColor =
                   inc.severity === 'critical'
                     ? 'text-severity-critical'
                     : inc.severity === 'high'
                       ? 'text-severity-high'
-                      : 'text-severity-medium';
+                      : inc.severity === 'low'
+                        ? 'text-severity-low'
+                        : 'text-severity-medium';
                 return (
                   <button
                     key={inc.id}
@@ -829,7 +848,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           <div className="pt-3 flex items-center justify-between text-text-muted font-mono text-[11px]">
             <span>{openIncidents.length} active · {metrics.resolvedIncidents} resolved</span>
             <span className="text-primary font-medium">
-              {incidents[0]?.dataOrigin === 'backend' ? 'Backend Synced' : 'Demo Sample Dossiers'}
+              {(incidentsOrigin ?? (incidents[0]?.dataOrigin === 'backend' ? 'backend' : 'sample')) ===
+              'backend'
+                ? 'Backend Synced'
+                : 'Demo Sample Dossiers'}
             </span>
           </div>
         </div>

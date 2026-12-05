@@ -4,12 +4,14 @@ import http from 'node:http';
 import { INITIAL_ALERTS, INITIAL_INCIDENTS } from '../src/data/mockSocData';
 import {
   buildAlertsCsvContent,
+  buildSystemEndpointStatuses,
   computeDashboardMetrics,
   computeRelativeTime,
   filterAlerts,
   filterAlertsByTimeRange,
   formatDisplayTimestamp,
   pruneStaleInvestigationCache,
+  sanitizeApiUrlForDisplay,
   sortAlerts,
 } from '../src/utils/socAnalytics';
 import { buildGlobalSearchResults } from '../src/components/TopHeader';
@@ -24,6 +26,7 @@ import {
   normalizeAlertFromApi,
   normalizeIncidentFromApi,
   normalizeMetricsFromApi,
+  normalizeThreatAnalysisFromApi,
   setRuntimeApiBaseUrl,
 } from '../src/services/trailguardApi';
 
@@ -1125,6 +1128,331 @@ test('pruneStaleInvestigationCache evicts stale unavailable/error entries on bac
   assert.equal(rescoredRes.cacheChanged, true);
   assert.deepEqual(rescoredRes.evictedKeys, ['live:EVT-DONE-2']);
 });
+
+test('Day 5 normalizeIncidentFromApi avoids fabricating missing fields and sorts timeline + preserves notes honestly', () => {
+  const minimalBackendIncident = normalizeIncidentFromApi({
+    incident_id: 'INC-PAVAN-001',
+    title: 'Repeated SSH failures',
+    description: 'Correlated failed login burst',
+    severity: 'high',
+    status: 'open',
+    created_at: '2026-01-15T15:00:00Z',
+    updated_at: '2026-01-15T15:10:00Z',
+  });
+
+  assert.equal(minimalBackendIncident.hasPrimaryHost, false);
+  assert.equal(minimalBackendIncident.primaryHost, 'Unavailable');
+  assert.equal(minimalBackendIncident.hasAssignee, false);
+  assert.equal(minimalBackendIncident.assignee, 'Unavailable');
+  assert.equal(minimalBackendIncident.tactics.length, 0);
+  assert.equal(minimalBackendIncident.hasTimeline, false);
+  assert.equal(minimalBackendIncident.timeline.length, 0);
+  assert.equal(minimalBackendIncident.notesSupported, false);
+  assert.equal(minimalBackendIncident.hasNotes, false);
+  assert.equal(minimalBackendIncident.hasInvestigationStatus, false);
+  assert.equal(minimalBackendIncident.investigationStatus, null);
+  assert.equal(minimalBackendIncident.hasAnomalyScore, false);
+  assert.equal(minimalBackendIncident.anomalyScore, null);
+  assert.equal(minimalBackendIncident.hasRecommendation, false);
+  assert.equal(minimalBackendIncident.linkedAlertId, null);
+
+  const enrichedBackendIncident = normalizeIncidentFromApi({
+    incident_id: 'INC-ENRICHED-002',
+    title: 'Privilege Escalation Campaign',
+    description: 'Correlated sudoedit and lateral probe',
+    severity: 'critical',
+    status: 'investigating',
+    created_at: '2026-01-15T15:00:00Z',
+    updated_at: '2026-01-15T15:25:00Z',
+    host: 'prod-auth-01',
+    assignee: 'M. Kova (SecOps)',
+    investigation_status: 'in_progress',
+    anomaly_score: 0.94,
+    linked_event_id: 'EVT-ML-99',
+    tactics: ['TA0004 Privilege Escalation'],
+    recommendation: 'Verify sudoers integrity and revoke session.',
+    timeline: [
+      {
+        timestamp: '2026-01-15T15:12:00Z',
+        title: 'Lateral Probe',
+        badge: 'Zeek',
+        severity: 'high',
+        description: 'Outbound SMB scan',
+      },
+      {
+        timestamp: '2026-01-15T15:02:00Z',
+        title: 'Initial SSH Login',
+        badge: 'AuditD',
+        severity: 'medium',
+        description: 'SSH login observed',
+      },
+    ],
+    notes: [
+      {
+        id: 'N-1',
+        content: 'Confirmed unexpected sudo invocation by deploy user.',
+        author: 'A. Patel',
+        created_at: '2026-01-15T15:18:00Z',
+      },
+      {
+        content: 'Plain note without author or timestamp.',
+      },
+    ],
+  });
+
+  assert.equal(enrichedBackendIncident.hasPrimaryHost, true);
+  assert.equal(enrichedBackendIncident.primaryHost, 'prod-auth-01');
+  assert.equal(enrichedBackendIncident.hasAssignee, true);
+  assert.equal(enrichedBackendIncident.assignee, 'M. Kova (SecOps)');
+  assert.equal(enrichedBackendIncident.assigneeInitials, 'MK');
+  assert.equal(enrichedBackendIncident.investigationStatus, 'in_progress');
+  assert.equal(enrichedBackendIncident.hasAnomalyScore, true);
+  assert.equal(enrichedBackendIncident.anomalyScore, 94);
+  assert.equal(enrichedBackendIncident.linkedAlertId, 'EVT-ML-99');
+  assert.equal(enrichedBackendIncident.hasRecommendation, true);
+  // Timeline must be sorted ascending chronologically!
+  assert.equal(enrichedBackendIncident.timeline.length, 2);
+  assert.equal(enrichedBackendIncident.timeline[0].title, 'Initial SSH Login');
+  assert.equal(enrichedBackendIncident.timeline[1].title, 'Lateral Probe');
+  // Notes preserve author/timestamp only when provided
+  assert.equal(enrichedBackendIncident.notesSupported, true);
+  assert.equal(enrichedBackendIncident.notes?.length, 2);
+  assert.equal(enrichedBackendIncident.notes?.[0].author, 'A. Patel');
+  assert.equal(enrichedBackendIncident.notes?.[0].timestamp, '2026-01-15 15:18:00 UTC');
+  assert.equal(enrichedBackendIncident.notes?.[1].author, null);
+  assert.equal(enrichedBackendIncident.notes?.[1].timestamp, null);
+});
+
+test('Day 5 fetchIncidents handles HTTP 500 cleanly and buildSystemEndpointStatuses + sanitizeApiUrlForDisplay report truthful states', async () => {
+  assert.equal(
+    sanitizeApiUrlForDisplay('https://user:secret@api.trailguard.local:8000/?token=leak#frag'),
+    'https://api.trailguard.local:8000'
+  );
+
+  let failIncidents = true;
+  const server = http.createServer((req, res) => {
+    if (req.url === '/health') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ status: 'ok', database: 'connected' }));
+      return;
+    }
+    if (req.url === '/api/incidents') {
+      if (failIncidents) {
+        res.writeHead(500, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            status: 'error',
+            error: { code: 'incidents_error', message: 'SQLite incidents table unreachable' },
+          })
+        );
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify([
+          {
+            incident_id: 'INC-LIVE-5',
+            title: 'Live Incident',
+            description: 'Live DB record',
+            severity: 'high',
+            status: 'open',
+            created_at: '2026-01-15T15:00:00Z',
+            updated_at: '2026-01-15T15:05:00Z',
+          },
+        ])
+      );
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const addr = server.address();
+  assert.ok(addr && typeof addr !== 'string');
+  setRuntimeApiBaseUrl(`http://127.0.0.1:${addr.port}`);
+
+  try {
+    const health = await checkHealth();
+    assert.equal(health.connectionState, 'connected');
+    assert.equal(health.database, 'connected');
+    assert.ok(health.lastSuccessfulSync);
+
+    const errIncidents = await fetchIncidents();
+    assert.equal(errIncidents.dataOrigin, 'sample');
+    assert.equal(errIncidents.statusCode, 500);
+    assert.ok(errIncidents.error?.includes('incidents_error'));
+
+    failIncidents = false;
+    const okIncidents = await fetchIncidents();
+    assert.equal(okIncidents.dataOrigin, 'backend');
+    assert.equal(okIncidents.data.length, 1);
+
+    const endpoints = buildSystemEndpointStatuses({
+      health,
+      alertsOk: true,
+      incidentsOk: false,
+      incidentsError: errIncidents.error,
+      metricsOk: true,
+      lastSuccessfulSync: health.lastSuccessfulSync,
+    });
+    const incEndpoint = endpoints.find((e) => e.endpoint === '/api/incidents');
+    const mlEndpoint = endpoints.find((e) => e.endpoint.includes('/analyze'));
+    const soarEndpoint = endpoints.find((e) => e.endpoint.includes('/soar'));
+    assert.equal(incEndpoint?.status, 'unavailable');
+    assert.equal(mlEndpoint?.status, 'connected');
+    assert.equal(soarEndpoint?.status, 'unavailable');
+    assert.equal(endpoints.filter((e) => e.status === 'connected').length, 5);
+  } finally {
+    setRuntimeApiBaseUrl('');
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test('Day 6 QA: normalizeThreatAnalysisFromApi maps Pavan EventAnalysis RuleBasedInvestigator contract honestly', () => {
+  const alert = normalizeAlertFromApi({
+    alert_id: 'ALT-9001',
+    event_id: 'EVT-RULE-1',
+    severity: 'critical',
+    title: 'Root SSH Brute Force',
+    description: 'Repeated invalid credentials targeting sshd.',
+    status: 'open' as unknown as 'active',
+    created_at: '2026-01-15T15:01:00Z',
+  });
+
+  const dossier = normalizeThreatAnalysisFromApi(
+    {
+      event_id: 'EVT-RULE-1',
+      input_event_reference: 'syslog:sshd-auth-fail-991',
+      score: 90,
+      severity: 'critical',
+      model_version: 'severity-priority-v1',
+      explanation: 'Rule-based severity priority assigned score 90 from critical classification.',
+      recommendations: ['Verify source IP reputation', 'Inspect sshd auth logs'],
+      analyzed_at: '2026-01-15T15:02:00Z',
+    },
+    alert
+  );
+
+  assert.equal(dossier.analysisState, 'completed');
+  assert.equal(dossier.dataOrigin, 'backend');
+  assert.equal(dossier.hasAnomalyScore, true);
+  assert.equal(dossier.anomalyScore, 90);
+  assert.equal(dossier.rawReference, 'syslog:sshd-auth-fail-991');
+  assert.equal(dossier.modelVersion, 'severity-priority-v1');
+  assert.equal(dossier.isAiGenerated, false);
+  assert.ok(dossier.mlScoreLabel?.includes('Rule-Based Severity Priority Score'));
+  assert.deepEqual(dossier.recommendedSteps, ['Verify source IP reputation', 'Inspect sshd auth logs']);
+  assert.ok(dossier.generatedAgo.includes('2026-01-15 15:02:00 UTC'));
+});
+
+test('Day 6 QA (Mocked API): analyzeEvent distinguishes 404 event_not_found, 404 unimplemented, 400, 401, 403, 500, and 503', async () => {
+  let mode: 'event_not_found' | 'not_implemented' | '400' | '401' | '403' | '500' | '503' = 'event_not_found';
+
+  const server = http.createServer((req, res) => {
+    const url = req.url || '/';
+    res.setHeader('Content-Type', 'application/json');
+    if (url === '/api/events/EVT-MISSING/analyze' && mode === 'event_not_found') {
+      res.writeHead(404);
+      res.end(
+        JSON.stringify({
+          error: {
+            code: 'event_not_found',
+            message: "No event exists with event_id 'EVT-MISSING'",
+          },
+        })
+      );
+      return;
+    }
+    if (mode === 'not_implemented') {
+      res.writeHead(404);
+      res.end(JSON.stringify({ detail: 'Not Found' }));
+      return;
+    }
+    if (mode === '400') {
+      res.writeHead(400);
+      res.end(JSON.stringify({ error: { code: 'invalid_event', message: 'Invalid event id' } }));
+      return;
+    }
+    if (mode === '401') {
+      res.writeHead(401);
+      res.end(JSON.stringify({ detail: 'Authentication required' }));
+      return;
+    }
+    if (mode === '403') {
+      res.writeHead(403);
+      res.end(JSON.stringify({ detail: 'Forbidden scope' }));
+      return;
+    }
+    if (mode === '500') {
+      res.writeHead(500);
+      res.end(JSON.stringify({ error: { code: 'internal_error', message: 'Unexpected crash' } }));
+      return;
+    }
+    res.writeHead(503);
+    res.end(JSON.stringify({ error: { code: 'ai_unavailable', message: 'Missing AI API key' } }));
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const addr = server.address();
+  assert.ok(addr && typeof addr !== 'string');
+  setRuntimeApiBaseUrl(`http://127.0.0.1:${addr.port}`);
+
+  try {
+    mode = 'event_not_found';
+    const rNotFound = await analyzeEvent('EVT-MISSING');
+    assert.equal(rNotFound.data.analysisState, 'unavailable');
+    assert.equal(rNotFound.data.investigationStatus, 'UNAVAILABLE · EVENT NOT IN SECURITY_EVENTS');
+    assert.equal(rNotFound.data.errorCode, 'event_not_found');
+
+    mode = 'not_implemented';
+    const rUnimpl = await analyzeEvent('EVT-1');
+    assert.equal(rUnimpl.data.analysisState, 'unavailable');
+    assert.equal(rUnimpl.data.investigationStatus, 'UNAVAILABLE · ENDPOINT NOT IMPLEMENTED');
+
+    mode = '503';
+    const r503 = await analyzeEvent('EVT-1');
+    assert.equal(r503.data.analysisState, 'unavailable');
+    assert.equal(r503.data.investigationStatus, 'UNAVAILABLE · MISSING AI CREDENTIALS');
+
+    for (const errMode of ['400', '401', '403', '500'] as const) {
+      mode = errMode;
+      const res = await analyzeEvent('EVT-1');
+      assert.equal(res.data.analysisState, 'error');
+      assert.equal(res.data.statusCode, Number(errMode));
+    }
+  } finally {
+    setRuntimeApiBaseUrl('');
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test('Day 6 QA: buildGlobalSearchResults excludes synthetic Unattributed host and Unavailable placeholders', () => {
+  const liveAlert = normalizeAlertFromApi({
+    alert_id: 'ALT-LIVE-1',
+    event_id: 'EVT-LIVE-1',
+    severity: 'high',
+    title: 'Suspicious Token Use',
+    description: 'Backend omitted host field',
+    status: 'open' as unknown as 'active',
+    created_at: '2026-01-15T15:01:00Z',
+  });
+  const liveInc = normalizeIncidentFromApi({
+    incident_id: 'INC-LIVE-1',
+    title: 'Escalated Session',
+    description: 'Backend omitted host field',
+    severity: 'high',
+    status: 'open',
+    created_at: '2026-01-15T15:01:00Z',
+    updated_at: '2026-01-15T15:02:00Z',
+  });
+
+  const unattributedResults = buildGlobalSearchResults('Unattributed', [liveAlert], [liveInc]);
+  assert.equal(unattributedResults.hosts.length, 0);
+  const unavailableResults = buildGlobalSearchResults('Unavailable', [liveAlert], [liveInc]);
+  assert.equal(unavailableResults.hosts.length, 0);
+});
+
 
 
 

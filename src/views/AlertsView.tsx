@@ -249,8 +249,9 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
 
           <button
             type="button"
+            disabled={simulating || isLoading}
             onClick={handleSimulateClick}
-            className="flex items-center gap-1.5 px-3 py-2 bg-primary text-on-primary rounded-lg text-[12px] font-semibold hover:bg-secondary-container hover:text-on-secondary transition-all shadow-md active:scale-95 whitespace-nowrap"
+            className="flex items-center gap-1.5 px-3 py-2 bg-primary text-on-primary rounded-lg text-[12px] font-semibold hover:bg-secondary-container hover:text-on-secondary transition-all shadow-md active:scale-95 whitespace-nowrap disabled:opacity-60 disabled:cursor-not-allowed"
           >
             <span
               className={`material-symbols-outlined text-[18px] ${simulating ? 'animate-spin' : ''}`}
@@ -349,102 +350,113 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
       </div>
 
       {/* KPI Metric Cluster (Calculated from live alerts state) */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mt-3">
-        <div className="bg-surface-card border border-border-subtle/70 p-3.5 rounded-lg flex flex-col justify-between shadow-sm">
-          <div className="flex items-center justify-between">
-            <span className="font-mono text-[11px] text-text-secondary uppercase">
-              Total Alerts Loaded
-            </span>
-            <div className="w-7 h-7 rounded bg-surface-container flex items-center justify-center">
-              <span className="material-symbols-outlined text-secondary text-[16px]">
-                dynamic_feed
-              </span>
+      {(() => {
+        const kpiUnavailable = isLoading || (Boolean(apiError) && isBackendConnected);
+        return (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mt-3">
+            <div className="bg-surface-card border border-border-subtle/70 p-3.5 rounded-lg flex flex-col justify-between shadow-sm">
+              <div className="flex items-center justify-between">
+                <span className="font-mono text-[11px] text-text-secondary uppercase">
+                  Total Alerts Loaded
+                </span>
+                <div className="w-7 h-7 rounded bg-surface-container flex items-center justify-center">
+                  <span className="material-symbols-outlined text-secondary text-[16px]">
+                    dynamic_feed
+                  </span>
+                </div>
+              </div>
+              <div className="mt-2 flex items-baseline gap-2">
+                <span className="font-mono text-[20px] font-bold text-text-primary tracking-tight tabular-nums">
+                  {kpiUnavailable ? '—' : alerts.length.toLocaleString()}
+                </span>
+                <span className="font-mono text-[11px] text-severity-medium">
+                  ({dataOrigin === 'backend' ? 'backend' : 'demo sample'})
+                </span>
+              </div>
+              <div className="mt-1 text-[12px] text-text-muted">
+                {kpiUnavailable
+                  ? 'Alerts unavailable during load/error'
+                  : totalCount !== null && dataOrigin === 'backend' && totalCount > alerts.length
+                    ? `${timeScopedAlerts.length} visible · ${totalCount.toLocaleString()} total in API`
+                    : `${timeScopedAlerts.length} visible in ${timeRange} window`}
+              </div>
             </div>
-          </div>
-          <div className="mt-2 flex items-baseline gap-2">
-            <span className="font-mono text-[20px] font-bold text-text-primary tracking-tight tabular-nums">
-              {isLoading ? '—' : alerts.length.toLocaleString()}
-            </span>
-            <span className="font-mono text-[11px] text-severity-medium">
-              ({dataOrigin === 'backend' ? 'backend' : 'demo sample'})
-            </span>
-          </div>
-          <div className="mt-1 text-[12px] text-text-muted">
-            {totalCount !== null && dataOrigin === 'backend' && totalCount > alerts.length
-              ? `${timeScopedAlerts.length} visible · ${totalCount.toLocaleString()} total in API`
-              : `${timeScopedAlerts.length} visible in ${timeRange} window`}
-          </div>
-        </div>
 
-        <div className="bg-surface-card border border-border-subtle/70 p-3.5 rounded-lg flex flex-col justify-between shadow-sm">
-          <div className="flex items-center justify-between">
-            <span className="font-mono text-[11px] text-text-secondary uppercase">
-              Critical & High Alerts
-            </span>
-            <div className="w-7 h-7 rounded bg-surface-container flex items-center justify-center">
-              <span className="material-symbols-outlined text-severity-critical text-[16px]">
-                crisis_alert
-              </span>
+            <div className="bg-surface-card border border-border-subtle/70 p-3.5 rounded-lg flex flex-col justify-between shadow-sm">
+              <div className="flex items-center justify-between">
+                <span className="font-mono text-[11px] text-text-secondary uppercase">
+                  Critical & High Alerts
+                </span>
+                <div className="w-7 h-7 rounded bg-surface-container flex items-center justify-center">
+                  <span className="material-symbols-outlined text-severity-critical text-[16px]">
+                    crisis_alert
+                  </span>
+                </div>
+              </div>
+              <div className="mt-2 flex items-baseline gap-2">
+                <span className="font-mono text-[20px] font-bold text-severity-critical tracking-tight tabular-nums">
+                  {kpiUnavailable ? '—' : criticalCount + highCount}
+                </span>
+                <span className="font-mono text-[11px] text-text-muted">priority</span>
+              </div>
+              <div className="mt-1 flex items-center gap-1 font-mono text-[11px] text-severity-high flex-wrap">
+                <span className="whitespace-nowrap">
+                  {kpiUnavailable ? '—' : criticalCount} Critical
+                </span>
+                <span className="text-text-muted whitespace-nowrap">
+                  · {kpiUnavailable ? '—' : highCount} High
+                </span>
+              </div>
             </div>
-          </div>
-          <div className="mt-2 flex items-baseline gap-2">
-            <span className="font-mono text-[20px] font-bold text-severity-critical tracking-tight tabular-nums">
-              {criticalCount + highCount}
-            </span>
-            <span className="font-mono text-[11px] text-text-muted">priority</span>
-          </div>
-          <div className="mt-1 flex items-center gap-1 font-mono text-[11px] text-severity-high flex-wrap">
-            <span className="whitespace-nowrap">{criticalCount} Critical</span>
-            <span className="text-text-muted whitespace-nowrap">· {highCount} High</span>
-          </div>
-        </div>
 
-        <div className="bg-surface-card border border-border-subtle/70 p-3.5 rounded-lg flex flex-col justify-between shadow-sm">
-          <div className="flex items-center justify-between">
-            <span className="font-mono text-[11px] text-text-secondary uppercase">
-              Anomalies Scored (&ge;70)
-            </span>
-            <div className="w-7 h-7 rounded bg-surface-container flex items-center justify-center">
-              <span className="material-symbols-outlined text-secondary text-[16px]">
-                psychology
-              </span>
+            <div className="bg-surface-card border border-border-subtle/70 p-3.5 rounded-lg flex flex-col justify-between shadow-sm">
+              <div className="flex items-center justify-between">
+                <span className="font-mono text-[11px] text-text-secondary uppercase">
+                  Anomalies Scored (&ge;70)
+                </span>
+                <div className="w-7 h-7 rounded bg-surface-container flex items-center justify-center">
+                  <span className="material-symbols-outlined text-secondary text-[16px]">
+                    psychology
+                  </span>
+                </div>
+              </div>
+              <div className="mt-2 flex items-baseline gap-2">
+                <span className="font-mono text-[20px] font-bold text-text-primary tracking-tight tabular-nums">
+                  {kpiUnavailable ? '—' : anomaliesScoredCount}
+                </span>
+                <span className="font-mono text-[11px] text-text-muted">divergent</span>
+              </div>
+              <div className="mt-1 text-[12px] text-text-muted">
+                Deviation metric · requires analyst triage
+              </div>
             </div>
-          </div>
-          <div className="mt-2 flex items-baseline gap-2">
-            <span className="font-mono text-[20px] font-bold text-text-primary tracking-tight tabular-nums">
-              {anomaliesScoredCount}
-            </span>
-            <span className="font-mono text-[11px] text-text-muted">divergent</span>
-          </div>
-          <div className="mt-1 text-[12px] text-text-muted">
-            Deviation metric · requires analyst triage
-          </div>
-        </div>
 
-        <div className="bg-surface-card border border-border-subtle/70 p-3.5 rounded-lg flex flex-col justify-between shadow-sm">
-          <div className="flex items-center justify-between">
-            <span className="font-mono text-[11px] text-text-secondary uppercase">
-              Suppressed / Nominal
-            </span>
-            <div className="w-7 h-7 rounded bg-surface-container flex items-center justify-center">
-              <span className="material-symbols-outlined text-status-operational text-[16px]">
-                filter_alt_off
-              </span>
+            <div className="bg-surface-card border border-border-subtle/70 p-3.5 rounded-lg flex flex-col justify-between shadow-sm">
+              <div className="flex items-center justify-between">
+                <span className="font-mono text-[11px] text-text-secondary uppercase">
+                  Suppressed / Nominal
+                </span>
+                <div className="w-7 h-7 rounded bg-surface-container flex items-center justify-center">
+                  <span className="material-symbols-outlined text-status-operational text-[16px]">
+                    filter_alt_off
+                  </span>
+                </div>
+              </div>
+              <div className="mt-2 flex items-baseline gap-2">
+                <span className="font-mono text-[20px] font-bold text-status-operational tracking-tight tabular-nums">
+                  {kpiUnavailable ? '—' : `${suppressedRatePct}%`}
+                </span>
+                <span className="font-mono text-[11px] text-text-muted">
+                  ({kpiUnavailable ? '—' : suppressedCount} events)
+                </span>
+              </div>
+              <div className="mt-1 text-[12px] text-text-muted">
+                False positives & verified routine noise
+              </div>
             </div>
           </div>
-          <div className="mt-2 flex items-baseline gap-2">
-            <span className="font-mono text-[20px] font-bold text-status-operational tracking-tight tabular-nums">
-              {suppressedRatePct}%
-            </span>
-            <span className="font-mono text-[11px] text-text-muted">
-              ({suppressedCount} events)
-            </span>
-          </div>
-          <div className="mt-1 text-[12px] text-text-muted">
-            False positives & verified routine noise
-          </div>
-        </div>
-      </div>
+        );
+      })()}
 
       {/* State Tabs / Filter Strip */}
       <div className="mt-5 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
@@ -789,10 +801,11 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
                         )}
                         <button
                           type="button"
+                          disabled={simulating || isLoading}
                           onClick={handleSimulateClick}
-                          className="px-3 py-1.5 rounded-lg bg-primary text-on-primary font-mono text-[11px] font-semibold"
+                          className="px-3 py-1.5 rounded-lg bg-primary text-on-primary font-mono text-[11px] font-semibold disabled:opacity-60 disabled:cursor-not-allowed"
                         >
-                          Simulate Ingest
+                          {simulating ? 'Injecting...' : 'Simulate Ingest'}
                         </button>
                       </div>
                     </div>

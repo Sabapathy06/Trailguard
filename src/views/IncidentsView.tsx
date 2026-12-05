@@ -102,6 +102,9 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
     setShowCreateModal(false);
   };
 
+  const isBackendConnected = systemStatus.connectionState === 'connected';
+  const isReadOnlyBackend = isBackendConnected;
+
   const counts = {
     all: incidents.length,
     open: incidents.filter((i) => i.status === 'open').length,
@@ -125,7 +128,7 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
             Incident Management & Triage
           </h1>
           <p className="text-[14px] leading-[20px] text-text-secondary mt-1 max-w-3xl">
-            Correlated security events prioritized by blast radius, blast containment, and Tier-0 asset criticality.
+            Correlated security events prioritized by severity, investigation progress, and asset criticality.
           </p>
         </div>
 
@@ -133,28 +136,66 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
           <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-surface-card border border-border-subtle">
             <span
               className={`w-2 h-2 rounded-full ${
-                dataOrigin === 'backend' ? 'bg-status-operational' : 'bg-severity-medium'
+                dataOrigin === 'backend' && isBackendConnected
+                  ? 'bg-status-operational'
+                  : 'bg-severity-medium'
               }`}
             />
             <span className="font-mono text-[11px] text-text-secondary">
-              {dataOrigin === 'backend' && systemStatus.connectionState === 'connected'
-                ? 'Live FastAPI Incidents'
+              {dataOrigin === 'backend' && isBackendConnected
+                ? 'Live FastAPI Incidents (Read-Only)'
                 : 'Disconnected · Demo Dossiers (Not Live)'}
             </span>
           </div>
           <button
             type="button"
-            onClick={() => setShowCreateModal(true)}
-            className="flex items-center gap-1.5 px-3 py-2 bg-primary text-on-primary text-[12px] font-semibold rounded-lg shadow-[0_0_12px_rgba(70,239,207,0.2)] hover:bg-secondary transition-all whitespace-nowrap"
+            disabled={isReadOnlyBackend}
+            title={
+              isReadOnlyBackend
+                ? 'Read-Only Backend Mode: POST /api/incidents and analyst authorization are not implemented in the FastAPI backend.'
+                : 'Create a local Demo Mode incident dossier'
+            }
+            onClick={() => {
+              if (!isReadOnlyBackend) setShowCreateModal(true);
+            }}
+            className={`flex items-center gap-1.5 px-3 py-2 text-[12px] font-semibold rounded-lg transition-all whitespace-nowrap ${
+              isReadOnlyBackend
+                ? 'bg-surface-container text-text-muted border border-border-subtle cursor-not-allowed opacity-60'
+                : 'bg-primary text-on-primary shadow-[0_0_12px_rgba(70,239,207,0.2)] hover:bg-secondary'
+            }`}
           >
-            <span className="material-symbols-outlined text-[18px]">add_moderator</span>
-            <span>Create Manual Incident</span>
+            <span className="material-symbols-outlined text-[18px]">
+              {isReadOnlyBackend ? 'lock' : 'add_moderator'}
+            </span>
+            <span>{isReadOnlyBackend ? 'Create Incident (Read-Only)' : 'Create Manual Incident'}</span>
           </button>
         </div>
       </div>
 
       {/* Backend Disconnected / Error Notice */}
-      {(apiError || systemStatus.connectionState !== 'connected') && (
+      {isBackendConnected && apiError ? (
+        <div
+          role="alert"
+          className="mb-4 p-3 rounded-lg bg-severity-critical/10 border border-severity-critical/30 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="material-symbols-outlined text-severity-critical text-[18px] shrink-0">
+              error
+            </span>
+            <span className="font-mono text-[11px] text-severity-critical truncate">
+              Live /api/incidents request failed: {apiError}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={onRefreshIncidents}
+            className="flex items-center gap-1 px-2.5 py-1 rounded bg-primary text-on-primary font-mono text-[11px] font-semibold hover:bg-secondary transition-colors self-start sm:self-auto shrink-0"
+          >
+            <span className="material-symbols-outlined text-[14px]">refresh</span>
+            <span>Retry</span>
+          </button>
+        </div>
+      ) : !isBackendConnected ? (
         <div className="mb-4 p-3 rounded-lg bg-surface-card border border-severity-medium/25 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
             <span className="material-symbols-outlined text-severity-medium text-[18px] shrink-0">
@@ -162,7 +203,7 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
             </span>
             <span className="font-mono text-[11px] text-severity-medium truncate">
               {apiError
-                ? `Failed to fetch live incidents (${apiError}). Showing labelled demo dossiers.`
+                ? `Backend disconnected (${apiError}). Showing labelled demo dossiers.`
                 : 'FastAPI backend disconnected — showing labelled demo incident dossiers (not live incidents).'}
             </span>
           </div>
@@ -175,7 +216,7 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
             <span>Retry</span>
           </button>
         </div>
-      )}
+      ) : null}
 
       {/* Filter Control Strip */}
       <div className="flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-3 p-3 bg-surface-card border border-border-subtle/70 rounded-lg mb-5">
@@ -227,6 +268,7 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
               <option value="critical">Critical P1</option>
               <option value="high">High P2</option>
               <option value="medium">Medium P3</option>
+              <option value="low">Low P4</option>
             </select>
             <span className="material-symbols-outlined absolute right-2 top-1/2 -translate-y-1/2 text-text-muted text-[16px] pointer-events-none">
               expand_more
@@ -240,9 +282,9 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
               onChange={(e) => setAssigneeFilter(e.target.value)}
               className="appearance-none bg-surface-container-low hover:bg-surface-hover text-text-primary text-[12px] pl-3 pr-8 py-1.5 rounded-lg cursor-pointer focus:outline-none focus:ring-1 focus:ring-primary transition-all"
             >
-              <option value="all">Assignee: Any Analyst</option>
+              <option value="all">Assignee: Any / All</option>
               <option value="sa">Assigned: SA (Tier 1)</option>
-              <option value="unassigned">Unassigned</option>
+              <option value="unassigned">Unassigned / Unavailable</option>
               <option value="mk">M. Kova (SecOps)</option>
               <option value="automation">Automated SOAR Bot</option>
             </select>
@@ -319,30 +361,42 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
               ))
             ) : incidents.length === 0 ? (
               <div className="p-8 rounded-lg bg-surface-card border border-border-subtle/70 text-center flex flex-col items-center gap-2">
-                <span className="material-symbols-outlined text-[30px] text-text-muted">
-                  verified_user
+                <span
+                  className={`material-symbols-outlined text-[30px] ${
+                    isBackendConnected && apiError ? 'text-severity-critical' : 'text-text-muted'
+                  }`}
+                >
+                  {isBackendConnected && apiError ? 'cloud_off' : 'verified_user'}
                 </span>
                 <p className="text-[13px] font-medium text-text-primary">
-                  No security incidents reported
+                  {isBackendConnected && apiError
+                    ? 'Unable to load backend incidents'
+                    : 'No security incidents reported'}
                 </p>
                 <p className="text-[12px] text-text-muted">
-                  The active incident queue returned 0 dossiers.
+                  {isBackendConnected && apiError
+                    ? apiError
+                    : isBackendConnected
+                      ? 'GET /api/incidents returned 0 incident dossiers.'
+                      : 'The active incident queue returned 0 dossiers.'}
                 </p>
                 <div className="flex items-center gap-2 mt-1">
                   <button
                     type="button"
                     onClick={onRefreshIncidents}
-                    className="px-3 py-1 rounded bg-surface-container text-text-primary font-mono text-[11px] hover:bg-surface-hover"
+                    className="px-3 py-1 rounded bg-primary text-on-primary font-mono text-[11px] font-semibold hover:bg-secondary"
                   >
                     Retry Sync
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => setShowCreateModal(true)}
-                    className="px-3 py-1 rounded bg-primary text-on-primary font-mono text-[11px] font-semibold"
-                  >
-                    Create Manual Incident
-                  </button>
+                  {!isReadOnlyBackend && (
+                    <button
+                      type="button"
+                      onClick={() => setShowCreateModal(true)}
+                      className="px-3 py-1 rounded bg-surface-container text-text-primary font-mono text-[11px] hover:bg-surface-hover"
+                    >
+                      Create Manual Incident
+                    </button>
+                  )}
                 </div>
               </div>
             ) : filteredIncidents.length === 0 ? (
@@ -375,7 +429,9 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
                     ? 'bg-severity-critical/15 text-severity-critical'
                     : inc.severity === 'high'
                       ? 'bg-severity-high/15 text-severity-high'
-                      : 'bg-severity-medium/15 text-severity-medium';
+                      : inc.severity === 'medium'
+                        ? 'bg-severity-medium/15 text-severity-medium'
+                        : 'bg-severity-low/15 text-severity-low';
                 const statusBadgeClass =
                   inc.status === 'investigating'
                     ? 'bg-primary/15 text-primary'
@@ -441,7 +497,9 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
                         <span className="material-symbols-outlined text-severity-high text-[15px]">
                           dns
                         </span>
-                        <span>{inc.primaryHost}</span>
+                        <span>
+                          {inc.hasPrimaryHost === false ? 'Host: Unavailable' : inc.primaryHost}
+                        </span>
                         {inc.tierBadge && (
                           <span className="px-1 py-0.5 rounded bg-tertiary-container/20 text-tertiary font-mono text-[10px]">
                             {inc.tierBadge}
@@ -457,7 +515,7 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
                       </div>
                     </div>
 
-                    <div className="flex items-center justify-between mt-3 pt-2 border-t border-border-subtle/50 text-[12px]">
+                    <div className="flex items-center justify-between gap-2 mt-3 pt-2 border-t border-border-subtle/50 text-[12px]">
                       <div className="flex items-center gap-1.5">
                         <div
                           className={`w-5 h-5 rounded-full flex items-center justify-center font-mono text-[10px] font-bold ${
@@ -471,8 +529,10 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
                           {inc.assigneeInitials}
                         </div>
                         <span className="text-text-secondary text-[11px]">
-                          {inc.assignee === 'Unassigned' ? (
-                            'Unassigned · Automated triage ready'
+                          {inc.hasAssignee === false || inc.assignee === 'Unavailable' ? (
+                            'Assignee: Unavailable (not provided by API)'
+                          ) : inc.assignee === 'Unassigned' ? (
+                            'Unassigned · Demo triage ready'
                           ) : (
                             <>
                               Assigned to{' '}
@@ -520,13 +580,39 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
                         {activeIncident.incident_id || activeIncident.id}
                       </span>
                       <span className="font-mono text-[11px] text-text-muted tabular-nums">
-                        {activeIncident.timestamp}
+                        Opened: {activeIncident.timestamp}
                       </span>
-                      <span className="px-2 py-0.5 rounded-full bg-severity-critical/15 text-severity-critical font-mono text-[10px] font-semibold border border-severity-critical/30">
-                        {activeIncident.blastRadiusLabel}
+                      {activeIncident.updatedAt && (
+                        <span className="font-mono text-[11px] text-text-muted tabular-nums">
+                          · Updated: {activeIncident.updatedAt}
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-2 flex-wrap mt-1.5">
+                      <span
+                        className={`px-2 py-0.5 rounded font-mono text-[10px] font-semibold uppercase ${
+                          activeIncident.severity === 'critical'
+                            ? 'bg-severity-critical/15 text-severity-critical border border-severity-critical/30'
+                            : activeIncident.severity === 'high'
+                              ? 'bg-severity-high/15 text-severity-high border border-severity-high/30'
+                              : activeIncident.severity === 'medium'
+                                ? 'bg-severity-medium/15 text-severity-medium border border-severity-medium/30'
+                                : 'bg-severity-low/15 text-severity-low border border-severity-low/30'
+                        }`}
+                      >
+                        Severity: {activeIncident.severity.toUpperCase()}
+                      </span>
+                      <span className="px-2 py-0.5 rounded bg-surface-container font-mono text-[10px] font-semibold uppercase text-text-primary border border-border-subtle">
+                        Incident Status: {activeIncident.statusLabel}
+                      </span>
+                      <span className="px-2 py-0.5 rounded bg-surface-container-low font-mono text-[10px] text-text-secondary border border-border-subtle">
+                        Investigation:{' '}
+                        {activeIncident.investigationStatus
+                          ? activeIncident.investigationStatus.toUpperCase()
+                          : 'UNAVAILABLE'}
                       </span>
                     </div>
-                    <h2 className="text-[20px] leading-[28px] text-text-primary font-semibold tracking-tight mt-1">
+                    <h2 className="text-[20px] leading-[28px] text-text-primary font-semibold tracking-tight mt-2">
                       {activeIncident.shortTitle}
                     </h2>
                     <p className="text-[13px] text-text-secondary mt-1">
@@ -539,42 +625,54 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
                       MITRE ATT&CK Tactics
                     </span>
                     <div className="flex items-center gap-1 flex-wrap">
-                      {activeIncident.tactics.map((tac, idx) => (
-                        <span
-                          key={tac}
-                          className={`px-2 py-0.5 rounded bg-surface-container font-mono text-[10px] border border-border-subtle ${
-                            idx === 0 ? 'text-secondary' : 'text-tertiary'
-                          }`}
-                        >
-                          {tac}
+                      {activeIncident.tactics.length === 0 ? (
+                        <span className="px-2 py-0.5 rounded bg-surface-container font-mono text-[10px] text-text-muted border border-border-subtle">
+                          Not provided by API
                         </span>
-                      ))}
+                      ) : (
+                        activeIncident.tactics.map((tac, idx) => (
+                          <span
+                            key={tac}
+                            className={`px-2 py-0.5 rounded bg-surface-container font-mono text-[10px] border border-border-subtle ${
+                              idx === 0 ? 'text-secondary' : 'text-tertiary'
+                            }`}
+                          >
+                            {tac}
+                          </span>
+                        ))
+                      )}
                     </div>
                   </div>
                 </div>
 
-                {/* Target & Scope Context Grid */}
+                {/* Target, Investigation Status & Score Context Grid (Separated Fields) */}
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 p-3 rounded-lg bg-surface-container-low border border-border-subtle">
                   <div className="flex flex-col">
                     <span className="font-mono text-[10px] font-semibold text-text-muted">
                       PRIMARY TARGET
                     </span>
                     <span className="font-mono text-[11px] text-text-primary font-semibold truncate mt-0.5">
-                      {activeIncident.scope.primaryTarget}
+                      {activeIncident.hasPrimaryHost === false
+                        ? 'Unavailable'
+                        : activeIncident.scope.primaryTarget}
                     </span>
-                    <span className="text-[11px] text-severity-critical">
+                    <span className="text-[11px] text-text-secondary truncate">
                       {activeIncident.scope.primaryTargetSub}
                     </span>
                   </div>
                   <div className="flex flex-col">
                     <span className="font-mono text-[10px] font-semibold text-text-muted">
-                      SOURCE ORIGIN
+                      INVESTIGATION STATUS
                     </span>
                     <span className="font-mono text-[11px] text-text-primary font-semibold truncate mt-0.5">
-                      {activeIncident.scope.sourceOrigin}
+                      {activeIncident.investigationStatus
+                        ? activeIncident.investigationStatus.toUpperCase()
+                        : 'Unavailable'}
                     </span>
-                    <span className="text-[11px] text-text-secondary">
-                      {activeIncident.scope.sourceOriginSub}
+                    <span className="text-[11px] text-text-secondary truncate">
+                      {activeIncident.hasAssignee
+                        ? `Owner: ${activeIncident.assignee}`
+                        : 'Owner: Unavailable'}
                     </span>
                   </div>
                   <div className="flex flex-col">
@@ -584,23 +682,35 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
                     <span className="font-mono text-[11px] text-tertiary-container font-semibold truncate mt-0.5">
                       {activeIncident.scope.detectedTactic}
                     </span>
-                    <span className="text-[11px] text-text-secondary">
+                    <span className="text-[11px] text-text-secondary truncate">
                       {activeIncident.scope.detectedTacticSub}
                     </span>
                   </div>
                   <div className="flex flex-col">
                     <span className="font-mono text-[10px] font-semibold text-text-muted">
-                      AI CONFIDENCE SCORE
+                      ML ANOMALY SCORE
                     </span>
                     <div className="flex items-center gap-1 mt-0.5 tabular-nums">
-                      <span className="font-mono text-[11px] text-status-operational font-bold">
-                        {activeIncident.scope.aiConfidence}
+                      <span
+                        className={`font-mono text-[11px] font-bold ${
+                          activeIncident.hasAnomalyScore
+                            ? 'text-status-operational'
+                            : 'text-text-muted'
+                        }`}
+                      >
+                        {activeIncident.hasAnomalyScore &&
+                        activeIncident.anomalyScore !== null &&
+                        activeIncident.anomalyScore !== undefined
+                          ? `${activeIncident.anomalyScore} / 100`
+                          : 'Unavailable'}
                       </span>
-                      <span className="material-symbols-outlined text-[14px] text-status-operational">
-                        verified
-                      </span>
+                      {activeIncident.hasAnomalyScore && (
+                        <span className="material-symbols-outlined text-[14px] text-status-operational">
+                          verified
+                        </span>
+                      )}
                     </div>
-                    <span className="text-[11px] text-text-muted">
+                    <span className="text-[11px] text-text-muted truncate">
                       {activeIncident.scope.aiEngine}
                     </span>
                   </div>
@@ -615,18 +725,22 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
                       timeline
                     </span>
                     <h3 className="text-[16px] font-semibold text-text-primary">
-                      Correlated Event Sequence
+                      Incident Timeline ({activeIncident.timeline.length})
                     </h3>
                   </div>
                   <span className="font-mono text-[11px] text-text-muted">
-                    Automated Reconstruction via Zeek & Sysmon
+                    {activeIncident.dataOrigin === 'sample'
+                      ? 'Demo Sample Timeline Reconstruction'
+                      : activeIncident.timeline.length > 0
+                        ? 'Chronological Backend Event Sequence'
+                        : 'No timeline events returned by API'}
                   </span>
                 </div>
 
                 <div className="relative pl-6 space-y-4 before:absolute before:left-2 before:top-2 before:bottom-2 before:w-[2px] before:bg-border-subtle">
                   {activeIncident.timeline.length === 0 ? (
                     <p className="font-mono text-[11px] text-text-muted py-2">
-                      No reconstructed timeline steps attached to this backend incident yet.
+                      Timeline unavailable — backend /api/incidents did not return correlated timeline steps for this incident.
                     </p>
                   ) : (
                     activeIncident.timeline.map((step, idx) => {
@@ -672,6 +786,60 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
                     })
                   )}
                 </div>
+              </div>
+
+              {/* Investigation Notes Section */}
+              <div className="p-5 border-b border-border-subtle">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 mb-3">
+                  <div className="flex items-center gap-1.5">
+                    <span className="material-symbols-outlined text-tertiary text-[18px]">
+                      sticky_note_2
+                    </span>
+                    <h3 className="text-[16px] font-semibold text-text-primary">
+                      Investigation Notes ({activeIncident.notes?.length ?? 0})
+                    </h3>
+                  </div>
+                  <span className="font-mono text-[11px] text-text-muted">
+                    {activeIncident.dataOrigin === 'sample'
+                      ? 'Demo Sample Notes'
+                      : activeIncident.notesSupported
+                        ? 'Backend Analyst Notes (Read-Only)'
+                        : 'Backend notes unavailable'}
+                  </span>
+                </div>
+
+                {activeIncident.notes && activeIncident.notes.length > 0 ? (
+                  <div className="flex flex-col gap-2.5">
+                    {activeIncident.notes.map((note, idx) => (
+                      <div
+                        key={note.id || idx}
+                        className="p-3 rounded-lg bg-surface-container-low border border-border-subtle flex flex-col gap-1.5"
+                      >
+                        <p className="text-[12px] text-text-primary leading-relaxed">
+                          {note.content}
+                        </p>
+                        {(note.author || note.timestamp) && (
+                          <div className="flex items-center gap-2 flex-wrap font-mono text-[10px] text-text-muted">
+                            {note.author && (
+                              <span className="px-1.5 py-0.5 rounded bg-surface-container text-secondary font-semibold">
+                                {note.author}
+                              </span>
+                            )}
+                            {note.timestamp && (
+                              <span className="tabular-nums">{note.timestamp}</span>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="font-mono text-[11px] text-text-muted py-1">
+                    {activeIncident.dataOrigin === 'backend' && !activeIncident.notesSupported
+                      ? 'Investigation notes unavailable — current backend /api/incidents does not expose or persist analyst notes.'
+                      : 'No investigation notes attached to this incident yet.'}
+                  </p>
+                )}
               </div>
 
               {/* Correlated Raw Signals Table */}
@@ -773,16 +941,18 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
               <div className="p-5 bg-surface-container-low border-t border-border-subtle flex flex-col md:flex-row items-stretch md:items-center justify-between gap-3">
                 <div className="flex items-center gap-2 text-text-secondary text-[12px]">
                   <span className="material-symbols-outlined text-[20px] text-tertiary">
-                    gavel
+                    {isReadOnlyBackend ? 'lock' : 'gavel'}
                   </span>
                   <div className="flex flex-col">
                     <span className="font-mono text-[11px] text-text-primary font-semibold">
-                      SOAR Proposal Staging Gate
+                      {isReadOnlyBackend
+                        ? 'Read-Only Backend Mode (Mutations Disabled)'
+                        : 'SOAR Proposal Staging Gate (Demo Mode)'}
                     </span>
                     <span className="text-[11px] text-text-muted">
-                      {systemStatus.connectionState === 'connected'
-                        ? 'Containment proposals route to Response Queue for FastAPI SOAR sign-off.'
-                        : 'No live host blocking runs in-browser; proposals stage in Response Queue pending FastAPI SOAR.'}
+                      {isReadOnlyBackend
+                        ? 'Incident status updates, playbook execution, and host isolation require backend POST/PATCH endpoints & analyst auth.'
+                        : 'No live host blocking runs in-browser; demo proposals stage locally in Response Queue.'}
                     </span>
                   </div>
                 </div>
@@ -790,8 +960,20 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
                 <div className="flex items-center gap-2 flex-wrap">
                   <button
                     type="button"
-                    onClick={() => onDispatchPlaybook(activeIncident)}
-                    className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-surface-card hover:bg-surface-hover text-text-primary border border-border-subtle text-[12px] font-semibold transition-all whitespace-nowrap"
+                    disabled={isReadOnlyBackend}
+                    title={
+                      isReadOnlyBackend
+                        ? 'Unavailable: backend SOAR playbook endpoint & authorization not implemented.'
+                        : activeIncident.playbookName
+                    }
+                    onClick={() => {
+                      if (!isReadOnlyBackend) onDispatchPlaybook(activeIncident);
+                    }}
+                    className={`flex items-center gap-1.5 px-3 py-2 rounded-lg border text-[12px] font-semibold transition-all whitespace-nowrap ${
+                      isReadOnlyBackend
+                        ? 'bg-surface-container text-text-muted border-border-subtle opacity-55 cursor-not-allowed'
+                        : 'bg-surface-card hover:bg-surface-hover text-text-primary border-border-subtle'
+                    }`}
                   >
                     <span className="material-symbols-outlined text-secondary text-[16px]">
                       play_circle
@@ -801,8 +983,20 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
 
                   <button
                     type="button"
-                    onClick={() => onQueueIsolation(activeIncident)}
-                    className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-severity-critical/15 hover:bg-severity-critical/25 text-severity-critical border border-severity-critical/30 text-[12px] font-semibold transition-all whitespace-nowrap"
+                    disabled={isReadOnlyBackend}
+                    title={
+                      isReadOnlyBackend
+                        ? 'Unavailable: backend host isolation endpoint & authorization not implemented.'
+                        : activeIncident.isolateTarget
+                    }
+                    onClick={() => {
+                      if (!isReadOnlyBackend) onQueueIsolation(activeIncident);
+                    }}
+                    className={`flex items-center gap-1.5 px-3 py-2 rounded-lg border text-[12px] font-semibold transition-all whitespace-nowrap ${
+                      isReadOnlyBackend
+                        ? 'bg-surface-container text-text-muted border-border-subtle opacity-55 cursor-not-allowed'
+                        : 'bg-severity-critical/15 hover:bg-severity-critical/25 text-severity-critical border-severity-critical/30'
+                    }`}
                   >
                     <span className="material-symbols-outlined text-[16px]">
                       do_not_disturb_on
@@ -824,13 +1018,27 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
 
                   <button
                     type="button"
-                    onClick={() =>
-                      onUpdateIncidentStatus(
-                        activeIncident.id,
-                        activeIncident.status === 'resolved' ? 'open' : 'resolved'
-                      )
+                    disabled={isReadOnlyBackend}
+                    title={
+                      isReadOnlyBackend
+                        ? 'Unavailable: PATCH /api/incidents/{id} & analyst auth not implemented in backend.'
+                        : activeIncident.status === 'resolved'
+                          ? 'Reopen Case'
+                          : 'Mark Resolved'
                     }
-                    className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-primary hover:bg-secondary text-on-primary text-[12px] font-semibold transition-all whitespace-nowrap"
+                    onClick={() => {
+                      if (!isReadOnlyBackend) {
+                        onUpdateIncidentStatus(
+                          activeIncident.id,
+                          activeIncident.status === 'resolved' ? 'open' : 'resolved'
+                        );
+                      }
+                    }}
+                    className={`flex items-center gap-1.5 px-3 py-2 rounded-lg text-[12px] font-semibold transition-all whitespace-nowrap ${
+                      isReadOnlyBackend
+                        ? 'bg-surface-container text-text-muted border border-border-subtle opacity-55 cursor-not-allowed'
+                        : 'bg-primary hover:bg-secondary text-on-primary'
+                    }`}
                   >
                     <span className="material-symbols-outlined text-[16px]">check_circle</span>
                     <span>
@@ -849,7 +1057,9 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
                 </div>
                 <div className="flex flex-col">
                   <span className="font-mono text-[11px] text-primary font-semibold">
-                    AI-Generated Recommendation (Analyst Review Required)
+                    {activeIncident.hasRecommendation === false
+                      ? 'Backend Guidance Status'
+                      : 'AI-Generated Recommendation (Analyst Review Required)'}
                   </span>
                   <p className="text-[12px] text-text-secondary mt-0.5 leading-relaxed">
                     {activeIncident.recommendation}
@@ -858,10 +1068,26 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
               </div>
               <button
                 type="button"
-                onClick={() => onInspectInAi(activeIncident.linkedAlertId)}
-                className="px-3 py-1.5 rounded-lg bg-surface-container-low hover:bg-surface-hover text-primary font-mono text-[11px] font-semibold shrink-0 whitespace-nowrap"
+                disabled={!activeIncident.linkedAlertId}
+                title={
+                  activeIncident.linkedAlertId
+                    ? `Open ${activeIncident.linkedAlertId} in AI Investigation`
+                    : 'No linked event_id provided by /api/incidents'
+                }
+                onClick={() => {
+                  if (activeIncident.linkedAlertId) {
+                    onInspectInAi(activeIncident.linkedAlertId);
+                  }
+                }}
+                className={`px-3 py-1.5 rounded-lg font-mono text-[11px] font-semibold shrink-0 whitespace-nowrap ${
+                  activeIncident.linkedAlertId
+                    ? 'bg-surface-container-low hover:bg-surface-hover text-primary'
+                    : 'bg-surface-container text-text-muted cursor-not-allowed opacity-60'
+                }`}
               >
-                Open in AI Investigation →
+                {activeIncident.linkedAlertId
+                  ? 'Open in AI Investigation →'
+                  : 'No Linked Alert Event'}
               </button>
             </div>
           </section>
@@ -956,6 +1182,7 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
                     <option value="critical">Critical P1</option>
                     <option value="high">High P2</option>
                     <option value="medium">Medium P3</option>
+                    <option value="low">Low P4</option>
                   </select>
                 </label>
               </div>

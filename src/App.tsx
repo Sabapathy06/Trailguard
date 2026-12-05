@@ -22,6 +22,7 @@ import {
   AuditEntry,
   DashboardMetrics,
   DataOrigin,
+  EndpointCapabilityStatus,
   Incident,
   IncidentStatus,
   NavSection,
@@ -32,7 +33,10 @@ import {
   TimeRangeFilter,
   ToastNotice,
 } from './types/soc';
-import { computeDashboardMetrics } from './utils/socAnalytics';
+import {
+  buildSystemEndpointStatuses,
+  computeDashboardMetrics,
+} from './utils/socAnalytics';
 import { DashboardView } from './views/DashboardView';
 import { AlertsView } from './views/AlertsView';
 import { IncidentsView } from './views/IncidentsView';
@@ -50,17 +54,21 @@ const INITIAL_SYSTEM_STATUS: SystemStatus = {
   service_name: 'TrailGuard FastAPI Backend',
   connection_status: 'disconnected',
   last_updated: 'Pending initial check',
+  lastSuccessfulSync: null,
   connectionState: 'disconnected',
-  apiBaseUrl: getApiBaseUrl() || 'Not configured (Sample fallback active)',
+  apiBaseUrl: getApiBaseUrl() || 'Not configured (Demo fallback active)',
   latencyMs: null,
   dataOrigin: 'sample',
   message: 'Checking FastAPI backend health...',
+  error: null,
   lastChecked: 'Initial',
   tools: [
     { name: 'FastAPI Core API', status: 'disconnected', detail: 'Pending health probe' },
-    { name: 'Telemetry Ingestor', status: 'unavailable', detail: 'Sample dataset active' },
-    { name: 'AI Investigation Engine', status: 'unavailable', detail: 'Sample synthesis active' },
-    { name: 'SOAR Execution Bridge', status: 'unavailable', detail: 'Proposals staged locally' },
+    { name: 'SQLite Telemetry Store', status: 'unavailable', detail: 'Demo dataset active' },
+    { name: 'Event Ingestion Pipeline', status: 'disconnected', detail: 'Pending health probe' },
+    { name: 'Incident Read API', status: 'disconnected', detail: 'Pending health probe' },
+    { name: 'ML & AI Investigation Service', status: 'unavailable', detail: 'Not available' },
+    { name: 'SOAR & Incident Write API', status: 'unavailable', detail: 'Read-only UI' },
   ],
 };
 
@@ -94,10 +102,23 @@ export default function App() {
   const [systemStatus, setSystemStatus] = useState<SystemStatus>(INITIAL_SYSTEM_STATUS);
   const [dataOrigin, setDataOrigin] = useState<DataOrigin>('sample');
   const [alertsOrigin, setAlertsOrigin] = useState<DataOrigin>('sample');
+  const [incidentsOrigin, setIncidentsOrigin] = useState<DataOrigin>('sample');
   const [alertsTotalCount, setAlertsTotalCount] = useState<number | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [apiError, setApiError] = useState<string | null>(null);
   const [alertsError, setAlertsError] = useState<string | null>(null);
+  const [incidentsError, setIncidentsError] = useState<string | null>(null);
+  const [lastSuccessfulSync, setLastSuccessfulSync] = useState<string | null>(null);
+  const lastSuccessfulSyncRef = useRef<string | null>(null);
+  const [endpointStatuses, setEndpointStatuses] = useState<EndpointCapabilityStatus[]>(() =>
+    buildSystemEndpointStatuses({
+      health: INITIAL_SYSTEM_STATUS,
+      alertsOk: null,
+      incidentsOk: null,
+      metricsOk: null,
+      lastSuccessfulSync: null,
+    })
+  );
   const [apiBaseUrl, setApiBaseUrl] = useState<string>(() => getApiBaseUrl());
 
   const [bannerDismissed, setBannerDismissed] = useState<boolean>(false);
@@ -156,8 +177,40 @@ export default function App() {
         const effectiveIncidents = incidentsRes.dataOrigin === 'backend' ? incidentsRes.data : [];
         const metricsRes = await fetchMetrics(effectiveAlerts, effectiveIncidents, rangeOverride);
 
-        setSystemStatus(health);
-        setIncidents(incidentsRes.data);
+        const fullSyncSucceeded =
+          health.connectionState === 'connected' &&
+          alertsRes.dataOrigin === 'backend' &&
+          incidentsRes.dataOrigin === 'backend' &&
+          metricsRes.dataOrigin === 'backend';
+
+        const nextSyncStamp = fullSyncSucceeded
+          ? health.lastSuccessfulSync ?? new Date().toISOString()
+          : lastSuccessfulSyncRef.current;
+
+        if (fullSyncSucceeded && nextSyncStamp) {
+          lastSuccessfulSyncRef.current = nextSyncStamp;
+          setLastSuccessfulSync(nextSyncStamp);
+        }
+
+        const nextEndpoints = buildSystemEndpointStatuses({
+          health,
+          alertsOk: health.connectionState === 'connected' ? alertsRes.dataOrigin === 'backend' : null,
+          alertsError: alertsRes.error,
+          incidentsOk:
+            health.connectionState === 'connected' ? incidentsRes.dataOrigin === 'backend' : null,
+          incidentsError: incidentsRes.error,
+          metricsOk:
+            health.connectionState === 'connected' ? metricsRes.dataOrigin === 'backend' : null,
+          metricsError: metricsRes.error,
+          lastSuccessfulSync: nextSyncStamp,
+        });
+
+        setEndpointStatuses(nextEndpoints);
+        setSystemStatus({
+          ...health,
+          lastSuccessfulSync: nextSyncStamp,
+          endpoints: nextEndpoints,
+        });
         setBackendMetrics(metricsRes.dataOrigin === 'backend' ? metricsRes.data : null);
 
         if (health.connectionState === 'connected') {
@@ -179,20 +232,47 @@ export default function App() {
             setAlertsError(alertsRes.error ?? 'Unable to load alerts from /api/alerts.');
             setSelectedInvestigationId('');
           }
+
+          if (incidentsRes.dataOrigin === 'backend') {
+            setIncidents(incidentsRes.data);
+            setIncidentsOrigin('backend');
+            setIncidentsError(null);
+            setSelectedIncidentId((prev) =>
+              incidentsRes.data.some((inc) => inc.id === prev || inc.incident_id === prev)
+                ? prev
+                : (incidentsRes.data[0]?.id ?? '')
+            );
+          } else {
+            // Backend /health is connected, but /api/incidents failed: do not mix sample dossiers into live mode
+            setIncidents([]);
+            setIncidentsOrigin('backend');
+            setIncidentsError(incidentsRes.error ?? 'Unable to load incidents from /api/incidents.');
+            setSelectedIncidentId('');
+          }
         } else {
           setAlerts(INITIAL_ALERTS);
           setAlertsOrigin('sample');
           setAlertsTotalCount(null);
           setAlertsError(
-            getApiBaseUrl()
-              ? (alertsRes.error ?? health.message)
-              : null
+            getApiBaseUrl() ? (alertsRes.error ?? health.message) : null
+          );
+          setIncidents(INITIAL_INCIDENTS);
+          setIncidentsOrigin('sample');
+          setIncidentsError(
+            getApiBaseUrl() ? (incidentsRes.error ?? health.message) : null
+          );
+          setSelectedIncidentId((prev) =>
+            INITIAL_INCIDENTS.some((inc) => inc.id === prev)
+              ? prev
+              : (INITIAL_INCIDENTS[0]?.id ?? '')
           );
         }
 
         const resolvedOrigin: DataOrigin =
           health.connectionState === 'connected' &&
-          (alertsRes.dataOrigin === 'backend' || metricsRes.dataOrigin === 'backend')
+          (alertsRes.dataOrigin === 'backend' ||
+            incidentsRes.dataOrigin === 'backend' ||
+            metricsRes.dataOrigin === 'backend')
             ? 'backend'
             : 'sample';
         setDataOrigin(resolvedOrigin);
@@ -221,6 +301,8 @@ export default function App() {
         setAlertsError(getApiBaseUrl() ? message : null);
         setAlertsOrigin('sample');
         setAlertsTotalCount(null);
+        setIncidentsOrigin('sample');
+        setIncidentsError(getApiBaseUrl() ? message : null);
         setDataOrigin('sample');
         if (showNotification) {
           pushToast(`Sync error (${message}); using labelled sample data.`, 'warning');
@@ -237,7 +319,12 @@ export default function App() {
   }, [synchronizeFromBackend]);
 
   const dashboardMetrics = useMemo(() => {
-    if (backendMetrics && dataOrigin === 'backend' && backendMetrics.timeRange === dashboardTimeRange) {
+    if (
+      backendMetrics &&
+      dataOrigin === 'backend' &&
+      dashboardTimeRange === '7d' &&
+      backendMetrics.timeRange === '7d'
+    ) {
       return backendMetrics;
     }
     return computeDashboardMetrics(alerts, incidents, dashboardTimeRange, dataOrigin);
@@ -426,6 +513,14 @@ export default function App() {
     alertId: string,
     action: 'isolate' | 'revoke' | 'false_positive'
   ) => {
+    if (systemStatus.connectionState === 'connected') {
+      pushToast(
+        'Read-Only Backend Mode: PATCH /api/alerts and backend SOAR actions are unavailable.',
+        'warning'
+      );
+      return;
+    }
+
     const target = alerts.find((a) => a.event_id === alertId);
     if (!target) return;
 
@@ -481,6 +576,14 @@ export default function App() {
     severity: Severity;
     tactic: string;
   }) => {
+    if (systemStatus.connectionState === 'connected') {
+      pushToast(
+        'Read-Only Backend Mode: POST /api/incidents and analyst authorization are not implemented in FastAPI yet.',
+        'warning'
+      );
+      return;
+    }
+
     const idNum = 892 + incidents.length;
     const newId = `INC-2025-0${idNum}`;
     const nowTimestamp = new Date().toISOString().slice(0, 19).replace('T', ' ') + ' UTC';
@@ -503,17 +606,23 @@ export default function App() {
       description: `Manual analyst triage case targeting ${payload.primaryHost} under ${payload.tactic}.`,
       timeLabel: 'Just now',
       primaryHost: payload.primaryHost,
+      hasPrimaryHost: true,
       signalSummary: '1 manual signal / 1 host',
       assignee: 'SOC Analyst Tier 1',
+      hasAssignee: true,
       assigneeInitials: 'SA',
       assigneeType: 'sa',
-      footerRight: 'Opened manually',
+      footerRight: 'Opened manually (Demo)',
       openedAt: 'Opened just now (UTC)',
       blastRadiusLabel: `BLAST RADIUS: ${payload.severity.toUpperCase()}`,
       tactics: [payload.tactic],
       vectors: ['#CredentialAccess'],
-      isSampleData: dataOrigin === 'sample',
-      dataOrigin,
+      isSampleData: true,
+      dataOrigin: 'sample',
+      hasTimeline: true,
+      notesSupported: true,
+      notes: [],
+      hasRecommendation: true,
       scope: {
         primaryTarget: payload.primaryHost,
         primaryTargetSub: 'Manual Analyst Triage',
@@ -554,11 +663,19 @@ export default function App() {
 
     setIncidents((prev) => [newIncident, ...prev]);
     setSelectedIncidentId(newId);
-    addAudit(`Created manual incident ${newId}`, payload.primaryHost, 'QUEUED');
-    pushToast(`Created incident dossier ${newId}.`, 'primary');
+    addAudit(`Created manual incident ${newId} (Demo mode)`, payload.primaryHost, 'QUEUED');
+    pushToast(`Created demo incident dossier ${newId}.`, 'primary');
   };
 
   const handleUpdateIncidentStatus = (id: string, nextStatus: IncidentStatus) => {
+    if (systemStatus.connectionState === 'connected') {
+      pushToast(
+        'Read-Only Backend Mode: PATCH /api/incidents/{id} and analyst authorization are not implemented in FastAPI yet.',
+        'warning'
+      );
+      return;
+    }
+
     setIncidents((prev) =>
       prev.map((inc) =>
         inc.id === id
@@ -577,8 +694,8 @@ export default function App() {
     );
     pushToast(
       nextStatus === 'resolved'
-        ? `Incident ${id} marked resolved.`
-        : `Incident ${id} reopened for triage.`,
+        ? `Incident ${id} marked resolved (Demo mode).`
+        : `Incident ${id} reopened for triage (Demo mode).`,
       'primary'
     );
   };
@@ -598,6 +715,14 @@ export default function App() {
     eventId: string,
     action: 'approve' | 'pcap' | 'escalate' | 'false_positive'
   ) => {
+    if (systemStatus.connectionState === 'connected') {
+      pushToast(
+        'Read-Only Backend Mode: analyst triage persistence and SOAR actions require backend endpoints & auth.',
+        'warning'
+      );
+      return;
+    }
+
     const labelMap = {
       approve: `Approved AI hypothesis & locked case ${eventId}`,
       pcap: `Staged PCAP capture request for ${eventId}`,
@@ -669,10 +794,11 @@ export default function App() {
               apiError={apiError}
               alertsError={alertsError}
               alertsOrigin={alertsOrigin}
+              incidentsOrigin={incidentsOrigin}
               timeRange={dashboardTimeRange}
               onChangeTimeRange={(range) => {
                 setDashboardTimeRange(range);
-                if (dataOrigin === 'backend') {
+                if (dataOrigin === 'backend' && range === '7d') {
                   void fetchMetrics(alerts, incidents, range).then((res) => {
                     if (res.dataOrigin === 'backend') {
                       setBackendMetrics(res.data);
@@ -730,13 +856,20 @@ export default function App() {
               incidents={incidents}
               selectedIncidentId={selectedIncidentId}
               systemStatus={systemStatus}
-              dataOrigin={dataOrigin}
+              dataOrigin={incidentsOrigin}
               isLoading={isLoading}
-              apiError={apiError}
+              apiError={incidentsError}
               onSelectIncident={setSelectedIncidentId}
               onCreateIncident={handleCreateManualIncident}
               onUpdateIncidentStatus={handleUpdateIncidentStatus}
               onDispatchPlaybook={(inc) => {
+                if (systemStatus.connectionState === 'connected') {
+                  pushToast(
+                    'Read-Only Backend Mode: SOAR playbook execution endpoint & authorization unavailable.',
+                    'warning'
+                  );
+                  return;
+                }
                 setResponseQueue((prev) => [
                   {
                     id: `SOAR-${Math.floor(4420 + Math.random() * 500)}`,
@@ -754,6 +887,13 @@ export default function App() {
                 pushToast(`Playbook proposal "${inc.playbookName}" staged in Response Queue.`, 'info');
               }}
               onQueueIsolation={(inc) => {
+                if (systemStatus.connectionState === 'connected') {
+                  pushToast(
+                    'Read-Only Backend Mode: host isolation endpoint & authorization unavailable.',
+                    'warning'
+                  );
+                  return;
+                }
                 setResponseQueue((prev) => [
                   {
                     id: `SOAR-${Math.floor(4420 + Math.random() * 500)}`,
@@ -774,7 +914,7 @@ export default function App() {
                 setSelectedInvestigationId(alertId);
                 setActiveSection('ai-investigation');
               }}
-              onRefreshIncidents={() => void synchronizeFromBackend(true)}
+              onRefreshIncidents={() => void synchronizeFromBackend(true, dashboardTimeRange)}
               onToast={pushToast}
             />
           )}
@@ -807,27 +947,30 @@ export default function App() {
               queue={responseQueue}
               systemStatus={systemStatus}
               onApprove={(id) => {
-                const executed = systemStatus.connectionState === 'connected';
+                if (systemStatus.connectionState === 'connected') {
+                  pushToast(
+                    'Read-Only Backend Mode: backend SOAR execution endpoint & analyst auth are unavailable.',
+                    'warning'
+                  );
+                  return;
+                }
                 setResponseQueue((prev) =>
-                  prev.map((q) =>
-                    q.id === id ? { ...q, status: executed ? 'EXECUTED' : 'APPROVED DRY-RUN' } : q
-                  )
+                  prev.map((q) => (q.id === id ? { ...q, status: 'APPROVED DRY-RUN' } : q))
                 );
-                addAudit(
-                  executed
-                    ? `Approved & dispatched SOAR item ${id}`
-                    : `Recorded dry-run approval for ${id} (SOAR offline)`,
-                  id,
-                  executed ? 'SUCCESS' : 'QUEUED'
-                );
+                addAudit(`Recorded dry-run approval for ${id} (SOAR offline)`, id, 'QUEUED');
                 pushToast(
-                  executed
-                    ? `SOAR proposal ${id} approved and dispatched.`
-                    : `Recorded analyst approval for ${id} (dry-run; backend SOAR unavailable).`,
-                  executed ? 'primary' : 'info'
+                  `Recorded analyst approval for ${id} (dry-run; backend SOAR unavailable).`,
+                  'info'
                 );
               }}
               onReject={(id) => {
+                if (systemStatus.connectionState === 'connected') {
+                  pushToast(
+                    'Read-Only Backend Mode: backend SOAR queue API is unavailable.',
+                    'warning'
+                  );
+                  return;
+                }
                 setResponseQueue((prev) =>
                   prev.map((q) => (q.id === id ? { ...q, status: 'REJECTED' } : q))
                 );
@@ -838,12 +981,22 @@ export default function App() {
           )}
 
           {activeSection === 'log-management' && (
-            <LogManagementView alerts={alerts} dataOrigin={dataOrigin} />
+            <LogManagementView
+              alerts={alerts}
+              dataOrigin={alertsOrigin}
+              isLoading={isLoading}
+              apiError={alertsError}
+              onRetry={() => void synchronizeFromBackend(true, dashboardTimeRange)}
+            />
           )}
           {activeSection === 'performance' && (
             <PerformanceView
               systemStatus={systemStatus}
-              onRefreshHealth={() => void synchronizeFromBackend(true)}
+              isLoading={isLoading}
+              apiError={apiError}
+              lastSuccessfulSync={lastSuccessfulSync}
+              endpointStatuses={endpointStatuses}
+              onRefreshHealth={() => void synchronizeFromBackend(true, dashboardTimeRange)}
             />
           )}
           {activeSection === 'audit-trail' && (
@@ -857,13 +1010,14 @@ export default function App() {
               autoRefresh={autoRefresh}
               onToggleAutoRefresh={() => setAutoRefresh((prev) => !prev)}
               systemStatus={systemStatus}
+              isLoading={isLoading}
               apiBaseUrl={apiBaseUrl}
               onSaveApiBaseUrl={(url) => {
                 setRuntimeApiBaseUrl(url);
                 setApiBaseUrl(url.trim());
-                void synchronizeFromBackend(true);
+                void synchronizeFromBackend(true, dashboardTimeRange);
               }}
-              onTestHealth={() => void synchronizeFromBackend(true)}
+              onTestHealth={() => void synchronizeFromBackend(true, dashboardTimeRange)}
               onToast={pushToast}
             />
           )}
