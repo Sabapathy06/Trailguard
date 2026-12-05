@@ -53,6 +53,9 @@ Interactive API documentation is available at <http://127.0.0.1:8000/docs>.
 | `POST` | `/api/events/ingest/wazuh` | Adapts one Wazuh JSON alert into a normalized event and matching alert; returns both with HTTP `201`. |
 | `POST` | `/api/events/{event_id}/analyze` | Creates or refreshes a persisted rule-based event priority analysis. |
 | `GET` | `/api/events/{event_id}/analysis` | Returns the stored analysis for an event. |
+| `POST` | `/api/incidents` | Creates an incident and links optional existing alert IDs and event IDs. |
+| `GET` | `/api/incidents/{incident_id}` | Returns an incident with linked IDs and status history. |
+| `PATCH` | `/api/incidents/{incident_id}` | Updates incident fields and records status transitions. |
 
 Events require `event_id`, an ISO 8601 `timestamp` with a timezone, `host`, `source_tool` (`Wazuh`, `Sysmon`, or `Suricata`), `event_type`, `severity` (`low`, `medium`, `high`, or `critical`), `description`, and `raw_reference`. Timestamps are normalized to UTC. Duplicate event IDs return HTTP `409`; invalid payloads return HTTP `422` with a structured error body.
 
@@ -92,6 +95,22 @@ Call `POST /api/events/{event_id}/analyze` after storing an event. The current p
 
 The score is a severity-based triage aid, not a probability, machine-learning output, independent detection, or confirmation of malicious activity. The fallback recommends analyst review only; it performs no blocking, containment, or other response action. An external AI provider is not configured, and no credentials or provider dependency are required.
 
+### Incident management
+
+Create an incident with `title`, `description`, `severity`, optional `status` (`open`, `investigating`, or `resolved`), and optional `alert_ids`/`event_ids`. The API verifies every linked ID exists and stores direct alert and event associations. `GET /api/incidents/{incident_id}` returns the incident, linked IDs, and status history. `PATCH /api/incidents/{incident_id}` updates optional title, description, severity, or status fields and records status transitions.
+
+Incident status changes require an API key configured in the backend process environment. Without a configured key, status updates are disabled with HTTP `503`; a missing or incorrect request key returns HTTP `401`. Other incident edits (title, description, severity) do not change status and do not require this key.
+
+```powershell
+$env:TRAILGUARD_API_KEY = "replace-with-a-private-local-key"
+Invoke-RestMethod -Method Patch -Uri "http://127.0.0.1:8000/api/incidents/INC-EXAMPLE" `
+  -ContentType "application/json" `
+  -Headers @{ "X-API-Key" = $env:TRAILGUARD_API_KEY } `
+  -Body (@{ status = "resolved" } | ConvertTo-Json)
+```
+
+Set a long, random private value through your deployment's secret/environment settings; never commit it or paste it into source code. Restart the backend after configuring it. This API-key check is a minimal MVP safeguard, not a substitute for user identity, authorization roles, HTTPS, or network restrictions. The API does not execute blocking, containment, or destructive response actions.
+
 Example:
 
 ```powershell
@@ -129,7 +148,7 @@ From the repository root:
 python -m unittest discover -s backend\tests -v
 ```
 
-The tests use a temporary SQLite database and cover health, empty collection responses, normalized and Wazuh event validation/UTC normalization, duplicate handling, event-plus-alert persistence, alert pagination, persisted event analysis and severity score mappings, stored-data metrics, and clearly labeled synthetic seeding. Wazuh-shaped test inputs are fixtures; no live source is configured.
+The tests use a temporary SQLite database and cover health, empty collection responses, normalized and Wazuh event validation/UTC normalization, duplicate handling, event-plus-alert persistence, alert pagination, persisted event analysis and severity score mappings, incident creation/association/status history/authorization/CORS preflight, stored-data metrics, and clearly labeled synthetic seeding. Wazuh-shaped test inputs are fixtures; no live source is configured.
 
 ## Integration notes
 

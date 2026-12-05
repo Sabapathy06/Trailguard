@@ -48,6 +48,27 @@ CREATE TABLE IF NOT EXISTS event_analyses (
     recommendations_json TEXT NOT NULL,
     analyzed_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS incident_alerts (
+    incident_id TEXT NOT NULL REFERENCES incidents(incident_id) ON DELETE CASCADE,
+    alert_id TEXT NOT NULL REFERENCES alerts(alert_id) ON DELETE CASCADE,
+    PRIMARY KEY (incident_id, alert_id)
+);
+
+CREATE TABLE IF NOT EXISTS incident_events (
+    incident_id TEXT NOT NULL REFERENCES incidents(incident_id) ON DELETE CASCADE,
+    event_id TEXT NOT NULL REFERENCES security_events(event_id) ON DELETE CASCADE,
+    PRIMARY KEY (incident_id, event_id)
+);
+
+CREATE TABLE IF NOT EXISTS incident_history (
+    history_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    incident_id TEXT NOT NULL REFERENCES incidents(incident_id) ON DELETE CASCADE,
+    previous_status TEXT,
+    new_status TEXT NOT NULL,
+    changed_at TEXT NOT NULL,
+    change_reason TEXT NOT NULL
+);
 """
 
 

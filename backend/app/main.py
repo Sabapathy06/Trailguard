@@ -1,9 +1,13 @@
 import json
+import hmac
+import os
 import sqlite3
+import uuid
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from typing import Any, AsyncIterator
 
-from fastapi import FastAPI, Query, Request, Response
+from fastapi import FastAPI, Header, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -14,6 +18,9 @@ from .models import (
     Alert,
     EventAnalysis,
     Incident,
+    IncidentCreate,
+    IncidentDetail,
+    IncidentUpdate,
     SecurityEvent,
     WazuhAlertInput,
     WazuhIngestionResult,
@@ -42,8 +49,8 @@ app.add_middleware(
         "http://localhost:5173",
         "http://127.0.0.1:5173",
     ],
-    allow_methods=["GET", "POST"],
-    allow_headers=["Content-Type"],
+    allow_methods=["GET", "POST", "PATCH"],
+    allow_headers=["Content-Type", "X-API-Key"],
     expose_headers=["X-Total-Count", "X-Limit", "X-Offset"],
 )
 
@@ -114,6 +121,215 @@ def list_incidents() -> list[dict[str, Any]]:
             "FROM incidents ORDER BY created_at DESC, incident_id"
         ).fetchall()
     return [dict(row) for row in rows]
+
+
+def utc_now() -> str:
+    return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
+def authorize_status_change(api_key: str | None) -> JSONResponse | None:
+    configured_key = os.environ.get("TRAILGUARD_API_KEY")
+    if not configured_key:
+        return error_response(
+            503,
+            "status_updates_disabled",
+            "Incident status updates are disabled until TRAILGUARD_API_KEY is configured.",
+        )
+    if not hmac.compare_digest(api_key or "", configured_key):
+        return error_response(401, "unauthorized", "A valid API key is required to change incident status.")
+    return None
+
+
+def get_incident_detail(connection: sqlite3.Connection, incident_id: str) -> dict[str, Any] | None:
+    row = connection.execute(
+        """
+        SELECT incident_id, title, description, severity, status, created_at, updated_at
+        FROM incidents
+        WHERE incident_id = ?
+        """,
+        (incident_id,),
+    ).fetchone()
+    if row is None:
+        return None
+
+    alert_ids = [
+        item["alert_id"]
+        for item in connection.execute(
+            "SELECT alert_id FROM incident_alerts WHERE incident_id = ? ORDER BY alert_id",
+            (incident_id,),
+        ).fetchall()
+    ]
+    event_ids = [
+        item["event_id"]
+        for item in connection.execute(
+            "SELECT event_id FROM incident_events WHERE incident_id = ? ORDER BY event_id",
+            (incident_id,),
+        ).fetchall()
+    ]
+    history_rows = connection.execute(
+        """
+        SELECT history_id, incident_id, previous_status, new_status, changed_at, change_reason
+        FROM incident_history
+        WHERE incident_id = ?
+        ORDER BY history_id
+        """,
+        (incident_id,),
+    ).fetchall()
+    detail = dict(row)
+    detail["alert_ids"] = alert_ids
+    detail["event_ids"] = event_ids
+    detail["history"] = [dict(history) for history in history_rows]
+    return detail
+
+
+@app.post("/api/incidents", response_model=IncidentDetail, status_code=201)
+def create_incident(payload: IncidentCreate) -> IncidentDetail | JSONResponse:
+    with database_connection() as connection:
+        if payload.alert_ids:
+            placeholders = ",".join("?" for _ in payload.alert_ids)
+            found_alerts = {
+                row["alert_id"]
+                for row in connection.execute(
+                    f"SELECT alert_id FROM alerts WHERE alert_id IN ({placeholders})",
+                    tuple(payload.alert_ids),
+                ).fetchall()
+            }
+            missing_alerts = sorted(set(payload.alert_ids) - found_alerts)
+            if missing_alerts:
+                return error_response(
+                    404,
+                    "alert_not_found",
+                    "One or more alert IDs do not exist.",
+                    {"alert_ids": missing_alerts},
+                )
+
+        if payload.event_ids:
+            placeholders = ",".join("?" for _ in payload.event_ids)
+            found_events = {
+                row["event_id"]
+                for row in connection.execute(
+                    f"SELECT event_id FROM security_events WHERE event_id IN ({placeholders})",
+                    tuple(payload.event_ids),
+                ).fetchall()
+            }
+            missing_events = sorted(set(payload.event_ids) - found_events)
+            if missing_events:
+                return error_response(
+                    404,
+                    "event_not_found",
+                    "One or more event IDs do not exist.",
+                    {"event_ids": missing_events},
+                )
+
+        now = utc_now()
+        incident_id = f"INC-{uuid.uuid4().hex}"
+        connection.execute(
+            """
+            INSERT INTO incidents (
+                incident_id, title, description, severity, status, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                incident_id,
+                payload.title,
+                payload.description,
+                payload.severity,
+                payload.status,
+                now,
+                now,
+            ),
+        )
+        connection.executemany(
+            "INSERT INTO incident_alerts (incident_id, alert_id) VALUES (?, ?)",
+            [(incident_id, alert_id) for alert_id in payload.alert_ids],
+        )
+        connection.executemany(
+            "INSERT INTO incident_events (incident_id, event_id) VALUES (?, ?)",
+            [(incident_id, event_id) for event_id in payload.event_ids],
+        )
+        connection.execute(
+            """
+            INSERT INTO incident_history (
+                incident_id, previous_status, new_status, changed_at, change_reason
+            ) VALUES (?, NULL, ?, ?, ?)
+            """,
+            (incident_id, payload.status, now, "incident created"),
+        )
+        detail = get_incident_detail(connection, incident_id)
+
+    if detail is None:
+        raise RuntimeError("New incident could not be retrieved.")
+    return IncidentDetail(**detail)
+
+
+@app.get("/api/incidents/{incident_id}", response_model=IncidentDetail)
+def get_incident(incident_id: str) -> IncidentDetail | JSONResponse:
+    with database_connection() as connection:
+        detail = get_incident_detail(connection, incident_id)
+    if detail is None:
+        return error_response(404, "incident_not_found", "No incident exists with this incident_id.")
+    return IncidentDetail(**detail)
+
+
+@app.patch("/api/incidents/{incident_id}", response_model=IncidentDetail)
+def update_incident(
+    incident_id: str,
+    payload: IncidentUpdate,
+    x_api_key: str | None = Header(default=None, alias="X-API-Key"),
+) -> IncidentDetail | JSONResponse:
+    changes = payload.model_dump(exclude_unset=True)
+    if not changes:
+        return error_response(400, "no_changes", "At least one incident field must be provided.")
+
+    if "status" in changes:
+        unauthorized = authorize_status_change(x_api_key)
+        if unauthorized is not None:
+            return unauthorized
+
+    with database_connection() as connection:
+        existing = connection.execute(
+            "SELECT status FROM incidents WHERE incident_id = ?",
+            (incident_id,),
+        ).fetchone()
+        if existing is None:
+            return error_response(404, "incident_not_found", "No incident exists with this incident_id.")
+
+        now = utc_now()
+        set_columns = []
+        values: list[Any] = []
+        for field in ("title", "description", "severity", "status"):
+            if field in changes:
+                set_columns.append(f"{field} = ?")
+                values.append(changes[field])
+        set_columns.append("updated_at = ?")
+        values.append(now)
+        values.append(incident_id)
+        connection.execute(
+            f"UPDATE incidents SET {', '.join(set_columns)} WHERE incident_id = ?",
+            tuple(values),
+        )
+
+        if "status" in changes and changes["status"] != existing["status"]:
+            connection.execute(
+                """
+                INSERT INTO incident_history (
+                    incident_id, previous_status, new_status, changed_at, change_reason
+                ) VALUES (?, ?, ?, ?, ?)
+                """,
+                (
+                    incident_id,
+                    existing["status"],
+                    changes["status"],
+                    now,
+                    "status changed via API",
+                ),
+            )
+
+        detail = get_incident_detail(connection, incident_id)
+
+    if detail is None:
+        raise RuntimeError("Updated incident could not be retrieved.")
+    return IncidentDetail(**detail)
 
 
 @app.get("/api/metrics")
