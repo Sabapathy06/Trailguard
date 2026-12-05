@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 Severity = Literal["low", "medium", "high", "critical"]
 SourceTool = Literal["Wazuh", "Sysmon", "Suricata"]
@@ -133,6 +133,78 @@ class Incident(BaseModel):
     status: str
     created_at: datetime
     updated_at: datetime
+
+
+IncidentStatus = Literal["open", "investigating", "resolved"]
+
+
+class IncidentCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    title: str = Field(min_length=1, max_length=255)
+    description: str = Field(min_length=1, max_length=4000)
+    severity: Severity
+    status: IncidentStatus = "open"
+    alert_ids: list[str] = Field(default_factory=list, max_length=100)
+    event_ids: list[str] = Field(default_factory=list, max_length=100)
+
+    @field_validator("title", "description")
+    @classmethod
+    def reject_blank_text(cls, value: str) -> str:
+        normalized = value.strip()
+        if not normalized:
+            raise ValueError("must not be blank")
+        return normalized
+
+    @field_validator("alert_ids", "event_ids")
+    @classmethod
+    def reject_blank_association_ids(cls, values: list[str]) -> list[str]:
+        normalized = [value.strip() for value in values]
+        if any(not value for value in normalized):
+            raise ValueError("association IDs must not be blank")
+        if len(set(normalized)) != len(normalized):
+            raise ValueError("association IDs must not contain duplicates")
+        return normalized
+
+
+class IncidentUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    title: str | None = Field(default=None, min_length=1, max_length=255)
+    description: str | None = Field(default=None, min_length=1, max_length=4000)
+    severity: Severity | None = None
+    status: IncidentStatus | None = None
+
+    @field_validator("title", "description")
+    @classmethod
+    def reject_blank_optional_text(cls, value: str | None) -> str | None:
+        if value is None:
+            return value
+        normalized = value.strip()
+        if not normalized:
+            raise ValueError("must not be blank")
+        return normalized
+
+    @model_validator(mode="after")
+    def reject_null_updates(self) -> "IncidentUpdate":
+        if any(value is None for value in self.model_dump(exclude_unset=True).values()):
+            raise ValueError("updated fields must not be null")
+        return self
+
+
+class IncidentHistoryEntry(BaseModel):
+    history_id: int
+    incident_id: str
+    previous_status: str | None
+    new_status: str
+    changed_at: datetime
+    change_reason: str
+
+
+class IncidentDetail(Incident):
+    alert_ids: list[str]
+    event_ids: list[str]
+    history: list[IncidentHistoryEntry]
 
 
 class WazuhIngestionResult(BaseModel):

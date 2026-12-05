@@ -17,7 +17,9 @@ class TrailGuardApiTests(unittest.TestCase):
     def setUp(self) -> None:
         self.temp_dir = tempfile.TemporaryDirectory()
         self.previous_database_path = os.environ.get("TRAILGUARD_DB_PATH")
+        self.previous_api_key = os.environ.get("TRAILGUARD_API_KEY")
         os.environ["TRAILGUARD_DB_PATH"] = str(Path(self.temp_dir.name) / "test.db")
+        os.environ.pop("TRAILGUARD_API_KEY", None)
         self.client_context = TestClient(app)
         self.client = self.client_context.__enter__()
 
@@ -27,6 +29,10 @@ class TrailGuardApiTests(unittest.TestCase):
             os.environ.pop("TRAILGUARD_DB_PATH", None)
         else:
             os.environ["TRAILGUARD_DB_PATH"] = self.previous_database_path
+        if self.previous_api_key is None:
+            os.environ.pop("TRAILGUARD_API_KEY", None)
+        else:
+            os.environ["TRAILGUARD_API_KEY"] = self.previous_api_key
         self.temp_dir.cleanup()
 
     @staticmethod
@@ -65,6 +71,22 @@ class TrailGuardApiTests(unittest.TestCase):
         )
 
         self.assertIn("X-Total-Count", response.headers["access-control-expose-headers"])
+
+    def test_patch_status_preflight_allows_api_key_header(self) -> None:
+        response = self.client.options(
+            "/api/incidents/INC-FIXTURE",
+            headers={
+                "Origin": "https://trailguard-frontend.onrender.com",
+                "Access-Control-Request-Method": "PATCH",
+                "Access-Control-Request-Headers": "content-type,x-api-key",
+            },
+        )
+
+        self.assertEqual(response.status_code, 200)
+        allow_methods = response.headers["access-control-allow-methods"]
+        allow_headers = response.headers["access-control-allow-headers"].lower()
+        self.assertIn("PATCH", allow_methods)
+        self.assertIn("x-api-key", allow_headers)
 
     def test_ingest_validation_and_duplicate_handling(self) -> None:
         response = self.client.post("/api/events/ingest", json=self.sample_event())
@@ -290,6 +312,159 @@ class TrailGuardApiTests(unittest.TestCase):
             missing_analysis.json()["error"]["code"],
             "analysis_not_found",
         )
+
+    def test_incident_create_associations_detail_and_status_history(self) -> None:
+        ingested = self.client.post("/api/events/ingest", json=self.sample_event("INC-EVT-001"))
+        self.assertEqual(ingested.status_code, 201)
+        with database_connection() as connection:
+            connection.execute(
+                """
+                INSERT INTO alerts (
+                    alert_id, event_id, title, severity, description, status, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    "INC-ALT-001",
+                    "INC-EVT-001",
+                    "Incident fixture alert",
+                    "high",
+                    "SYNTHETIC FIXTURE: incident test",
+                    "open",
+                    "2026-12-03T12:00:00Z",
+                ),
+            )
+
+        created = self.client.post(
+            "/api/incidents",
+            json={
+                "title": "Fixture incident",
+                "description": "SYNTHETIC FIXTURE: grouped test alert",
+                "severity": "high",
+                "status": "open",
+                "alert_ids": ["INC-ALT-001"],
+                "event_ids": ["INC-EVT-001"],
+            },
+        )
+        self.assertEqual(created.status_code, 201)
+        incident = created.json()
+        self.assertTrue(incident["incident_id"].startswith("INC-"))
+        self.assertEqual(incident["alert_ids"], ["INC-ALT-001"])
+        self.assertEqual(incident["event_ids"], ["INC-EVT-001"])
+        self.assertEqual(incident["history"][0]["previous_status"], None)
+        self.assertEqual(incident["history"][0]["new_status"], "open")
+
+        fetched = self.client.get(f"/api/incidents/{incident['incident_id']}")
+        self.assertEqual(fetched.status_code, 200)
+        self.assertEqual(fetched.json(), incident)
+
+        os.environ["TRAILGUARD_API_KEY"] = "fixture-status-key"
+        updated = self.client.patch(
+            f"/api/incidents/{incident['incident_id']}",
+            json={"status": "investigating", "description": "Updated fixture investigation"},
+            headers={"X-API-Key": "fixture-status-key"},
+        )
+        self.assertEqual(updated.status_code, 200)
+        self.assertEqual(updated.json()["status"], "investigating")
+        self.assertEqual(updated.json()["description"], "Updated fixture investigation")
+        self.assertEqual(len(updated.json()["history"]), 2)
+        self.assertEqual(updated.json()["history"][1]["previous_status"], "open")
+        self.assertEqual(updated.json()["history"][1]["new_status"], "investigating")
+
+        resolved = self.client.patch(
+            f"/api/incidents/{incident['incident_id']}",
+            json={"status": "resolved"},
+            headers={"X-API-Key": "fixture-status-key"},
+        )
+        self.assertEqual(resolved.status_code, 200)
+        self.assertEqual(resolved.json()["status"], "resolved")
+
+    def test_incident_validation_missing_associations_and_optional_status_key(self) -> None:
+        missing = self.client.post(
+            "/api/incidents",
+            json={
+                "title": "Missing association fixture",
+                "description": "SYNTHETIC FIXTURE",
+                "severity": "medium",
+                "alert_ids": ["MISSING-ALT"],
+                "event_ids": ["MISSING-EVT"],
+            },
+        )
+        self.assertEqual(missing.status_code, 404)
+        self.assertEqual(missing.json()["error"]["code"], "alert_not_found")
+
+        invalid_status = self.client.post(
+            "/api/incidents",
+            json={
+                "title": "Invalid status fixture",
+                "description": "SYNTHETIC FIXTURE",
+                "severity": "low",
+                "status": "blocked",
+            },
+        )
+        self.assertEqual(invalid_status.status_code, 422)
+
+        created = self.client.post(
+            "/api/incidents",
+            json={
+                "title": "Authorization fixture",
+                "description": "SYNTHETIC FIXTURE",
+                "severity": "low",
+            },
+        )
+        self.assertEqual(created.status_code, 201)
+        incident_id = created.json()["incident_id"]
+
+        unconfigured = self.client.patch(
+            f"/api/incidents/{incident_id}",
+            json={"status": "resolved"},
+        )
+        self.assertEqual(unconfigured.status_code, 503)
+        self.assertEqual(
+            unconfigured.json()["error"]["code"],
+            "status_updates_disabled",
+        )
+
+        os.environ["TRAILGUARD_API_KEY"] = "fixture-api-key"
+        unauthorized = self.client.patch(
+            f"/api/incidents/{incident_id}",
+            json={"status": "resolved"},
+        )
+        authorized = self.client.patch(
+            f"/api/incidents/{incident_id}",
+            json={"status": "resolved"},
+            headers={"X-API-Key": "fixture-api-key"},
+        )
+        self.assertEqual(unauthorized.status_code, 401)
+        self.assertEqual(unauthorized.json()["error"]["code"], "unauthorized")
+        self.assertEqual(authorized.status_code, 200)
+        self.assertEqual(authorized.json()["status"], "resolved")
+
+        missing_detail = self.client.get("/api/incidents/INC-MISSING")
+        no_changes = self.client.patch(
+            f"/api/incidents/{incident_id}",
+            json={},
+        )
+        self.assertEqual(missing_detail.status_code, 404)
+        self.assertEqual(missing_detail.json()["error"]["code"], "incident_not_found")
+        self.assertEqual(no_changes.status_code, 400)
+        self.assertEqual(no_changes.json()["error"]["code"], "no_changes")
+
+    def test_incident_update_rejects_explicit_null_values(self) -> None:
+        created = self.client.post(
+            "/api/incidents",
+            json={
+                "title": "Null update fixture",
+                "description": "SYNTHETIC FIXTURE",
+                "severity": "low",
+            },
+        )
+        self.assertEqual(created.status_code, 201)
+        response = self.client.patch(
+            f"/api/incidents/{created.json()['incident_id']}",
+            json={"description": None},
+        )
+        self.assertEqual(response.status_code, 422)
+        self.assertEqual(response.json()["error"]["code"], "validation_error")
 
     def test_persistence_lists_and_metrics(self) -> None:
         self.client.post("/api/events/ingest", json=self.sample_event())
