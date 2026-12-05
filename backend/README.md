@@ -1,6 +1,6 @@
 # TrailGuard backend
 
-This lightweight local API uses the project's existing FastAPI integration contract and Python's built-in SQLite driver. It does not collect host telemetry, run security tools, or perform AI analysis. The React/Vite frontend and its existing files are unchanged.
+This lightweight local API uses the project's existing FastAPI integration contract and Python's built-in SQLite driver. It does not collect host telemetry, run security tools, or perform AI analysis; its optional local event analysis is deterministic severity-based triage. The React/Vite frontend and its existing files are unchanged. See the [Day 7 Backend Demo Runbook](../docs/DAY7_BACKEND_DEMO.md) for the frozen API contract and reproducible demo steps.
 
 ## Requirements
 

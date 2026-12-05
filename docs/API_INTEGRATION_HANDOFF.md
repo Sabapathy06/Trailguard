@@ -1,5 +1,7 @@
 # TrailGuard Backend API Integration Handoff
 
+> Historical frontend proposal. The implemented backend contract, current CORS policy, local startup steps, and known deployment limitations are documented in [Day 7 Backend Demo Runbook](DAY7_BACKEND_DEMO.md); use that runbook as the source of truth.
+
 - **Prepared By**: Saba (Frontend Development)
 - **Target Consumer**: Pavan (Python / FastAPI Backend Development)
 - **Frontend Service Module**: `/src/services/trailguardApi.ts`
