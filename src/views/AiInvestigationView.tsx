@@ -22,6 +22,8 @@ interface AiInvestigationViewProps {
   ) => void;
   onNavigateAlerts?: () => void;
   onRetry?: () => void;
+  canMutateBackend?: boolean;
+  onOpenAuth?: () => void;
 }
 
 export const AiInvestigationView: React.FC<AiInvestigationViewProps> = ({
@@ -35,6 +37,8 @@ export const AiInvestigationView: React.FC<AiInvestigationViewProps> = ({
   onAnalystAction,
   onNavigateAlerts,
   onRetry,
+  canMutateBackend = false,
+  onOpenAuth,
 }) => {
   const [statusOverrides, setStatusOverrides] = useState<
     Record<string, InvestigationDossier['triageStatus']>
@@ -418,12 +422,24 @@ export const AiInvestigationView: React.FC<AiInvestigationViewProps> = ({
           <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-full bg-surface-card text-text-secondary border border-border-subtle/50">
             <span className="material-symbols-outlined text-[14px] text-secondary">insights</span>
             <span className="font-mono text-[11px]">
-              AI CONFIDENCE:{' '}
-              <span className="text-secondary font-semibold tabular-nums">
-                {baseDossier.analysisConfidence !== null
-                  ? `${baseDossier.analysisConfidence}%`
-                  : 'Unavailable'}
-              </span>
+              {!baseDossier.isAiGenerated &&
+              baseDossier.analysisConfidence === null &&
+              baseDossier.dataOrigin === 'backend' &&
+              baseDossier.analysisState === 'completed' ? (
+                <>
+                  SYNTHESIS:{' '}
+                  <span className="text-secondary font-semibold">LOCAL HYBRID</span>
+                </>
+              ) : (
+                <>
+                  AI CONFIDENCE:{' '}
+                  <span className="text-secondary font-semibold tabular-nums">
+                    {baseDossier.analysisConfidence !== null
+                      ? `${baseDossier.analysisConfidence}%`
+                      : 'Unavailable'}
+                  </span>
+                </>
+              )}
             </span>
           </div>
 
@@ -449,8 +465,15 @@ export const AiInvestigationView: React.FC<AiInvestigationViewProps> = ({
               {baseDossier.dataOrigin === 'backend' && isBackendConnected
                 ? baseDossier.analysisState === 'completed'
                   ? baseDossier.isAiGenerated
-                    ? 'POST /api/events/{id}/analyze: LIVE'
-                    : 'Event Analysis: RULE-BASED LIVE'
+                    ? 'POST /api/events/{id}/analyze: GEMINI LIVE'
+                    : baseDossier.providerStatus === 'fallback_unconfigured' ||
+                        baseDossier.providerStatus === 'unconfigured' ||
+                        Boolean(
+                          baseDossier.modelVersion &&
+                            !/severity-priority/i.test(baseDossier.modelVersion)
+                        )
+                      ? 'Event Analysis: HYBRID ML & RULES'
+                      : 'Event Analysis: RULE-BASED LIVE'
                   : 'Backend Connected · Investigation Unavailable'
                 : 'Backend Disconnected · Demo Data'}
             </span>
@@ -501,14 +524,14 @@ export const AiInvestigationView: React.FC<AiInvestigationViewProps> = ({
                     : baseDossier.dataOrigin === 'sample'
                       ? 'DEMO SAMPLE INVESTIGATION · NOT LIVE SECURITY TELEMETRY'
                       : baseDossier.isAiGenerated
-                        ? 'AI-GENERATED HYPOTHESIS · REQUIRES HUMAN VERIFICATION'
-                        : 'RULE-BASED BACKEND INVESTIGATION · VERIFY AGAINST EVIDENCE'}
+                        ? 'GEMINI AI-GENERATED HYPOTHESIS · REQUIRES HUMAN VERIFICATION'
+                        : 'HYBRID ML & RULE SYNTHESIS · VERIFY AGAINST EVIDENCE'}
               </span>
               <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-surface-container text-text-secondary font-bold">
                 {baseDossier.dataOrigin === 'backend' &&
                 baseDossier.analysisState === 'completed' &&
                 !baseDossier.isAiGenerated
-                  ? 'RULE-BASED PRIORITY'
+                  ? 'DETERMINISTIC SYNTHESIS'
                   : 'NON-DETERMINISTIC'}
               </span>
               {(analyzing || rerunning) && (
@@ -528,7 +551,10 @@ export const AiInvestigationView: React.FC<AiInvestigationViewProps> = ({
                     ? 'Backend is disconnected. Displaying labelled demonstration telemetry and sample ML/AI synthesis — not real security detections.'
                     : baseDossier.isAiGenerated
                       ? 'Anomaly scores represent statistical deviation only (never a confirmed cyberattack). Verify AI explanations against raw event evidence before acting.'
-                      : 'Backend returned deterministic rule-based severity priority scoring (external LLM/ML inference not yet configured). Verify against raw event evidence before acting.'}
+                      : baseDossier.modelVersion &&
+                          !/severity-priority/i.test(baseDossier.modelVersion)
+                        ? 'Backend combined IsolationForest/statistical anomaly scoring and detection rules with deterministic evidence synthesis (Gemini API key unconfigured on server). Verify against raw event evidence before acting.'
+                        : 'Backend returned deterministic rule-based severity priority scoring (external LLM/ML inference not yet configured). Verify against raw event evidence before acting.'}
             </p>
           </div>
         </div>
@@ -734,14 +760,14 @@ export const AiInvestigationView: React.FC<AiInvestigationViewProps> = ({
                       {baseDossier.dataOrigin === 'backend' &&
                       !baseDossier.isAiGenerated &&
                       baseDossier.narrativeParagraphs.length > 0
-                        ? 'RULE-BASED INVESTIGATION'
+                        ? 'HYBRID EVIDENCE SYNTHESIS'
                         : 'AI-GENERATED EXPLANATION'}
                     </span>
                     <span className="px-1.5 py-0.5 rounded text-[9px] font-mono bg-primary/10 text-primary uppercase">
                       {baseDossier.narrativeParagraphs.length > 0
                         ? baseDossier.dataOrigin === 'backend' && !baseDossier.isAiGenerated
-                          ? 'Rule-Based · Not LLM'
-                          : 'AI-Generated · Verify Evidence'
+                          ? 'Local Evidence Synthesis · No External LLM'
+                          : 'Gemini AI · Verify Evidence'
                         : 'Unavailable'}
                     </span>
                     <span className="px-1.5 py-0.5 rounded text-[9px] font-mono bg-surface-container text-severity-medium uppercase">
@@ -1133,19 +1159,32 @@ export const AiInvestigationView: React.FC<AiInvestigationViewProps> = ({
                 <h2 className="text-[16px] font-semibold text-text-primary">Analyst Actions</h2>
               </div>
               <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-surface-container text-text-muted uppercase">
-                {baseDossier.dataOrigin === 'backend' ? 'Read-Only' : 'Demo Local'}
+                {baseDossier.dataOrigin === 'backend'
+                  ? canMutateBackend
+                    ? 'Live Authenticated'
+                    : 'Sign In Required'
+                  : 'Demo Local'}
               </span>
             </div>
 
-            {baseDossier.dataOrigin === 'backend' ? (
+            {baseDossier.dataOrigin === 'backend' && !canMutateBackend ? (
               <div className="p-3.5 rounded-lg bg-surface-container-low border border-border-subtle/60 flex flex-col gap-2">
                 <div className="flex items-center gap-2 text-severity-medium font-mono text-[11px] font-semibold uppercase">
                   <span className="material-symbols-outlined text-[16px]">lock</span>
-                  <span>Backend Authorization & Endpoints Required</span>
+                  <span>Analyst Sign-In Required</span>
                 </div>
                 <p className="text-[12px] text-text-secondary leading-relaxed">
-                  Case approval, PCAP capture triggers, Tier-2 escalation, and false-positive status updates are disabled in live backend mode until authenticated FastAPI endpoints (`PATCH /api/alerts/{'{id}'}`, `POST /api/soar/*`) are implemented.
+                  Sign in as an Analyst or Admin to triage this event via PATCH /api/alerts or stage dry-run SOAR capture/escalation actions.
                 </p>
+                {onOpenAuth && (
+                  <button
+                    type="button"
+                    onClick={onOpenAuth}
+                    className="mt-1 px-3 py-1.5 rounded bg-primary text-on-primary font-mono text-[11px] font-semibold hover:bg-secondary transition-colors self-start"
+                  >
+                    Sign In to Triage
+                  </button>
+                )}
               </div>
             ) : (
               <div className="flex flex-col gap-2">
@@ -1154,14 +1193,20 @@ export const AiInvestigationView: React.FC<AiInvestigationViewProps> = ({
                   onClick={() =>
                     triggerDemoAction(
                       'approve',
-                      'Demo action recorded: hypothesis confirmed locally.',
+                      baseDossier.dataOrigin === 'backend'
+                        ? 'Alert marked triaged in FastAPI.'
+                        : 'Demo action recorded: hypothesis confirmed locally.',
                       'CONFIRMED THREAT'
                     )
                   }
                   className="w-full flex items-center justify-center gap-2 px-3 py-2.5 rounded-lg bg-primary hover:bg-secondary text-surface-container-lowest text-[13px] font-semibold transition-all"
                 >
                   <span className="material-symbols-outlined text-[18px]">check_circle</span>
-                  <span>Approve Hypothesis (Demo)</span>
+                  <span>
+                    {baseDossier.dataOrigin === 'backend'
+                      ? 'Confirm Threat & Triage'
+                      : 'Approve Hypothesis (Demo)'}
+                  </span>
                 </button>
 
                 <button
@@ -1169,7 +1214,9 @@ export const AiInvestigationView: React.FC<AiInvestigationViewProps> = ({
                   onClick={() =>
                     triggerDemoAction(
                       'pcap',
-                      `Demo PCAP sensor request staged for ${baseDossier.host}.`
+                      baseDossier.dataOrigin === 'backend'
+                        ? `Dry-run PCAP request queued in SOAR for ${baseDossier.host}.`
+                        : `Demo PCAP sensor request staged for ${baseDossier.host}.`
                     )
                   }
                   className="w-full flex items-center justify-center gap-2 px-3 py-2.5 rounded-lg bg-surface-container-low hover:bg-surface-hover text-text-primary text-[13px] transition-colors"
@@ -1177,7 +1224,11 @@ export const AiInvestigationView: React.FC<AiInvestigationViewProps> = ({
                   <span className="material-symbols-outlined text-secondary text-[18px]">
                     download_for_offline
                   </span>
-                  <span>Stage Packet Capture (Demo)</span>
+                  <span>
+                    {baseDossier.dataOrigin === 'backend'
+                      ? 'Stage Packet Capture (Dry-Run)'
+                      : 'Stage Packet Capture (Demo)'}
+                  </span>
                 </button>
 
                 <button
@@ -1185,7 +1236,9 @@ export const AiInvestigationView: React.FC<AiInvestigationViewProps> = ({
                   onClick={() =>
                     triggerDemoAction(
                       'escalate',
-                      'Demo escalation recorded to Tier 2 Lead.',
+                      baseDossier.dataOrigin === 'backend'
+                        ? `Escalated ${baseDossier.eventId} via live incident queue.`
+                        : 'Demo escalation recorded to Tier 2 Lead.',
                       'ESCALATED TIER 2'
                     )
                   }
@@ -1194,7 +1247,11 @@ export const AiInvestigationView: React.FC<AiInvestigationViewProps> = ({
                   <span className="material-symbols-outlined text-severity-medium text-[18px]">
                     arrow_upward
                   </span>
-                  <span>Escalate to Tier 2 (Demo)</span>
+                  <span>
+                    {baseDossier.dataOrigin === 'backend'
+                      ? 'Escalate to Tier 2 Incident'
+                      : 'Escalate to Tier 2 (Demo)'}
+                  </span>
                 </button>
 
                 <button
@@ -1202,14 +1259,20 @@ export const AiInvestigationView: React.FC<AiInvestigationViewProps> = ({
                   onClick={() =>
                     triggerDemoAction(
                       'false_positive',
-                      'Demo flag recorded: marked as false positive.',
+                      baseDossier.dataOrigin === 'backend'
+                        ? `Suppressed ${baseDossier.eventId} as false positive in FastAPI.`
+                        : 'Demo flag recorded: marked as false positive.',
                       'FALSE POSITIVE'
                     )
                   }
                   className="w-full flex items-center justify-center gap-2 px-3 py-2.5 rounded-lg bg-surface-container-low hover:bg-surface-hover text-text-muted hover:text-severity-critical text-[13px] transition-colors"
                 >
                   <span className="material-symbols-outlined text-[18px]">cancel</span>
-                  <span>Flag False Positive (Demo)</span>
+                  <span>
+                    {baseDossier.dataOrigin === 'backend'
+                      ? 'Flag False Positive'
+                      : 'Flag False Positive (Demo)'}
+                  </span>
                 </button>
               </div>
             )}

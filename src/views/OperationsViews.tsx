@@ -2,6 +2,8 @@ import React, { useEffect, useState } from 'react';
 import {
   AlertEvent,
   AuditEntry,
+  AuthSession,
+  AuthStatus,
   DataOrigin,
   EndpointCapabilityStatus,
   ResponseQueueItem,
@@ -149,6 +151,8 @@ export const SimulationLabView: React.FC<SimulationLabProps> = ({ onInjectScenar
 interface ResponseQueueProps {
   queue: ResponseQueueItem[];
   systemStatus: SystemStatus;
+  canMutateBackend?: boolean;
+  onOpenAuth?: () => void;
   onApprove: (id: string) => void;
   onReject: (id: string) => void;
 }
@@ -156,11 +160,13 @@ interface ResponseQueueProps {
 export const ResponseQueueView: React.FC<ResponseQueueProps> = ({
   queue,
   systemStatus,
+  canMutateBackend = false,
+  onOpenAuth,
   onApprove,
   onReject,
 }) => {
   const isBackendConnected = systemStatus.connectionState === 'connected';
-  const soarExecutable = false; // No /api/soar/* or analyst auth endpoints exist in backend yet
+  const soarExecutable = !isBackendConnected || Boolean(canMutateBackend);
 
   return (
     <div className="p-6 flex flex-col gap-5 max-w-[1720px] mx-auto w-full">
@@ -173,24 +179,43 @@ export const ResponseQueueView: React.FC<ResponseQueueProps> = ({
             Response Queue
           </h1>
           <p className="text-[14px] text-text-secondary">
-            Analyst staging queue for containment proposals. Live containment actions remain disabled until backend SOAR and authorization endpoints are implemented.
+            Human-in-the-loop containment staging queue (non-destructive dry-run execution persisted in FastAPI /api/soar).
           </p>
         </div>
-        <span className="px-2.5 py-1 rounded-full font-mono text-[11px] font-semibold uppercase self-start bg-severity-medium/15 text-severity-medium">
+        <span
+          className={`px-2.5 py-1 rounded-full font-mono text-[11px] font-semibold uppercase self-start ${
+            isBackendConnected && canMutateBackend
+              ? 'bg-status-operational/15 text-status-operational'
+              : 'bg-severity-medium/15 text-severity-medium'
+          }`}
+        >
           {isBackendConnected
-            ? 'SOAR Bridge: UNAVAILABLE (READ-ONLY)'
-            : 'SOAR Bridge: UNAVAILABLE (DEMO DRY-RUN)'}
+            ? canMutateBackend
+              ? 'SOAR Bridge: LIVE DRY-RUN ACTIVE'
+              : 'SOAR Bridge: SIGN IN REQUIRED'
+            : 'SOAR Bridge: DEMO DRY-RUN'}
         </span>
       </div>
 
-      {isBackendConnected && (
-        <div className="p-3.5 rounded-lg bg-surface-card border border-severity-medium/30 flex items-center gap-2.5">
-          <span className="material-symbols-outlined text-severity-medium text-[18px] shrink-0">
-            lock
-          </span>
-          <span className="font-mono text-[11px] text-text-secondary">
-            Read-Only Backend Mode: FastAPI /api/soar/* endpoints and user authorization are unavailable. Queue entries shown below are local preview templates and execution actions are disabled.
-          </span>
+      {isBackendConnected && !canMutateBackend && (
+        <div className="p-3.5 rounded-lg bg-surface-card border border-severity-medium/30 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+          <div className="flex items-center gap-2.5">
+            <span className="material-symbols-outlined text-severity-medium text-[18px] shrink-0">
+              lock
+            </span>
+            <span className="font-mono text-[11px] text-text-secondary">
+              Sign in with an Analyst or Admin account to approve (dry-run) or reject containment proposals in /api/soar/queue.
+            </span>
+          </div>
+          {onOpenAuth && (
+            <button
+              type="button"
+              onClick={onOpenAuth}
+              className="px-3 py-1.5 rounded bg-primary text-on-primary font-mono text-[11px] font-semibold hover:bg-secondary transition-colors self-start sm:self-auto shrink-0"
+            >
+              Sign In to Review SOAR
+            </button>
+          )}
         </div>
       )}
 
@@ -242,7 +267,7 @@ export const ResponseQueueView: React.FC<ResponseQueueProps> = ({
                     <td className="py-3 px-4 font-mono text-[11px]">
                       <span
                         className={
-                          item.status === 'EXECUTED'
+                          item.status === 'EXECUTED' || item.status === 'APPROVED DRY-RUN'
                             ? 'text-status-operational'
                             : item.status === 'REJECTED'
                               ? 'text-text-muted'
@@ -259,12 +284,14 @@ export const ResponseQueueView: React.FC<ResponseQueueProps> = ({
                             type="button"
                             disabled={isBackendConnected && !soarExecutable}
                             title={
-                              isBackendConnected
-                                ? 'Disabled in Read-Only Backend Mode: backend SOAR endpoint & authorization unavailable.'
-                                : 'Record dry-run approval in Demo Mode'
+                              isBackendConnected && !soarExecutable
+                                ? 'Sign in as Analyst or Admin to approve SOAR dry-run.'
+                                : isBackendConnected
+                                  ? 'Record dry-run approval in FastAPI SOAR queue'
+                                  : 'Record dry-run approval in Demo Mode'
                             }
                             onClick={() => {
-                              if (!isBackendConnected) onApprove(item.id);
+                              if (soarExecutable) onApprove(item.id);
                             }}
                             className={`px-2.5 py-1 rounded font-mono text-[11px] font-semibold transition-colors ${
                               isBackendConnected && !soarExecutable
@@ -272,18 +299,22 @@ export const ResponseQueueView: React.FC<ResponseQueueProps> = ({
                                 : 'bg-primary text-on-primary hover:bg-secondary'
                             }`}
                           >
-                            {isBackendConnected ? 'Unavailable (Read-Only)' : 'Record Dry-Run'}
+                            {isBackendConnected
+                              ? soarExecutable
+                                ? 'Approve (Dry-Run)'
+                                : 'Sign In Required'
+                              : 'Record Dry-Run'}
                           </button>
                           <button
                             type="button"
                             disabled={isBackendConnected && !soarExecutable}
                             title={
-                              isBackendConnected
-                                ? 'Disabled in Read-Only Backend Mode: backend SOAR endpoint unavailable.'
-                                : 'Dismiss dry-run proposal'
+                              isBackendConnected && !soarExecutable
+                                ? 'Sign in as Analyst or Admin to reject proposal.'
+                                : 'Reject containment proposal'
                             }
                             onClick={() => {
-                              if (!isBackendConnected) onReject(item.id);
+                              if (soarExecutable) onReject(item.id);
                             }}
                             className={`px-2.5 py-1 rounded font-mono text-[11px] transition-colors ${
                               isBackendConnected && !soarExecutable
@@ -296,7 +327,8 @@ export const ResponseQueueView: React.FC<ResponseQueueProps> = ({
                         </div>
                       ) : (
                         <span className="font-mono text-[11px] text-text-muted">
-                          Logged · {item.timestamp}
+                          {item.reviewedBy ? `${item.reviewedBy} · ` : ''}
+                          {item.timestamp}
                         </span>
                       )}
                     </td>
@@ -515,7 +547,7 @@ export const PerformanceView: React.FC<PerformanceViewProps> = ({
       value: `${activeEndpointCount} / ${resolvedEndpoints.length}`,
       sub:
         systemStatus.dataOrigin === 'backend'
-          ? 'Serving FastAPI telemetry (Rule-based /analyze live; SOAR & write unavailable)'
+          ? `ML: ${systemStatus.ml?.model_version ?? 'provisional'} · AI: ${systemStatus.ai?.configured ? 'Gemini Live' : 'Local Synthesis'}`
           : 'Demo dataset fallback active',
       tone: isConnected ? 'text-primary' : 'text-text-muted',
     },
@@ -685,28 +717,56 @@ export const PerformanceView: React.FC<PerformanceViewProps> = ({
 interface AuditTrailProps {
   entries: AuditEntry[];
   dataOrigin: DataOrigin;
+  isAuthenticated?: boolean;
+  onOpenAuth?: () => void;
 }
 
-export const AuditTrailView: React.FC<AuditTrailProps> = ({ entries, dataOrigin }) => {
+export const AuditTrailView: React.FC<AuditTrailProps> = ({
+  entries,
+  dataOrigin,
+  isAuthenticated = false,
+  onOpenAuth,
+}) => {
   return (
     <div className="p-6 flex flex-col gap-5 max-w-[1720px] mx-auto w-full">
-      <div>
-        <div className="flex items-center gap-2 flex-wrap">
-          <span className="font-mono text-[10px] font-semibold text-text-muted uppercase tracking-widest">
-            OPERATIONS / SESSION AUDIT LEDGER
-          </span>
-          <span className="px-2 py-0.5 rounded bg-severity-medium/15 text-severity-medium font-mono text-[10px] font-semibold uppercase">
-            {dataOrigin === 'backend'
-              ? 'Client Session Ledger (/api/audit not implemented in backend)'
-              : 'Demo Sample Session Ledger'}
-          </span>
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+        <div>
+          <div className="flex items-center gap-2 flex-wrap">
+            <span className="font-mono text-[10px] font-semibold text-text-muted uppercase tracking-widest">
+              OPERATIONS / HASH-CHAINED AUDIT LEDGER
+            </span>
+            <span
+              className={`px-2 py-0.5 rounded font-mono text-[10px] font-semibold uppercase ${
+                dataOrigin === 'backend' && isAuthenticated
+                  ? 'bg-status-operational/15 text-status-operational'
+                  : 'bg-severity-medium/15 text-severity-medium'
+              }`}
+            >
+              {dataOrigin === 'backend'
+                ? isAuthenticated
+                  ? 'Live Persistent /api/audit Ledger'
+                  : 'Sign In to Load Persistent /api/audit'
+                : 'Demo Sample Session Ledger'}
+            </span>
+          </div>
+          <h1 className="text-[32px] leading-[40px] tracking-[-0.02em] font-semibold text-text-primary mt-1">
+            Audit Trail
+          </h1>
+          <p className="text-[14px] text-text-secondary">
+            {dataOrigin === 'backend' && isAuthenticated
+              ? 'Cryptographically hash-chained audit ledger persisted in SQLite via FastAPI /api/audit.'
+              : 'Session audit log of analyst triage actions. Sign in when connected to load the persistent /api/audit ledger.'}
+          </p>
         </div>
-        <h1 className="text-[32px] leading-[40px] tracking-[-0.02em] font-semibold text-text-primary mt-1">
-          Audit Trail
-        </h1>
-        <p className="text-[14px] text-text-secondary">
-          Client-side audit log of session navigation and sync checks. Persistent backend audit trails require a dedicated FastAPI /api/audit endpoint.
-        </p>
+        {dataOrigin === 'backend' && !isAuthenticated && onOpenAuth && (
+          <button
+            type="button"
+            onClick={onOpenAuth}
+            className="px-3 py-2 rounded-lg bg-primary text-on-primary font-mono text-[11px] font-semibold hover:bg-secondary transition-colors self-start"
+          >
+            Sign In to Load /api/audit
+          </button>
+        )}
       </div>
 
       <div className="rounded-xl bg-surface-card overflow-hidden border border-border-subtle/60">
@@ -767,6 +827,11 @@ interface SettingsViewProps {
   apiBaseUrl: string;
   onSaveApiBaseUrl: (url: string) => void;
   onTestHealth: () => void;
+  authSession?: AuthSession | null;
+  authStatus?: AuthStatus | null;
+  mlTraining?: boolean;
+  onOpenAuth?: () => void;
+  onTrainMlModel?: () => void;
   onToast: (msg: string, tone?: 'primary' | 'warning' | 'critical' | 'info') => void;
 }
 
@@ -780,6 +845,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   apiBaseUrl,
   onSaveApiBaseUrl,
   onTestHealth,
+  authSession = null,
+  authStatus = null,
+  mlTraining = false,
+  onOpenAuth,
+  onTrainMlModel,
   onToast,
 }) => {
   const [dualAuth, setDualAuth] = useState(true);
@@ -945,7 +1015,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </button>
         </div>
 
-        <div className="flex flex-col gap-2 py-2">
+        <div className="flex flex-col gap-2 py-2 border-b border-border-subtle/50">
           <div className="flex items-center justify-between">
             <span className="text-[14px] font-semibold text-text-primary">
               Statistical Anomaly Review Threshold
@@ -963,6 +1033,58 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             onChange={(e) => setThreshold(Number(e.target.value))}
             className="accent-primary cursor-pointer"
           />
+        </div>
+
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 py-2">
+          <div>
+            <h2 className="text-[14px] font-semibold text-text-primary">
+              RBAC Analyst Session &amp; IsolationForest ML Controls
+            </h2>
+            <p className="text-[12px] text-text-secondary">
+              {systemStatus.connectionState === 'connected'
+                ? authSession
+                  ? `Signed in as ${authSession.user.display_name} (${authSession.user.role.toUpperCase()}). Model: ${systemStatus.ml?.model_version ?? 'provisional-statistical-v1'}.`
+                  : authStatus?.bootstrap_required
+                    ? 'Backend ready — bootstrap the first Admin account to unlock authenticated mutations & ML training.'
+                    : 'Sign in with an Analyst or Admin account to enable write actions and ML model retraining.'
+                : 'Connect to a live FastAPI backend above to manage RBAC sessions and IsolationForest training.'}
+            </p>
+          </div>
+          <div className="flex items-center gap-2 flex-wrap shrink-0">
+            {onOpenAuth && (
+              <button
+                type="button"
+                disabled={systemStatus.connectionState !== 'connected'}
+                onClick={onOpenAuth}
+                className="px-3 py-1.5 rounded-lg bg-surface-container-low border border-border-subtle hover:bg-surface-hover font-mono text-[11px] font-semibold text-primary transition-colors disabled:opacity-50"
+              >
+                {authSession
+                  ? `${authSession.user.username} (${authSession.user.role})`
+                  : authStatus?.bootstrap_required
+                    ? 'Setup Admin Account'
+                    : 'Sign In'}
+              </button>
+            )}
+            {onTrainMlModel && (
+              <button
+                type="button"
+                disabled={
+                  mlTraining ||
+                  systemStatus.connectionState !== 'connected' ||
+                  authSession?.user.role !== 'admin'
+                }
+                onClick={onTrainMlModel}
+                title={
+                  authSession?.user.role !== 'admin'
+                    ? 'Admin role required to retrain IsolationForest'
+                    : 'Train scikit-learn IsolationForest baseline model on backend telemetry'
+                }
+                className="px-3 py-1.5 rounded-lg bg-primary text-on-primary font-mono text-[11px] font-semibold hover:bg-secondary transition-colors disabled:opacity-50"
+              >
+                {mlTraining ? 'Training IsolationForest...' : 'Train IsolationForest Model'}
+              </button>
+            )}
+          </div>
         </div>
       </div>
     </div>

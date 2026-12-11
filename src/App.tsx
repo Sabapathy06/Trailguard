@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AuthModal } from './components/AuthModal';
 import { Sidebar } from './components/Sidebar';
 import { TopHeader } from './components/TopHeader';
 import {
@@ -8,18 +9,35 @@ import {
   INITIAL_RESPONSE_QUEUE,
 } from './data/mockSocData';
 import {
+  addIncidentNoteApi,
   analyzeEvent,
+  approveSoarActionApi,
+  bootstrapAdmin,
   checkHealth,
+  clearAuthSession,
+  createIncidentApi,
+  createSoarProposalApi,
   fetchAlerts,
+  fetchAuditLogsApi,
+  fetchAuthStatus,
   fetchIncidents,
   fetchMetrics,
+  fetchSoarQueueApi,
   getApiBaseUrl,
+  getAuthSession,
   ingestLiveEventAndRefresh,
+  loginUser,
+  rejectSoarActionApi,
   setRuntimeApiBaseUrl,
+  trainMlModelApi,
+  updateAlertStatusApi,
+  updateIncidentApi,
 } from './services/trailguardApi';
 import {
   AlertEvent,
   AuditEntry,
+  AuthSession,
+  AuthStatus,
   DashboardMetrics,
   DataOrigin,
   EndpointCapabilityStatus,
@@ -137,7 +155,16 @@ export default function App() {
   const [selectedIncidentId, setSelectedIncidentId] = useState<string>('INC-2025-0891');
   const [selectedInvestigationId, setSelectedInvestigationId] = useState<string>('EVT-92810-TG');
 
+  const [authSession, setAuthSession] = useState<AuthSession | null>(() => getAuthSession());
+  const [authStatus, setAuthStatus] = useState<AuthStatus | null>(null);
+  const [authModalOpen, setAuthModalOpen] = useState<boolean>(false);
+  const [mlTraining, setMlTraining] = useState<boolean>(false);
+
   const [toasts, setToasts] = useState<ToastNotice[]>([]);
+
+  const canMutateBackend =
+    systemStatus.connectionState === 'connected' &&
+    (authSession?.user.role === 'admin' || authSession?.user.role === 'analyst');
 
   const pushToast = useCallback(
     (message: string, tone: ToastNotice['tone'] = 'primary') => {
@@ -167,11 +194,21 @@ export default function App() {
     async (showNotification = false, rangeOverride: TimeRangeFilter = '7d') => {
       setIsLoading(true);
       try {
-        const [health, alertsRes, incidentsRes] = await Promise.all([
+        const [health, alertsRes, incidentsRes, authStatusRes, soarRes] = await Promise.all([
           checkHealth(),
           fetchAlerts(),
           fetchIncidents(),
+          fetchAuthStatus(),
+          fetchSoarQueueApi(),
         ]);
+
+        const currentSession = getAuthSession();
+        const auditRes =
+          health.connectionState === 'connected' && currentSession
+            ? await fetchAuditLogsApi()
+            : null;
+
+        setAuthStatus(authStatusRes.data);
 
         const effectiveAlerts = alertsRes.dataOrigin === 'backend' ? alertsRes.data : [];
         const effectiveIncidents = incidentsRes.dataOrigin === 'backend' ? incidentsRes.data : [];
@@ -202,6 +239,8 @@ export default function App() {
           metricsOk:
             health.connectionState === 'connected' ? metricsRes.dataOrigin === 'backend' : null,
           metricsError: metricsRes.error,
+          soarOk: health.connectionState === 'connected' ? soarRes.dataOrigin === 'backend' : false,
+          authAuthenticated: Boolean(currentSession),
           lastSuccessfulSync: nextSyncStamp,
         });
 
@@ -214,6 +253,13 @@ export default function App() {
         setBackendMetrics(metricsRes.dataOrigin === 'backend' ? metricsRes.data : null);
 
         if (health.connectionState === 'connected') {
+          if (soarRes.dataOrigin === 'backend') {
+            setResponseQueue(soarRes.data);
+          }
+          if (auditRes && auditRes.dataOrigin === 'backend') {
+            setAuditLog(auditRes.data);
+          }
+
           if (alertsRes.dataOrigin === 'backend') {
             setAlerts(alertsRes.data);
             setAlertsOrigin('backend');
@@ -261,6 +307,8 @@ export default function App() {
           setIncidentsError(
             getApiBaseUrl() ? (incidentsRes.error ?? health.message) : null
           );
+          setResponseQueue(INITIAL_RESPONSE_QUEUE);
+          setAuditLog(INITIAL_AUDIT_LOG);
           setSelectedIncidentId((prev) =>
             INITIAL_INCIDENTS.some((inc) => inc.id === prev)
               ? prev
@@ -322,8 +370,7 @@ export default function App() {
     if (
       backendMetrics &&
       dataOrigin === 'backend' &&
-      dashboardTimeRange === '7d' &&
-      backendMetrics.timeRange === '7d'
+      backendMetrics.timeRange === dashboardTimeRange
     ) {
       return backendMetrics;
     }
@@ -509,20 +556,85 @@ export default function App() {
     }
   };
 
-  const handleAlertQuickAction = (
+  const refreshLiveAuditAndSoar = useCallback(async () => {
+    const [soarRes, auditRes] = await Promise.all([
+      fetchSoarQueueApi(),
+      getAuthSession() ? fetchAuditLogsApi() : Promise.resolve(null),
+    ]);
+    if (soarRes.dataOrigin === 'backend') {
+      setResponseQueue(soarRes.data);
+    }
+    if (auditRes && auditRes.dataOrigin === 'backend') {
+      setAuditLog(auditRes.data);
+    }
+  }, []);
+
+  const handleAlertQuickAction = async (
     alertId: string,
     action: 'isolate' | 'revoke' | 'false_positive'
   ) => {
-    if (systemStatus.connectionState === 'connected') {
-      pushToast(
-        'Read-Only Backend Mode: PATCH /api/alerts and backend SOAR actions are unavailable.',
-        'warning'
-      );
-      return;
-    }
-
     const target = alerts.find((a) => a.event_id === alertId);
     if (!target) return;
+
+    if (systemStatus.connectionState === 'connected') {
+      if (!canMutateBackend) {
+        pushToast('Sign in with an Analyst or Admin account to triage live alerts.', 'warning');
+        setAuthModalOpen(true);
+        return;
+      }
+      const apiAlertKey = target.alert_id ?? target.event_id;
+      if (action === 'isolate') {
+        const [patchRes, soarRes] = await Promise.all([
+          updateAlertStatusApi(apiAlertKey, 'proposal_staged'),
+          createSoarProposalApi({
+            action: `Proposal: Isolate Host ${target.host}`,
+            target: target.host,
+            source_ref: alertId,
+            risk: 'HIGH',
+            alert_id: target.alert_id ?? undefined,
+          }),
+        ]);
+        if (soarRes.error || patchRes.error) {
+          pushToast(soarRes.error ?? patchRes.error ?? 'Failed to stage isolation.', 'warning');
+          return;
+        }
+        await Promise.all([
+          fetchAlerts().then((r) => {
+            if (r.dataOrigin === 'backend') setAlerts(r.data);
+          }),
+          refreshLiveAuditAndSoar(),
+        ]);
+        pushToast(`Dry-run isolation proposal staged in /api/soar/queue for ${target.host}.`, 'warning');
+      } else if (action === 'revoke') {
+        const soarRes = await createSoarProposalApi({
+          action: `Proposal: Revoke Session on ${target.host}`,
+          target: target.host,
+          source_ref: alertId,
+          risk: 'MEDIUM',
+          alert_id: target.alert_id ?? undefined,
+        });
+        if (soarRes.error) {
+          pushToast(soarRes.error, 'warning');
+          return;
+        }
+        await refreshLiveAuditAndSoar();
+        pushToast(`Dry-run session review staged for ${target.host}.`, 'info');
+      } else {
+        const patchRes = await updateAlertStatusApi(apiAlertKey, 'false_positive');
+        if (patchRes.error) {
+          pushToast(patchRes.error, 'warning');
+          return;
+        }
+        await Promise.all([
+          fetchAlerts().then((r) => {
+            if (r.dataOrigin === 'backend') setAlerts(r.data);
+          }),
+          refreshLiveAuditAndSoar(),
+        ]);
+        pushToast(`${alertId} marked false positive and persisted in SQLite.`, 'info');
+      }
+      return;
+    }
 
     if (action === 'isolate') {
       setAlerts((prev) =>
@@ -570,17 +682,43 @@ export default function App() {
     }
   };
 
-  const handleCreateManualIncident = (payload: {
+  const handleCreateManualIncident = async (payload: {
     shortTitle: string;
     primaryHost: string;
     severity: Severity;
     tactic: string;
+    description?: string;
   }) => {
     if (systemStatus.connectionState === 'connected') {
-      pushToast(
-        'Read-Only Backend Mode: POST /api/incidents and analyst authorization are not implemented in FastAPI yet.',
-        'warning'
-      );
+      if (!canMutateBackend) {
+        pushToast('Sign in with an Analyst or Admin account to create live incidents.', 'warning');
+        setAuthModalOpen(true);
+        return;
+      }
+      const res = await createIncidentApi({
+        title: payload.shortTitle,
+        description:
+          payload.description ||
+          `Analyst triage dossier targeting ${payload.primaryHost} under ${payload.tactic}.`,
+        severity: payload.severity,
+        host: payload.primaryHost,
+        assignee: authSession?.user.display_name,
+        tactics: [payload.tactic],
+      });
+      if (res.error || !res.data) {
+        pushToast(res.error ?? 'Failed to create incident.', 'warning');
+        return;
+      }
+      await Promise.all([
+        fetchIncidents().then((r) => {
+          if (r.dataOrigin === 'backend') {
+            setIncidents(r.data);
+          }
+        }),
+        refreshLiveAuditAndSoar(),
+      ]);
+      setSelectedIncidentId(res.data.id);
+      pushToast(`Created live incident ${res.data.incident_id} in SQLite.`, 'primary');
       return;
     }
 
@@ -603,7 +741,9 @@ export default function App() {
       status: 'open',
       statusLabel: 'OPEN',
       timestamp: nowTimestamp,
-      description: `Manual analyst triage case targeting ${payload.primaryHost} under ${payload.tactic}.`,
+      description:
+        payload.description ||
+        `Manual analyst triage case targeting ${payload.primaryHost} under ${payload.tactic}.`,
       timeLabel: 'Just now',
       primaryHost: payload.primaryHost,
       hasPrimaryHost: true,
@@ -667,12 +807,25 @@ export default function App() {
     pushToast(`Created demo incident dossier ${newId}.`, 'primary');
   };
 
-  const handleUpdateIncidentStatus = (id: string, nextStatus: IncidentStatus) => {
+  const handleUpdateIncidentStatus = async (id: string, nextStatus: IncidentStatus) => {
     if (systemStatus.connectionState === 'connected') {
-      pushToast(
-        'Read-Only Backend Mode: PATCH /api/incidents/{id} and analyst authorization are not implemented in FastAPI yet.',
-        'warning'
-      );
+      if (!canMutateBackend) {
+        pushToast('Sign in with an Analyst or Admin account to update incident status.', 'warning');
+        setAuthModalOpen(true);
+        return;
+      }
+      const res = await updateIncidentApi(id, { status: nextStatus });
+      if (res.error) {
+        pushToast(res.error, 'warning');
+        return;
+      }
+      await Promise.all([
+        fetchIncidents().then((r) => {
+          if (r.dataOrigin === 'backend') setIncidents(r.data);
+        }),
+        refreshLiveAuditAndSoar(),
+      ]);
+      pushToast(`Incident ${id} status updated to ${nextStatus.toUpperCase()}.`, 'primary');
       return;
     }
 
@@ -700,6 +853,52 @@ export default function App() {
     );
   };
 
+  const handleAddIncidentNote = async (incidentId: string, content: string) => {
+    if (systemStatus.connectionState === 'connected') {
+      if (!canMutateBackend) {
+        pushToast('Sign in with an Analyst or Admin account to post notes.', 'warning');
+        setAuthModalOpen(true);
+        return;
+      }
+      const res = await addIncidentNoteApi(incidentId, content);
+      if (res.error) {
+        pushToast(res.error, 'warning');
+        return;
+      }
+      await Promise.all([
+        fetchIncidents().then((r) => {
+          if (r.dataOrigin === 'backend') setIncidents(r.data);
+        }),
+        refreshLiveAuditAndSoar(),
+      ]);
+      pushToast(`Added analyst note to ${incidentId}.`, 'primary');
+      return;
+    }
+
+    const nowDisplay = new Date().toISOString().slice(0, 19).replace('T', ' ') + ' UTC';
+    setIncidents((prev) =>
+      prev.map((inc) =>
+        inc.id === incidentId
+          ? {
+              ...inc,
+              notes: [
+                ...(inc.notes ?? []),
+                {
+                  id: `note-${Date.now()}`,
+                  content,
+                  author: 'SOC Analyst (Demo)',
+                  timestamp: nowDisplay,
+                  rawTimestamp: new Date().toISOString(),
+                },
+              ],
+            }
+          : inc
+      )
+    );
+    addAudit(`Recorded investigation note on ${incidentId} (Demo)`, incidentId, 'SUCCESS');
+    pushToast(`Added demo investigation note to ${incidentId}.`, 'primary');
+  };
+
   const handleAnalyzeEvent = useCallback(
     async (eventId: string): Promise<ThreatAnalysis> => {
       const targetAlert = alerts.find((a) => a.event_id === eventId);
@@ -711,15 +910,75 @@ export default function App() {
     [alerts, systemStatus.connectionState]
   );
 
-  const handleAiAnalystAction = (
+  const handleAiAnalystAction = async (
     eventId: string,
     action: 'approve' | 'pcap' | 'escalate' | 'false_positive'
   ) => {
     if (systemStatus.connectionState === 'connected') {
-      pushToast(
-        'Read-Only Backend Mode: analyst triage persistence and SOAR actions require backend endpoints & auth.',
-        'warning'
-      );
+      if (!canMutateBackend) {
+        pushToast('Sign in with an Analyst or Admin account to execute triage actions.', 'warning');
+        setAuthModalOpen(true);
+        return;
+      }
+      const targetAlert = alerts.find((a) => a.event_id === eventId);
+      const alertKey = targetAlert?.alert_id ?? eventId;
+      if (action === 'approve') {
+        const res = await updateAlertStatusApi(alertKey, 'triaged');
+        if (res.error) {
+          pushToast(res.error, 'warning');
+          return;
+        }
+        await Promise.all([
+          fetchAlerts().then((r) => {
+            if (r.dataOrigin === 'backend') setAlerts(r.data);
+          }),
+          refreshLiveAuditAndSoar(),
+        ]);
+      } else if (action === 'false_positive') {
+        const res = await updateAlertStatusApi(alertKey, 'false_positive');
+        if (res.error) {
+          pushToast(res.error, 'warning');
+          return;
+        }
+        await Promise.all([
+          fetchAlerts().then((r) => {
+            if (r.dataOrigin === 'backend') setAlerts(r.data);
+          }),
+          refreshLiveAuditAndSoar(),
+        ]);
+      } else if (action === 'pcap') {
+        const res = await createSoarProposalApi({
+          action: `Dry-Run Packet Capture: ${targetAlert?.host ?? eventId}`,
+          target: targetAlert?.host ?? eventId,
+          source_ref: eventId,
+          risk: 'MEDIUM',
+          alert_id: targetAlert?.alert_id ?? undefined,
+        });
+        if (res.error) {
+          pushToast(res.error, 'warning');
+          return;
+        }
+        await refreshLiveAuditAndSoar();
+      } else if (action === 'escalate') {
+        const res = await createIncidentApi({
+          title: `Escalated ${targetAlert?.event_type ?? eventId}`,
+          description: targetAlert?.description ?? `Tier 2 escalation from ${eventId}`,
+          severity: targetAlert?.severity ?? 'high',
+          host: targetAlert?.host,
+          linked_event_id: eventId,
+          linked_alert_id: targetAlert?.alert_id ?? undefined,
+        });
+        if (res.error) {
+          pushToast(res.error, 'warning');
+          return;
+        }
+        await Promise.all([
+          fetchIncidents().then((r) => {
+            if (r.dataOrigin === 'backend') setIncidents(r.data);
+          }),
+          refreshLiveAuditAndSoar(),
+        ]);
+      }
       return;
     }
 
@@ -730,6 +989,29 @@ export default function App() {
       false_positive: `Flagged ${eventId} as false positive`,
     };
     addAudit(labelMap[action], eventId, action === 'false_positive' ? 'FLAGGED' : 'SUCCESS');
+  };
+
+  const handleTrainMlModel = async () => {
+    if (systemStatus.connectionState !== 'connected' || authSession?.user.role !== 'admin') {
+      pushToast('Admin session required to retrain the IsolationForest model.', 'warning');
+      setAuthModalOpen(true);
+      return;
+    }
+    setMlTraining(true);
+    try {
+      const res = await trainMlModelApi();
+      if (res.error || !res.data?.trained) {
+        pushToast(res.error ?? 'Failed to train IsolationForest model.', 'warning');
+        return;
+      }
+      pushToast(
+        `Trained ${res.data.model_version ?? 'iforest-soc-v1'} on ${res.data.training_samples ?? 0} samples.`,
+        'primary'
+      );
+      await synchronizeFromBackend(false, dashboardTimeRange);
+    } finally {
+      setMlTraining(false);
+    }
   };
 
   return (
@@ -743,6 +1025,7 @@ export default function App() {
           pushToast('Switched SOC tenant workspace.', 'info');
         }}
         systemStatus={systemStatus}
+        authSession={authSession}
         mobileOpen={mobileMenuOpen}
         onCloseMobile={() => setMobileMenuOpen(false)}
       />
@@ -752,6 +1035,7 @@ export default function App() {
           activeSection={activeSection}
           systemStatus={systemStatus}
           dataOrigin={dataOrigin}
+          authSession={authSession}
           theme={theme}
           onToggleTheme={() => {
             const next = theme === 'dark' ? 'light' : 'dark';
@@ -767,6 +1051,7 @@ export default function App() {
           incidents={incidents}
           onOpenMenu={() => setMobileMenuOpen(true)}
           onNavigate={setActiveSection}
+          onOpenAuth={() => setAuthModalOpen(true)}
           onInspectAlert={(alertId) => {
             setSelectedInvestigationId(alertId);
             setActiveSection('ai-investigation');
@@ -798,7 +1083,7 @@ export default function App() {
               timeRange={dashboardTimeRange}
               onChangeTimeRange={(range) => {
                 setDashboardTimeRange(range);
-                if (dataOrigin === 'backend' && range === '7d') {
+                if (dataOrigin === 'backend') {
                   void fetchMetrics(alerts, incidents, range).then((res) => {
                     if (res.dataOrigin === 'backend') {
                       setBackendMetrics(res.data);
@@ -845,8 +1130,10 @@ export default function App() {
                 setSelectedInvestigationId(alertId);
                 setActiveSection('ai-investigation');
               }}
-              onQuickAction={handleAlertQuickAction}
+              onQuickAction={(alertId, action) => void handleAlertQuickAction(alertId, action)}
               onRetry={() => void synchronizeFromBackend(true, dashboardTimeRange)}
+              canMutateBackend={canMutateBackend}
+              onOpenAuth={() => setAuthModalOpen(true)}
               onToast={pushToast}
             />
           )}
@@ -860,14 +1147,31 @@ export default function App() {
               isLoading={isLoading}
               apiError={incidentsError}
               onSelectIncident={setSelectedIncidentId}
-              onCreateIncident={handleCreateManualIncident}
-              onUpdateIncidentStatus={handleUpdateIncidentStatus}
-              onDispatchPlaybook={(inc) => {
+              onCreateIncident={(payload) => void handleCreateManualIncident(payload)}
+              onUpdateIncidentStatus={(id, status) => void handleUpdateIncidentStatus(id, status)}
+              onAddNote={handleAddIncidentNote}
+              canMutateBackend={canMutateBackend}
+              onOpenAuth={() => setAuthModalOpen(true)}
+              onDispatchPlaybook={async (inc) => {
                 if (systemStatus.connectionState === 'connected') {
-                  pushToast(
-                    'Read-Only Backend Mode: SOAR playbook execution endpoint & authorization unavailable.',
-                    'warning'
-                  );
+                  if (!canMutateBackend) {
+                    pushToast('Sign in with an Analyst or Admin account to stage SOAR playbooks.', 'warning');
+                    setAuthModalOpen(true);
+                    return;
+                  }
+                  const res = await createSoarProposalApi({
+                    action: inc.playbookName,
+                    target: inc.primaryHost,
+                    source_ref: inc.id,
+                    risk: 'MEDIUM',
+                    incident_id: inc.incident_id,
+                  });
+                  if (res.error) {
+                    pushToast(res.error, 'warning');
+                    return;
+                  }
+                  await refreshLiveAuditAndSoar();
+                  pushToast(`Playbook proposal "${inc.playbookName}" staged in /api/soar/queue.`, 'info');
                   return;
                 }
                 setResponseQueue((prev) => [
@@ -886,12 +1190,26 @@ export default function App() {
                 addAudit(`Staged playbook proposal ${inc.playbookName}`, inc.id, 'QUEUED');
                 pushToast(`Playbook proposal "${inc.playbookName}" staged in Response Queue.`, 'info');
               }}
-              onQueueIsolation={(inc) => {
+              onQueueIsolation={async (inc) => {
                 if (systemStatus.connectionState === 'connected') {
-                  pushToast(
-                    'Read-Only Backend Mode: host isolation endpoint & authorization unavailable.',
-                    'warning'
-                  );
+                  if (!canMutateBackend) {
+                    pushToast('Sign in with an Analyst or Admin account to stage isolation.', 'warning');
+                    setAuthModalOpen(true);
+                    return;
+                  }
+                  const res = await createSoarProposalApi({
+                    action: inc.isolateTarget,
+                    target: inc.primaryHost,
+                    source_ref: inc.id,
+                    risk: 'HIGH',
+                    incident_id: inc.incident_id,
+                  });
+                  if (res.error) {
+                    pushToast(res.error, 'warning');
+                    return;
+                  }
+                  await refreshLiveAuditAndSoar();
+                  pushToast(`Dry-run isolation proposal staged in /api/soar/queue for ${inc.primaryHost}.`, 'warning');
                   return;
                 }
                 setResponseQueue((prev) => [
@@ -928,9 +1246,11 @@ export default function App() {
               apiError={alertsError ?? apiError}
               onSelectEventId={setSelectedInvestigationId}
               onAnalyzeEvent={handleAnalyzeEvent}
-              onAnalystAction={handleAiAnalystAction}
+              onAnalystAction={(id, action) => void handleAiAnalystAction(id, action)}
               onNavigateAlerts={() => setActiveSection('threat-detection')}
               onRetry={() => void synchronizeFromBackend(true, dashboardTimeRange)}
+              canMutateBackend={canMutateBackend}
+              onOpenAuth={() => setAuthModalOpen(true)}
             />
           )}
 
@@ -946,12 +1266,22 @@ export default function App() {
             <ResponseQueueView
               queue={responseQueue}
               systemStatus={systemStatus}
-              onApprove={(id) => {
+              canMutateBackend={canMutateBackend}
+              onOpenAuth={() => setAuthModalOpen(true)}
+              onApprove={async (id) => {
                 if (systemStatus.connectionState === 'connected') {
-                  pushToast(
-                    'Read-Only Backend Mode: backend SOAR execution endpoint & analyst auth are unavailable.',
-                    'warning'
-                  );
+                  if (!canMutateBackend) {
+                    pushToast('Sign in with an Analyst or Admin account to approve dry-runs.', 'warning');
+                    setAuthModalOpen(true);
+                    return;
+                  }
+                  const res = await approveSoarActionApi(id);
+                  if (res.error) {
+                    pushToast(res.error, 'warning');
+                    return;
+                  }
+                  await refreshLiveAuditAndSoar();
+                  pushToast(`Recorded dry-run approval for ${id} in FastAPI /api/soar.`, 'primary');
                   return;
                 }
                 setResponseQueue((prev) =>
@@ -963,12 +1293,20 @@ export default function App() {
                   'info'
                 );
               }}
-              onReject={(id) => {
+              onReject={async (id) => {
                 if (systemStatus.connectionState === 'connected') {
-                  pushToast(
-                    'Read-Only Backend Mode: backend SOAR queue API is unavailable.',
-                    'warning'
-                  );
+                  if (!canMutateBackend) {
+                    pushToast('Sign in with an Analyst or Admin account to reject proposals.', 'warning');
+                    setAuthModalOpen(true);
+                    return;
+                  }
+                  const res = await rejectSoarActionApi(id);
+                  if (res.error) {
+                    pushToast(res.error, 'warning');
+                    return;
+                  }
+                  await refreshLiveAuditAndSoar();
+                  pushToast(`SOAR proposal ${id} dismissed in FastAPI.`, 'info');
                   return;
                 }
                 setResponseQueue((prev) =>
@@ -1000,7 +1338,12 @@ export default function App() {
             />
           )}
           {activeSection === 'audit-trail' && (
-            <AuditTrailView entries={auditLog} dataOrigin={dataOrigin} />
+            <AuditTrailView
+              entries={auditLog}
+              dataOrigin={dataOrigin}
+              isAuthenticated={Boolean(authSession)}
+              onOpenAuth={() => setAuthModalOpen(true)}
+            />
           )}
 
           {activeSection === 'settings' && (
@@ -1018,11 +1361,49 @@ export default function App() {
                 void synchronizeFromBackend(true, dashboardTimeRange);
               }}
               onTestHealth={() => void synchronizeFromBackend(true, dashboardTimeRange)}
+              authSession={authSession}
+              authStatus={authStatus}
+              mlTraining={mlTraining}
+              onOpenAuth={() => setAuthModalOpen(true)}
+              onTrainMlModel={() => void handleTrainMlModel()}
               onToast={pushToast}
             />
           )}
         </main>
       </div>
+
+      <AuthModal
+        open={authModalOpen}
+        onClose={() => setAuthModalOpen(false)}
+        authStatus={authStatus}
+        authSession={authSession}
+        onBootstrap={async (payload) => {
+          const res = await bootstrapAdmin(payload);
+          if (res.error || !res.data) {
+            return res.error ?? 'Failed to bootstrap admin user.';
+          }
+          setAuthSession(res.data);
+          pushToast(`Admin account @${res.data.user.username} active.`, 'primary');
+          await synchronizeFromBackend(false, dashboardTimeRange);
+          return null;
+        }}
+        onLogin={async (payload) => {
+          const res = await loginUser(payload);
+          if (res.error || !res.data) {
+            return res.error ?? 'Authentication failed.';
+          }
+          setAuthSession(res.data);
+          pushToast(`Signed in as @${res.data.user.username} (${res.data.user.role}).`, 'primary');
+          await synchronizeFromBackend(false, dashboardTimeRange);
+          return null;
+        }}
+        onLogout={() => {
+          clearAuthSession();
+          setAuthSession(null);
+          pushToast('Signed out from active operator session.', 'info');
+          void synchronizeFromBackend(false, dashboardTimeRange);
+        }}
+      />
 
       {/* Global Toast Stack */}
       {toasts.length > 0 && (

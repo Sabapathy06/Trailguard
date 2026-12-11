@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { NavSection, SystemStatus } from '../types/soc';
+import { AuthSession, NavSection, SystemStatus } from '../types/soc';
 import { TENANTS } from '../data/mockSocData';
 
 interface SidebarProps {
@@ -8,6 +8,7 @@ interface SidebarProps {
   activeTenantId: string;
   onSelectTenant: (id: string) => void;
   systemStatus: SystemStatus;
+  authSession?: AuthSession | null;
   mobileOpen: boolean;
   onCloseMobile: () => void;
 }
@@ -47,6 +48,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   activeTenantId,
   onSelectTenant,
   systemStatus,
+  authSession,
   mobileOpen,
   onCloseMobile,
 }) => {
@@ -227,10 +229,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
               </div>
               <div className="flex flex-col min-w-0">
                 <span className="text-[12px] font-semibold text-text-primary leading-tight truncate">
-                  SOC Analyst
+                  {authSession?.user.display_name || 'SOC Analyst'}
                 </span>
                 <span className="font-mono text-[11px] text-text-muted leading-tight truncate">
-                  {isConnected ? 'Tier 1 · Backend Live' : 'Tier 1 · Sample Mode'}
+                  {authSession
+                    ? `${authSession.user.role.toUpperCase()} · ${isConnected ? 'Backend Live' : 'Offline'}`
+                    : isConnected
+                      ? 'Tier 1 · Backend Live'
+                      : 'Tier 1 · Sample Mode'}
                 </span>
               </div>
             </div>

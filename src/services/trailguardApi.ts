@@ -5,12 +5,19 @@ import {
 } from '../data/mockSocData';
 import {
   Alert,
+  AuditEntry,
+  AuthSession,
+  AuthStatus,
+  AuthUser,
   BackendConnectionState,
   DashboardMetrics,
   DataOrigin,
   Incident,
   IncidentNote,
+  IncidentStatus,
+  ResponseQueueItem,
   SecurityEvent,
+  Severity,
   SystemStatus,
   ThreatAnalysis,
   TimelineStep,
@@ -34,6 +41,19 @@ export interface ApiResult<T> {
 }
 
 let runtimeApiBaseUrlOverride: string | null = null;
+let inMemoryAuthSession: AuthSession | null = null;
+
+export function getAuthSession(): AuthSession | null {
+  return inMemoryAuthSession;
+}
+
+export function setAuthSession(session: AuthSession | null): void {
+  inMemoryAuthSession = session;
+}
+
+export function clearAuthSession(): void {
+  inMemoryAuthSession = null;
+}
 
 export function getApiBaseUrl(): string {
   if (runtimeApiBaseUrlOverride !== null) {
@@ -97,6 +117,9 @@ async function fetchJsonWithTimeout<T>(
   const headers: Record<string, string> = {};
   if (options.body !== undefined) {
     headers['Content-Type'] = 'application/json';
+  }
+  if (inMemoryAuthSession?.token) {
+    headers.Authorization = `Bearer ${inMemoryAuthSession.token}`;
   }
 
   try {
@@ -178,6 +201,9 @@ export async function checkHealth(): Promise<SystemStatus> {
     connection_status?: BackendConnectionState;
     last_updated?: string;
     services?: Record<string, string>;
+    ml?: SystemStatus['ml'];
+    ai?: SystemStatus['ai'];
+    auth?: SystemStatus['auth'];
   }>('/health');
 
   if (!res.ok || res.data?.status === 'error') {
@@ -209,6 +235,14 @@ export async function checkHealth(): Promise<SystemStatus> {
   const serviceName = res.data?.service_name || 'TrailGuard API';
   const lastUpdated = res.data?.last_updated || isoTimestamp;
   const dbStatus = res.data?.database || 'connected';
+  const mlInfo = res.data?.ml;
+  const aiInfo = res.data?.ai;
+  const authInfo = res.data?.auth;
+  const hasSession = Boolean(inMemoryAuthSession?.token);
+
+  const mlDetail = mlInfo
+    ? `${mlInfo.model_version}${mlInfo.is_provisional ? ' (provisional baseline)' : ` (${mlInfo.training_samples} samples)`} · AI: ${aiInfo?.configured ? aiInfo.model : 'local synthesis (GEMINI_API_KEY unset)'}`
+    : 'POST /api/events/{event_id}/analyze active';
 
   return {
     service_name: serviceName,
@@ -220,6 +254,9 @@ export async function checkHealth(): Promise<SystemStatus> {
     apiBaseUrl: safeBaseUrl,
     latencyMs: res.latencyMs,
     dataOrigin: 'backend',
+    ml: mlInfo,
+    ai: aiInfo,
+    auth: authInfo,
     message: `Connected to ${serviceName} at ${safeBaseUrl} (${res.latencyMs}ms · DB ${dbStatus}).`,
     error: null,
     lastChecked: checkedAt,
@@ -233,23 +270,26 @@ export async function checkHealth(): Promise<SystemStatus> {
       {
         name: 'Event Ingestion Pipeline',
         status: dbStatus === 'connected' ? 'connected' : 'unavailable',
-        detail: 'POST /api/events/ingest & /api/events/ingest/wazuh ready',
+        detail: 'POST /api/events/ingest, /wazuh & /telemetry active',
       },
       {
-        name: 'Incident Read API',
+        name: 'Incident & Operations API',
         status: dbStatus === 'connected' ? 'connected' : 'unavailable',
-        detail: 'GET /api/incidents active (Read-Only)',
+        detail: hasSession
+          ? `Signed in (${inMemoryAuthSession?.user.username} · ${inMemoryAuthSession?.user.role})`
+          : 'GET /api/incidents active · Sign in for write triage',
       },
       {
         name: 'ML & AI Investigation Service',
         status: dbStatus === 'connected' ? 'connected' : 'unavailable',
-        detail:
-          'POST /api/events/{event_id}/analyze active (RuleBasedInvestigator severity-priority-v1; external LLM/ML pending)',
+        detail: mlDetail,
       },
       {
-        name: 'SOAR & Incident Write API',
-        status: 'unavailable',
-        detail: 'Incident mutations & SOAR execution require backend endpoints & auth',
+        name: 'SOAR Dry-Run & Audit Ledger',
+        status: hasSession ? 'connected' : 'disconnected',
+        detail: hasSession
+          ? 'Authenticated RBAC session · Dry-run SOAR & /api/audit active'
+          : 'RBAC Sign-In required for SOAR proposals & /api/audit',
       },
     ],
   };
@@ -1179,6 +1219,17 @@ export interface BackendThreatAnalysisPayload extends Partial<ThreatAnalysis> {
   analysis_confidence?: number | null;
   tokens_used?: number | null;
   evidence?: Array<Record<string, unknown>> | null;
+  ai_provider?: string | null;
+  provider_status?: string | null;
+  detection_rules?: string[] | null;
+  correlated_event_ids?: string[] | null;
+  mitre_phases?: Array<{
+    phase?: string;
+    code?: string;
+    title?: string;
+    detail?: string;
+    color?: 'secondary' | 'high' | 'critical';
+  }> | null;
 }
 
 function parseNarrativeParagraphs(
@@ -1278,13 +1329,6 @@ export function normalizeThreatAnalysisFromApi(
     modelVersion && /severity-priority|rule[-_]?based/i.test(modelVersion)
   );
 
-  const rawInvestigationStatus =
-    (typeof raw.investigation_status === 'string' && raw.investigation_status.trim()) ||
-    (typeof raw.investigationStatus === 'string' && raw.investigationStatus.trim()) ||
-    (typeof raw.status === 'string' && raw.status.trim()) ||
-    fallbackAlert?.investigationStatus ||
-    null;
-
   const narrativeParagraphs = parseNarrativeParagraphs(
     raw.narrativeParagraphs,
     raw.ai_explanation,
@@ -1293,6 +1337,19 @@ export function normalizeThreatAnalysisFromApi(
     raw.summary,
     fallbackAlert?.aiExplanation
   );
+
+  const explicitInvestigationStatus =
+    (typeof raw.investigation_status === 'string' && raw.investigation_status.trim()) ||
+    (typeof raw.investigationStatus === 'string' && raw.investigationStatus.trim()) ||
+    (typeof raw.status === 'string' && raw.status.trim()) ||
+    null;
+
+  const hasCompletedAnalysisPayload =
+    narrativeParagraphs.length > 0 || parsedBackendScore.hasScore;
+
+  const rawInvestigationStatus =
+    explicitInvestigationStatus ||
+    (!hasCompletedAnalysisPayload ? fallbackAlert?.investigationStatus || null : null);
 
   const recommendedSteps =
     parseRecommendedStrings(
@@ -1381,6 +1438,19 @@ export function normalizeThreatAnalysisFromApi(
   const tokensUsed =
     typeof rawTokens === 'number' && Number.isFinite(rawTokens) ? Math.round(rawTokens) : null;
 
+  const isProvisionalMl = Boolean(modelVersion && /provisional/i.test(modelVersion));
+  const rawMitrePhases = Array.isArray(raw.mitrePhases)
+    ? raw.mitrePhases
+    : Array.isArray(raw.mitre_phases)
+      ? raw.mitre_phases.map((m) => ({
+          phase: String(m.phase || 'Detection'),
+          code: String(m.code || 'T0000'),
+          title: String(m.title || 'Rule Match'),
+          detail: String(m.detail || 'Matched detection rule'),
+          color: m.color === 'critical' || m.color === 'secondary' ? m.color : ('high' as const),
+        }))
+      : [];
+
   return {
     eventId,
     alertId,
@@ -1398,7 +1468,9 @@ export function normalizeThreatAnalysisFromApi(
       (analysisState === 'completed'
         ? isRuleBasedPriority
           ? 'Rule-Based Priority Scored (Unconfirmed)'
-          : 'ML/AI Analyzed (Unconfirmed)'
+          : isProvisionalMl
+            ? 'Provisional Statistical & Rule Scored'
+            : 'ML/AI Analyzed (Unconfirmed)'
         : 'Pending Backend Analysis'),
     investigationStatus: normalizedInvestigationStatus,
     analysisState,
@@ -1410,7 +1482,9 @@ export function normalizeThreatAnalysisFromApi(
       (hasAnomalyScore
         ? isRuleBasedPriority
           ? 'Rule-Based Severity Priority Score (Not an ML model or confirmed attack)'
-          : 'ML-Derived Anomaly Score (Not a confirmed cyberattack)'
+          : isProvisionalMl
+            ? 'Provisional Cold-Start Statistical Score (Not confirmed cyberattack)'
+            : 'IsolationForest ML-Derived Anomaly Score (Not a confirmed cyberattack)'
         : 'Unavailable (Not scored by backend ML model)'),
     deviationScore: anomalyScore ?? 0,
     deviationSummary:
@@ -1418,7 +1492,7 @@ export function normalizeThreatAnalysisFromApi(
       (hasAnomalyScore && anomalyScore !== null
         ? isRuleBasedPriority
           ? `Rule-based severity priority (${anomalyScore}/100) from ${severity} severity — not an ML anomaly or confirmed attack`
-          : `ML-derived statistical deviation (${anomalyScore}/100) — does not confirm an attack on its own`
+          : `Statistical anomaly deviation (${anomalyScore}/100 · ${modelVersion ?? 'ML'}) — analyst verification required`
         : 'No ML anomaly score returned by backend'),
     hypothesisTitle:
       (typeof raw.hypothesisTitle === 'string' && raw.hypothesisTitle.trim()) || eventType,
@@ -1432,6 +1506,12 @@ export function normalizeThreatAnalysisFromApi(
         raw.isAiGenerated ??
         (!isRuleBasedPriority && narrativeParagraphs.length > 0)
     ),
+    aiProvider: typeof raw.ai_provider === 'string' ? raw.ai_provider : null,
+    providerStatus: typeof raw.provider_status === 'string' ? raw.provider_status : null,
+    detectionRules: Array.isArray(raw.detection_rules) ? raw.detection_rules.map(String) : null,
+    correlatedEventIds: Array.isArray(raw.correlated_event_ids)
+      ? raw.correlated_event_ids.map(String)
+      : null,
     dataOrigin: 'backend',
     modelName: modelVersion ?? 'Unavailable',
     modelVersion,
@@ -1449,7 +1529,7 @@ export function normalizeThreatAnalysisFromApi(
     playbookActions,
     telemetryRows: rawTelemetry,
     blastRadiusNodes: raw.blastRadiusNodes ?? null,
-    mitrePhases: Array.isArray(raw.mitrePhases) ? raw.mitrePhases : [],
+    mitrePhases: rawMitrePhases,
   };
 }
 
@@ -1727,3 +1807,423 @@ export async function analyzeEvent(
     error: res.error,
   };
 }
+
+// ---------------------------------------------------------------------------
+// Authenticated RBAC, Write Operations, SOAR Queue, Audit Ledger, and ML Ops
+// ---------------------------------------------------------------------------
+
+export async function fetchAuthStatus(): Promise<ApiResult<AuthStatus | null>> {
+  const res = await fetchJsonWithTimeout<AuthStatus>('/api/auth/status');
+  if (!res.ok) {
+    return {
+      data: null,
+      dataOrigin: 'sample',
+      connectionState: res.status !== undefined ? 'connected' : 'disconnected',
+      statusCode: res.status,
+      error: res.error,
+    };
+  }
+  return {
+    data: res.data,
+    dataOrigin: 'backend',
+    connectionState: 'connected',
+    statusCode: res.status,
+  };
+}
+
+export async function bootstrapAdmin(payload: {
+  username: string;
+  password: string;
+  display_name: string;
+}): Promise<ApiResult<AuthSession | null>> {
+  const res = await fetchJsonWithTimeout<{ access_token: string; user: AuthUser }>(
+    '/api/auth/bootstrap',
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }
+  );
+  if (!res.ok) {
+    return {
+      data: null,
+      dataOrigin: 'backend',
+      connectionState: res.status !== undefined ? 'connected' : 'disconnected',
+      statusCode: res.status,
+      error: res.error,
+    };
+  }
+  const session: AuthSession = { token: res.data.access_token, user: res.data.user };
+  setAuthSession(session);
+  return {
+    data: session,
+    dataOrigin: 'backend',
+    connectionState: 'connected',
+    statusCode: res.status,
+  };
+}
+
+export async function loginUser(payload: {
+  username: string;
+  password: string;
+}): Promise<ApiResult<AuthSession | null>> {
+  const res = await fetchJsonWithTimeout<{ access_token: string; user: AuthUser }>(
+    '/api/auth/login',
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }
+  );
+  if (!res.ok) {
+    return {
+      data: null,
+      dataOrigin: 'backend',
+      connectionState: res.status !== undefined ? 'connected' : 'disconnected',
+      statusCode: res.status,
+      error: res.error,
+    };
+  }
+  const session: AuthSession = { token: res.data.access_token, user: res.data.user };
+  setAuthSession(session);
+  return {
+    data: session,
+    dataOrigin: 'backend',
+    connectionState: 'connected',
+    statusCode: res.status,
+  };
+}
+
+export async function updateAlertStatusApi(
+  alertId: string,
+  status: 'active' | 'open' | 'triaged' | 'false_positive' | 'proposal_staged'
+): Promise<ApiResult<Alert | null>> {
+  const res = await fetchJsonWithTimeout<BackendAlertPayload>(
+    `/api/alerts/${encodeURIComponent(alertId)}`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify({ status }),
+    }
+  );
+  if (!res.ok) {
+    return {
+      data: null,
+      dataOrigin: 'backend',
+      connectionState: res.status !== undefined ? 'connected' : 'disconnected',
+      statusCode: res.status,
+      error: res.error,
+    };
+  }
+  return {
+    data: normalizeAlertFromApi(res.data),
+    dataOrigin: 'backend',
+    connectionState: 'connected',
+    statusCode: res.status,
+  };
+}
+
+export async function createIncidentApi(payload: {
+  title: string;
+  description: string;
+  severity: Severity;
+  host?: string;
+  assignee?: string;
+  linked_event_id?: string;
+  linked_alert_id?: string;
+  tactics?: string[];
+  recommendation?: string;
+}): Promise<ApiResult<Incident | null>> {
+  const res = await fetchJsonWithTimeout<BackendIncidentPayload>('/api/incidents', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    return {
+      data: null,
+      dataOrigin: 'backend',
+      connectionState: res.status !== undefined ? 'connected' : 'disconnected',
+      statusCode: res.status,
+      error: res.error,
+    };
+  }
+  return {
+    data: normalizeIncidentFromApi(res.data),
+    dataOrigin: 'backend',
+    connectionState: 'connected',
+    statusCode: res.status,
+  };
+}
+
+export async function updateIncidentApi(
+  incidentId: string,
+  payload: { status?: IncidentStatus; severity?: Severity; assignee?: string }
+): Promise<ApiResult<Incident | null>> {
+  const res = await fetchJsonWithTimeout<BackendIncidentPayload>(
+    `/api/incidents/${encodeURIComponent(incidentId)}`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }
+  );
+  if (!res.ok) {
+    return {
+      data: null,
+      dataOrigin: 'backend',
+      connectionState: res.status !== undefined ? 'connected' : 'disconnected',
+      statusCode: res.status,
+      error: res.error,
+    };
+  }
+  return {
+    data: normalizeIncidentFromApi(res.data),
+    dataOrigin: 'backend',
+    connectionState: 'connected',
+    statusCode: res.status,
+  };
+}
+
+export async function addIncidentNoteApi(
+  incidentId: string,
+  content: string
+): Promise<ApiResult<IncidentNote | null>> {
+  const res = await fetchJsonWithTimeout<{
+    id: string;
+    content: string;
+    author: string;
+    timestamp: string;
+  }>(`/api/incidents/${encodeURIComponent(incidentId)}/notes`, {
+    method: 'POST',
+    body: JSON.stringify({ content }),
+  });
+  if (!res.ok) {
+    return {
+      data: null,
+      dataOrigin: 'backend',
+      connectionState: res.status !== undefined ? 'connected' : 'disconnected',
+      statusCode: res.status,
+      error: res.error,
+    };
+  }
+  return {
+    data: {
+      id: res.data.id,
+      content: res.data.content,
+      author: res.data.author,
+      timestamp: formatDisplayTimestamp(res.data.timestamp),
+      rawTimestamp: res.data.timestamp,
+    },
+    dataOrigin: 'backend',
+    connectionState: 'connected',
+    statusCode: res.status,
+  };
+}
+
+interface BackendSoarRow {
+  action_id: string;
+  action: string;
+  target: string;
+  source_ref: string;
+  requested_by: string;
+  reviewed_by?: string | null;
+  review_note?: string | null;
+  execution_mode?: string;
+  risk: 'HIGH' | 'MEDIUM' | 'LOW';
+  status: 'PENDING' | 'APPROVED_DRY_RUN' | 'EXECUTED' | 'REJECTED';
+  created_at: string;
+}
+
+function normalizeSoarItem(row: BackendSoarRow): ResponseQueueItem {
+  const statusMap: Record<BackendSoarRow['status'], ResponseQueueItem['status']> = {
+    PENDING: 'PENDING BACKEND SOAR',
+    APPROVED_DRY_RUN: 'APPROVED DRY-RUN',
+    EXECUTED: 'EXECUTED',
+    REJECTED: 'REJECTED',
+  };
+  return {
+    id: row.action_id,
+    action: row.action,
+    target: row.target,
+    sourceRef: row.source_ref,
+    requestedBy: row.requested_by,
+    timestamp: formatDisplayTimestamp(row.created_at),
+    risk: row.risk,
+    status: statusMap[row.status] ?? 'PENDING BACKEND SOAR',
+    executionMode: row.execution_mode ?? 'dry_run',
+    reviewedBy: row.reviewed_by ?? null,
+    reviewNote: row.review_note ?? null,
+    dataOrigin: 'backend',
+  };
+}
+
+export async function fetchSoarQueueApi(): Promise<ApiResult<ResponseQueueItem[]>> {
+  const res = await fetchJsonWithTimeout<BackendSoarRow[]>('/api/soar/queue');
+  if (!res.ok) {
+    return {
+      data: [],
+      dataOrigin: 'sample',
+      connectionState: res.status !== undefined ? 'connected' : 'disconnected',
+      statusCode: res.status,
+      error: res.error,
+    };
+  }
+  return {
+    data: (Array.isArray(res.data) ? res.data : []).map(normalizeSoarItem),
+    dataOrigin: 'backend',
+    connectionState: 'connected',
+    statusCode: res.status,
+  };
+}
+
+export async function createSoarProposalApi(payload: {
+  action: string;
+  target: string;
+  source_ref: string;
+  risk: 'HIGH' | 'MEDIUM' | 'LOW';
+  incident_id?: string;
+  alert_id?: string;
+}): Promise<ApiResult<ResponseQueueItem | null>> {
+  const res = await fetchJsonWithTimeout<BackendSoarRow>('/api/soar/proposals', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    return {
+      data: null,
+      dataOrigin: 'backend',
+      connectionState: res.status !== undefined ? 'connected' : 'disconnected',
+      statusCode: res.status,
+      error: res.error,
+    };
+  }
+  return {
+    data: normalizeSoarItem(res.data),
+    dataOrigin: 'backend',
+    connectionState: 'connected',
+    statusCode: res.status,
+  };
+}
+
+export async function approveSoarActionApi(
+  actionId: string,
+  note?: string
+): Promise<ApiResult<ResponseQueueItem | null>> {
+  const res = await fetchJsonWithTimeout<BackendSoarRow>(
+    `/api/soar/${encodeURIComponent(actionId)}/approve`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ note: note ?? 'Approved via TrailGuard SOC Console' }),
+    }
+  );
+  if (!res.ok) {
+    return {
+      data: null,
+      dataOrigin: 'backend',
+      connectionState: res.status !== undefined ? 'connected' : 'disconnected',
+      statusCode: res.status,
+      error: res.error,
+    };
+  }
+  return {
+    data: normalizeSoarItem(res.data),
+    dataOrigin: 'backend',
+    connectionState: 'connected',
+    statusCode: res.status,
+  };
+}
+
+export async function rejectSoarActionApi(
+  actionId: string,
+  note?: string
+): Promise<ApiResult<ResponseQueueItem | null>> {
+  const res = await fetchJsonWithTimeout<BackendSoarRow>(
+    `/api/soar/${encodeURIComponent(actionId)}/reject`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ note: note ?? 'Rejected via TrailGuard SOC Console' }),
+    }
+  );
+  if (!res.ok) {
+    return {
+      data: null,
+      dataOrigin: 'backend',
+      connectionState: res.status !== undefined ? 'connected' : 'disconnected',
+      statusCode: res.status,
+      error: res.error,
+    };
+  }
+  return {
+    data: normalizeSoarItem(res.data),
+    dataOrigin: 'backend',
+    connectionState: 'connected',
+    statusCode: res.status,
+  };
+}
+
+export async function fetchAuditLogsApi(): Promise<ApiResult<AuditEntry[]>> {
+  const res = await fetchJsonWithTimeout<
+    Array<{
+      audit_id: string;
+      timestamp: string;
+      actor: string;
+      action: string;
+      target: string;
+      outcome: 'SUCCESS' | 'QUEUED' | 'FLAGGED';
+      entry_hash: string;
+    }>
+  >('/api/audit');
+  if (!res.ok) {
+    return {
+      data: [],
+      dataOrigin: 'sample',
+      connectionState: res.status !== undefined ? 'connected' : 'disconnected',
+      statusCode: res.status,
+      error: res.error,
+    };
+  }
+  return {
+    data: (Array.isArray(res.data) ? res.data : []).map((row) => ({
+      id: row.audit_id,
+      timestamp: formatDisplayTimestamp(row.timestamp),
+      actor: row.actor,
+      action: row.action,
+      target: row.target,
+      outcome: row.outcome,
+      hash: row.entry_hash,
+      dataOrigin: 'backend',
+    })),
+    dataOrigin: 'backend',
+    connectionState: 'connected',
+    statusCode: res.status,
+  };
+}
+
+export async function trainMlModelApi(): Promise<
+  ApiResult<{ trained: boolean; model_version?: string; training_samples?: number } | null>
+> {
+  const res = await fetchJsonWithTimeout<{
+    trained: boolean;
+    model_version?: string;
+    training_samples?: number;
+  }>(
+    '/api/ml/train',
+    {
+      method: 'POST',
+      body: JSON.stringify({ include_synthetic_baseline: true }),
+    },
+    8000
+  );
+  if (!res.ok) {
+    return {
+      data: null,
+      dataOrigin: 'backend',
+      connectionState: res.status !== undefined ? 'connected' : 'disconnected',
+      statusCode: res.status,
+      error: res.error,
+    };
+  }
+  return {
+    data: res.data,
+    dataOrigin: 'backend',
+    connectionState: 'connected',
+    statusCode: res.status,
+  };
+}
+

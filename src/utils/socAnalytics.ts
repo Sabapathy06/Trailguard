@@ -413,17 +413,27 @@ export function sanitizeApiUrlForDisplay(rawUrl: string): string {
 }
 
 export function buildSystemEndpointStatuses(params: {
-  health: Pick<SystemStatus, 'connectionState' | 'database' | 'latencyMs' | 'error' | 'lastChecked'>;
+  health: Pick<
+    SystemStatus,
+    'connectionState' | 'database' | 'latencyMs' | 'error' | 'lastChecked' | 'ml' | 'ai' | 'auth'
+  >;
   alertsOk: boolean | null;
   alertsError?: string | null;
   incidentsOk: boolean | null;
   incidentsError?: string | null;
   metricsOk: boolean | null;
   metricsError?: string | null;
+  soarOk?: boolean | null;
+  auditOk?: boolean | null;
+  authAuthenticated?: boolean;
   lastSuccessfulSync?: string | null;
 }): EndpointCapabilityStatus[] {
   const isUp = params.health.connectionState === 'connected';
   const syncStamp = params.lastSuccessfulSync ?? null;
+  const mlSummary = params.health.ml
+    ? `${params.health.ml.model_version}${params.health.ml.is_provisional ? ' (provisional baseline)' : ` (${params.health.ml.training_samples} samples)`} · AI: ${params.health.ai?.provider ?? 'local'}`
+    : 'Rule-based analysis active (POST /api/events/{event_id}/analyze · severity-priority-v1; external ML/AI pending)';
+  const writeReady = isUp && params.soarOk === true;
 
   return [
     {
@@ -468,7 +478,7 @@ export function buildSystemEndpointStatuses(params: {
       detail: !isUp
         ? 'Requires active backend connection'
         : params.incidentsOk === true
-          ? 'Synced read-only incident dossiers from FastAPI backend'
+          ? 'Synced live incident dossiers, timelines, and notes from FastAPI'
           : params.incidentsError || 'Incident feed sync pending or failed',
       lastSync: isUp && params.incidentsOk ? syncStamp : null,
     },
@@ -496,7 +506,7 @@ export function buildSystemEndpointStatuses(params: {
       category: 'telemetry',
       status: isUp ? 'connected' : 'disconnected',
       detail: isUp
-        ? 'Event ingestion pipeline ready (/api/events/ingest & /wazuh)'
+        ? 'Event ingestion pipeline ready (/api/events/ingest, /wazuh & /telemetry)'
         : 'Backend offline; simulation injections run in Demo Mode only',
       lastSync: isUp ? params.health.lastChecked : null,
     },
@@ -509,18 +519,24 @@ export function buildSystemEndpointStatuses(params: {
         : params.health.database === 'error'
           ? 'unavailable'
           : 'connected',
-      detail: !isUp
-        ? 'Requires active backend connection'
-        : 'Rule-based analysis active (POST /api/events/{event_id}/analyze · severity-priority-v1; external ML/AI pending)',
+      detail: !isUp ? 'Requires active backend connection' : mlSummary,
       lastSync: isUp ? params.health.lastChecked : null,
     },
     {
       endpoint: '/api/incidents & /api/soar/*',
       method: 'POST/PATCH',
       category: 'soar',
-      status: 'unavailable',
-      detail: 'Incident creation/updates and SOAR actions require backend write APIs & auth',
-      lastSync: null,
+      status: !writeReady
+        ? 'unavailable'
+        : params.authAuthenticated
+          ? 'connected'
+          : 'disconnected',
+      detail: !writeReady
+        ? 'Incident creation/updates and SOAR actions require backend write APIs & auth'
+        : params.authAuthenticated
+          ? 'Authenticated analyst/admin write operations & dry-run SOAR active'
+          : 'Endpoints active — sign in via Analyst Session to unlock write/SOAR mutations',
+      lastSync: writeReady ? syncStamp : null,
     },
   ];
 }

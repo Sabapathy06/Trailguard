@@ -237,6 +237,44 @@ export interface SystemStatus {
     detail: string;
   }>;
   endpoints?: EndpointCapabilityStatus[];
+  ml?: {
+    model_version: string;
+    is_provisional: boolean;
+    training_samples: number;
+  };
+  ai?: {
+    configured: boolean;
+    provider: string;
+    model: string;
+  };
+  auth?: {
+    configured: boolean;
+    persistent_secret: boolean;
+  };
+}
+
+export type UserRole = 'admin' | 'analyst' | 'viewer';
+
+export interface AuthUser {
+  user_id: string;
+  username: string;
+  role: UserRole;
+  display_name: string;
+  created_at?: string;
+}
+
+export interface AuthSession {
+  token: string;
+  user: AuthUser;
+}
+
+export interface AuthStatus {
+  has_users: boolean;
+  user_count: number;
+  bootstrap_required: boolean;
+  persistent_secret: boolean;
+  read_auth_required: boolean;
+  ingest_token_required: boolean;
 }
 
 export type InvestigationAnalysisState =
@@ -269,6 +307,10 @@ export interface ThreatAnalysis {
   confidenceWeight: string;
   correlatedSensors: string;
   isAiGenerated: boolean;
+  aiProvider?: string | null;
+  providerStatus?: string | null;
+  detectionRules?: string[] | null;
+  correlatedEventIds?: string[] | null;
   dataOrigin: DataOrigin;
   modelName: string;
   modelVersion?: string | null;
@@ -326,6 +368,10 @@ export interface ResponseQueueItem {
   timestamp: string;
   risk: 'HIGH' | 'MEDIUM' | 'LOW';
   status: 'PENDING BACKEND SOAR' | 'APPROVED DRY-RUN' | 'EXECUTED' | 'REJECTED';
+  executionMode?: string;
+  reviewedBy?: string | null;
+  reviewNote?: string | null;
+  dataOrigin?: DataOrigin;
 }
 
 export interface AuditEntry {
@@ -336,6 +382,7 @@ export interface AuditEntry {
   target: string;
   outcome: 'SUCCESS' | 'QUEUED' | 'FLAGGED';
   hash: string;
+  dataOrigin?: DataOrigin;
 }
 
 export interface ToastNotice {

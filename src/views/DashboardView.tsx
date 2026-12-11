@@ -211,6 +211,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   });
 
   const handleRefresh = () => {
+    if (isLoading || refreshing) return;
     setRefreshing(true);
     onRefreshTelemetry();
     setTimeout(() => setRefreshing(false), 550);
@@ -292,7 +293,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           <button
             type="button"
             onClick={handleRefresh}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-surface-card border border-border-subtle hover:bg-surface-hover text-text-secondary hover:text-text-primary transition-all duration-150 shrink-0 whitespace-nowrap"
+            disabled={isLoading || refreshing}
+            aria-busy={isLoading || refreshing}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-surface-card border border-border-subtle hover:bg-surface-hover text-text-secondary hover:text-text-primary transition-all duration-150 shrink-0 whitespace-nowrap disabled:opacity-60 disabled:cursor-not-allowed"
           >
             <span
               className={`material-symbols-outlined text-[16px] transition-transform duration-500 ${
@@ -301,7 +304,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             >
               sync
             </span>
-            <span className="font-mono text-[11px]">Refresh</span>
+            <span className="font-mono text-[11px]">
+              {isLoading || refreshing ? 'Refreshing...' : 'Refresh'}
+            </span>
           </button>
         </div>
       </div>

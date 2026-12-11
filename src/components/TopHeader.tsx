@@ -1,16 +1,18 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { AlertEvent, DataOrigin, Incident, NavSection, SystemStatus } from '../types/soc';
+import { AlertEvent, AuthSession, DataOrigin, Incident, NavSection, SystemStatus } from '../types/soc';
 
 interface TopHeaderProps {
   activeSection: NavSection;
   systemStatus: SystemStatus;
   dataOrigin: DataOrigin;
+  authSession?: AuthSession | null;
   theme: 'dark' | 'light';
   onToggleTheme: () => void;
   alerts: AlertEvent[];
   incidents: Incident[];
   onOpenMenu: () => void;
   onNavigate: (section: NavSection) => void;
+  onOpenAuth?: () => void;
   onInspectAlert: (alertId: string) => void;
   onSelectIncident: (incidentId: string) => void;
   onSelectHost: (hostname: string) => void;
@@ -130,12 +132,14 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
   activeSection,
   systemStatus,
   dataOrigin,
+  authSession = null,
   theme,
   onToggleTheme,
   alerts,
   incidents,
   onOpenMenu,
   onNavigate,
+  onOpenAuth,
   onInspectAlert,
   onSelectIncident,
   onSelectHost,
@@ -144,10 +148,32 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
   const [query, setQuery] = useState('');
   const [searchFocused, setSearchFocused] = useState(false);
   const [activeIndex, setActiveIndex] = useState(0);
+  const [headerViewport, setHeaderViewport] = useState<'mobile' | 'tablet' | 'desktop'>(() => {
+    if (typeof window === 'undefined') return 'desktop';
+    if (window.innerWidth < 640) return 'mobile';
+    if (window.innerWidth < 1280) return 'tablet';
+    return 'desktop';
+  });
 
   const searchContainerRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const notifContainerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const syncViewportTier = () => {
+      if (window.innerWidth < 640) {
+        setHeaderViewport('mobile');
+      } else if (window.innerWidth < 1280) {
+        setHeaderViewport('tablet');
+      } else {
+        setHeaderViewport('desktop');
+      }
+    };
+    syncViewportTier();
+    window.addEventListener('resize', syncViewportTier);
+    return () => window.removeEventListener('resize', syncViewportTier);
+  }, []);
 
   const criticalAlerts = alerts.filter(
     (a) => a.severity === 'critical' || a.severity === 'high'
@@ -241,7 +267,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
           <span className="material-symbols-outlined text-[20px]">menu</span>
         </button>
 
-        <div className="hidden md:flex items-center gap-2 font-mono text-[13px] text-text-muted whitespace-nowrap">
+        <div className="hidden xl:flex items-center gap-2 font-mono text-[13px] text-text-muted whitespace-nowrap">
           <button
             type="button"
             onClick={() => onNavigate('dashboard')}
@@ -274,8 +300,16 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
               setSearchFocused(true);
             }}
             onKeyDown={handleSearchKeyDown}
-            placeholder="Search alerts (EVT-), incidents (INC-), or hostnames..."
-            className="w-full pl-9 pr-16 py-2 rounded-lg bg-surface-card border border-border-subtle text-[12px] text-text-primary placeholder:text-text-muted focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary/40 transition-all"
+            placeholder={
+              headerViewport === 'mobile'
+                ? 'Search EVT-, INC-...'
+                : headerViewport === 'tablet'
+                  ? 'Search alerts (EVT-), incidents, hosts...'
+                  : 'Search alerts (EVT-), incidents (INC-), or hostnames...'
+            }
+            className={`w-full pl-9 ${
+              query ? 'pr-9' : 'pr-3 xl:pr-14'
+            } py-2 rounded-lg bg-surface-card border border-border-subtle text-[12px] text-text-primary placeholder:text-text-muted focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary/40 transition-all`}
           />
           {query ? (
             <button
@@ -290,7 +324,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
               <span className="material-symbols-outlined text-[16px]">close</span>
             </button>
           ) : (
-            <kbd className="hidden sm:inline-flex items-center px-1.5 py-0.5 rounded bg-surface-container-low border border-border-subtle font-mono text-[10px] text-text-muted absolute right-2.5 pointer-events-none">
+            <kbd className="hidden xl:inline-flex items-center px-1.5 py-0.5 rounded bg-surface-container-low border border-border-subtle font-mono text-[10px] text-text-muted absolute right-2.5 pointer-events-none">
               ⌘K
             </kbd>
           )}
@@ -578,9 +612,29 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
           </div>
         )}
 
+        {systemStatus.connectionState === 'connected' && onOpenAuth && (
+          <button
+            type="button"
+            onClick={onOpenAuth}
+            aria-label={authSession ? `Signed in as ${authSession.user.username}` : 'Analyst Sign In'}
+            className={`hidden md:flex items-center gap-1.5 px-2.5 py-1 rounded-lg border font-mono text-[11px] transition-colors whitespace-nowrap shrink-0 ${
+              authSession
+                ? 'bg-status-operational/10 border-status-operational/30 text-status-operational'
+                : 'bg-surface-card border-border-subtle text-text-secondary hover:text-primary'
+            }`}
+          >
+            <span className="material-symbols-outlined text-[15px]">
+              {authSession ? 'verified_user' : 'login'}
+            </span>
+            <span>
+              {authSession ? `${authSession.user.username} (${authSession.user.role})` : 'Sign In'}
+            </span>
+          </button>
+        )}
+
         <button
           type="button"
-          onClick={() => onNavigate('settings')}
+          onClick={() => (onOpenAuth && systemStatus.connectionState === 'connected' ? onOpenAuth() : onNavigate('settings'))}
           aria-label="Analyst Profile"
           className="w-8 h-8 rounded-full bg-primary flex items-center justify-center hover:bg-primary-fixed transition-colors shrink-0"
         >

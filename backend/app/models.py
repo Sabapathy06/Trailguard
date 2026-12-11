@@ -1,10 +1,13 @@
 from datetime import datetime, timezone
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 Severity = Literal["low", "medium", "high", "critical"]
 SourceTool = Literal["Wazuh", "Sysmon", "Suricata"]
+UserRole = Literal["admin", "analyst", "viewer"]
+IncidentStatusType = Literal["open", "investigating", "pending", "resolved"]
+AlertStatusType = Literal["active", "open", "triaged", "false_positive", "proposal_staged"]
 
 
 class SecurityEvent(BaseModel):
@@ -111,7 +114,7 @@ class WazuhAlertInput(BaseModel):
 
 
 class Alert(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
+    model_config = ConfigDict(from_attributes=True, populate_by_name=True)
 
     alert_id: str
     event_id: str
@@ -121,6 +124,48 @@ class Alert(BaseModel):
     status: str
     created_at: datetime
     is_simulated: bool = Field(default=False, serialization_alias="isSimulated")
+    host: str | None = None
+    source_tool: str | None = None
+    event_type: str | None = None
+    raw_reference: str | None = None
+    anomaly_score: int | None = None
+    model_version: str | None = None
+    investigation_status: str | None = None
+    ai_explanation: str | None = None
+    recommended_steps: list[str] | None = None
+    detection_rules: list[str] | None = None
+
+
+class AlertUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    status: AlertStatusType
+
+
+class IncidentTimelineEntry(BaseModel):
+    timestamp: str
+    title: str
+    badge: str
+    severity: str
+    description: str
+
+
+class IncidentNoteModel(BaseModel):
+    id: str
+    content: str
+    author: str
+    timestamp: str
+
+
+class IncidentSignalModel(BaseModel):
+    eventId: str
+    timestamp: str
+    host: str
+    sourceTool: str
+    sourceColor: Literal["secondary", "primary", "critical"] = "primary"
+    classification: str
+    severity: Literal["CRIT", "HIGH", "MED", "LOW"]
+    rawReference: str
 
 
 class Incident(BaseModel):
@@ -133,6 +178,55 @@ class Incident(BaseModel):
     status: str
     created_at: datetime
     updated_at: datetime
+    host: str | None = None
+    assignee: str | None = None
+    linked_event_id: str | None = None
+    linked_alert_id: str | None = None
+    tactics: list[str] = Field(default_factory=list)
+    recommendation: str | None = None
+    investigation_status: str | None = None
+    anomaly_score: int | None = None
+    timeline: list[IncidentTimelineEntry] = Field(default_factory=list)
+    notes: list[IncidentNoteModel] = Field(default_factory=list)
+    signals: list[IncidentSignalModel] = Field(default_factory=list)
+
+
+class IncidentCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    title: str = Field(min_length=3, max_length=255)
+    description: str = Field(min_length=3, max_length=4000)
+    severity: Severity
+    host: str | None = Field(default=None, max_length=255)
+    assignee: str | None = Field(default="Unassigned", max_length=120)
+    linked_event_id: str | None = Field(default=None, max_length=100)
+    linked_alert_id: str | None = Field(default=None, max_length=100)
+    tactics: list[str] = Field(default_factory=list)
+    recommendation: str | None = Field(default=None, max_length=1000)
+
+
+class IncidentUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    status: IncidentStatusType | None = None
+    severity: Severity | None = None
+    assignee: str | None = Field(default=None, max_length=120)
+    investigation_status: str | None = Field(default=None, max_length=100)
+    recommendation: str | None = Field(default=None, max_length=1000)
+
+
+class IncidentNoteCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    content: str = Field(min_length=1, max_length=2000)
+
+    @field_validator("content")
+    @classmethod
+    def not_blank(cls, v: str) -> str:
+        c = v.strip()
+        if not c:
+            raise ValueError("Note content must not be blank")
+        return c
 
 
 IncidentStatus = Literal["open", "investigating", "resolved"]
@@ -210,6 +304,8 @@ class IncidentDetail(Incident):
 class WazuhIngestionResult(BaseModel):
     event: SecurityEvent
     alert: Alert
+    correlated_incident_id: str | None = None
+    anomaly_score: int | None = None
 
 
 class EventAnalysis(BaseModel):
@@ -221,3 +317,99 @@ class EventAnalysis(BaseModel):
     explanation: str
     recommendations: list[str]
     analyzed_at: datetime
+    is_ai_generated: bool = False
+    ai_provider: str = "local-evidence-synthesis"
+    provider_status: str = "unconfigured"
+    correlated_event_ids: list[str] = Field(default_factory=list)
+    detection_rules: list[str] = Field(default_factory=list)
+    mitre_phases: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class SoarProposalCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    action: str = Field(min_length=3, max_length=200)
+    target: str = Field(min_length=1, max_length=255)
+    source_ref: str = Field(min_length=1, max_length=255)
+    risk: Literal["HIGH", "MEDIUM", "LOW"] = "MEDIUM"
+    incident_id: str | None = Field(default=None, max_length=100)
+    alert_id: str | None = Field(default=None, max_length=100)
+
+
+class SoarDecision(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    note: str | None = Field(default=None, max_length=500)
+
+
+class SoarAction(BaseModel):
+    action_id: str
+    action: str
+    target: str
+    source_ref: str
+    incident_id: str | None = None
+    alert_id: str | None = None
+    risk: Literal["HIGH", "MEDIUM", "LOW"]
+    execution_mode: str
+    status: Literal["PENDING", "APPROVED_DRY_RUN", "EXECUTED", "REJECTED"]
+    requested_by: str
+    reviewed_by: str | None = None
+    review_note: str | None = None
+    created_at: datetime
+    updated_at: datetime
+
+
+class AuditLogEntry(BaseModel):
+    audit_id: str
+    timestamp: datetime
+    actor: str
+    action: str
+    target: str
+    outcome: Literal["SUCCESS", "QUEUED", "FLAGGED"]
+    entry_hash: str
+    details: dict[str, Any] | None = None
+
+
+class AuthBootstrapRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    username: str = Field(min_length=3, max_length=64)
+    password: str = Field(min_length=8, max_length=128)
+    display_name: str = Field(default="SOC Lead Admin", min_length=2, max_length=100)
+
+
+class AuthLoginRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    username: str = Field(min_length=1, max_length=64)
+    password: str = Field(min_length=1, max_length=128)
+
+
+class AuthUserCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    username: str = Field(min_length=3, max_length=64)
+    password: str = Field(min_length=8, max_length=128)
+    role: UserRole
+    display_name: str = Field(min_length=2, max_length=100)
+
+
+class AuthUserPublic(BaseModel):
+    user_id: str
+    username: str
+    role: UserRole
+    display_name: str
+    created_at: datetime
+
+
+class AuthTokenResponse(BaseModel):
+    access_token: str
+    token_type: Literal["bearer"] = "bearer"
+    expires_in_seconds: int
+    user: AuthUserPublic
+
+
+class MlTrainRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    include_synthetic_baseline: bool = True

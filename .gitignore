@@ -7,3 +7,11 @@ backend/data/
 *.log
 .env*
 !.env.example
+.venv/
+__pycache__/
+*.py[cod]
+backend/data/*.db
+backend/data/*.db-*
+backend/data/models/*.pkl
+backend/data/models/*.json
+

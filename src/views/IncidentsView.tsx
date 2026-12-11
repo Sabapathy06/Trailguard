@@ -14,12 +14,16 @@ interface IncidentsViewProps {
     primaryHost: string;
     severity: Severity;
     tactic: string;
+    description?: string;
   }) => void;
   onUpdateIncidentStatus: (id: string, status: IncidentStatus) => void;
+  onAddNote?: (incidentId: string, content: string) => Promise<void> | void;
   onDispatchPlaybook: (incident: Incident) => void;
   onQueueIsolation: (incident: Incident) => void;
   onInspectInAi: (alertId: string) => void;
   onRefreshIncidents: () => void;
+  canMutateBackend?: boolean;
+  onOpenAuth?: () => void;
   onToast: (message: string, tone?: 'primary' | 'warning' | 'critical' | 'info') => void;
 }
 
@@ -35,10 +39,13 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
   onSelectIncident,
   onCreateIncident,
   onUpdateIncidentStatus,
+  onAddNote,
   onDispatchPlaybook,
   onQueueIsolation,
   onInspectInAi,
   onRefreshIncidents,
+  canMutateBackend = false,
+  onOpenAuth,
   onToast,
 }) => {
   const [statusFilter, setStatusFilter] = useState<'all' | IncidentStatus>('all');
@@ -53,6 +60,9 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
   const [newHost, setNewHost] = useState('prod-k8s-worker-11.corp');
   const [newSeverity, setNewSeverity] = useState<Severity>('high');
   const [newTactic, setNewTactic] = useState('TA0006 Credential Access');
+  const [newDescription, setNewDescription] = useState('');
+  const [noteDraft, setNoteDraft] = useState('');
+  const [postingNote, setPostingNote] = useState(false);
 
   const filteredIncidents = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -97,13 +107,15 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
       primaryHost: newHost.trim() || 'unassigned-host.corp',
       severity: newSeverity,
       tactic: newTactic,
+      description: newDescription.trim() || undefined,
     });
     setNewTitle('');
+    setNewDescription('');
     setShowCreateModal(false);
   };
 
   const isBackendConnected = systemStatus.connectionState === 'connected';
-  const isReadOnlyBackend = isBackendConnected;
+  const isReadOnlyBackend = isBackendConnected && !canMutateBackend;
 
   const counts = {
     all: incidents.length,
@@ -143,31 +155,44 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
             />
             <span className="font-mono text-[11px] text-text-secondary">
               {dataOrigin === 'backend' && isBackendConnected
-                ? 'Live FastAPI Incidents (Read-Only)'
+                ? canMutateBackend
+                  ? 'Live FastAPI Incidents (Authenticated)'
+                  : 'Live FastAPI Incidents (Sign In to Mutate)'
                 : 'Disconnected · Demo Dossiers (Not Live)'}
             </span>
           </div>
           <button
             type="button"
-            disabled={isReadOnlyBackend}
             title={
               isReadOnlyBackend
-                ? 'Read-Only Backend Mode: POST /api/incidents and analyst authorization are not implemented in the FastAPI backend.'
-                : 'Create a local Demo Mode incident dossier'
+                ? 'Sign in with an Analyst or Admin session to create live incidents.'
+                : isBackendConnected
+                  ? 'Create a persistent FastAPI incident dossier'
+                  : 'Create a local Demo Mode incident dossier'
             }
             onClick={() => {
-              if (!isReadOnlyBackend) setShowCreateModal(true);
+              if (isReadOnlyBackend) {
+                onOpenAuth?.();
+              } else {
+                setShowCreateModal(true);
+              }
             }}
             className={`flex items-center gap-1.5 px-3 py-2 text-[12px] font-semibold rounded-lg transition-all whitespace-nowrap ${
               isReadOnlyBackend
-                ? 'bg-surface-container text-text-muted border border-border-subtle cursor-not-allowed opacity-60'
+                ? 'bg-surface-container text-primary border border-primary/40 hover:bg-surface-hover'
                 : 'bg-primary text-on-primary shadow-[0_0_12px_rgba(70,239,207,0.2)] hover:bg-secondary'
             }`}
           >
             <span className="material-symbols-outlined text-[18px]">
-              {isReadOnlyBackend ? 'lock' : 'add_moderator'}
+              {isReadOnlyBackend ? 'login' : 'add_moderator'}
             </span>
-            <span>{isReadOnlyBackend ? 'Create Incident (Read-Only)' : 'Create Manual Incident'}</span>
+            <span>
+              {isReadOnlyBackend
+                ? 'Sign In to Create Incident'
+                : isBackendConnected
+                  ? 'Create Live Incident'
+                  : 'Create Manual Incident'}
+            </span>
           </button>
         </div>
       </div>
@@ -802,9 +827,9 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
                   <span className="font-mono text-[11px] text-text-muted">
                     {activeIncident.dataOrigin === 'sample'
                       ? 'Demo Sample Notes'
-                      : activeIncident.notesSupported
-                        ? 'Backend Analyst Notes (Read-Only)'
-                        : 'Backend notes unavailable'}
+                      : canMutateBackend
+                        ? 'Persistent FastAPI Analyst Notes'
+                        : 'Backend Analyst Notes (Sign In to Post)'}
                   </span>
                 </div>
 
@@ -835,10 +860,61 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
                   </div>
                 ) : (
                   <p className="font-mono text-[11px] text-text-muted py-1">
-                    {activeIncident.dataOrigin === 'backend' && !activeIncident.notesSupported
-                      ? 'Investigation notes unavailable — current backend /api/incidents does not expose or persist analyst notes.'
-                      : 'No investigation notes attached to this incident yet.'}
+                    No investigation notes attached to this incident yet.
                   </p>
+                )}
+
+                {onAddNote && (
+                  <div className="mt-3 pt-3 border-t border-border-subtle/50">
+                    {isReadOnlyBackend ? (
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <span className="font-mono text-[11px] text-text-muted">
+                          Sign in as an Analyst or Admin to append persistent investigation notes.
+                        </span>
+                        {onOpenAuth && (
+                          <button
+                            type="button"
+                            onClick={onOpenAuth}
+                            className="px-2.5 py-1 rounded bg-primary text-on-primary font-mono text-[11px] font-semibold hover:bg-secondary transition-colors"
+                          >
+                            Sign In to Post Note
+                          </button>
+                        )}
+                      </div>
+                    ) : (
+                      <form
+                        onSubmit={async (e) => {
+                          e.preventDefault();
+                          const trimmed = noteDraft.trim();
+                          if (!trimmed) return;
+                          setPostingNote(true);
+                          try {
+                            await onAddNote(activeIncident.id, trimmed);
+                            setNoteDraft('');
+                          } finally {
+                            setPostingNote(false);
+                          }
+                        }}
+                        className="flex flex-col sm:flex-row gap-2"
+                      >
+                        <input
+                          type="text"
+                          aria-label="Add investigation note"
+                          value={noteDraft}
+                          onChange={(e) => setNoteDraft(e.target.value)}
+                          placeholder="Record forensic observation, IOC confirmation, or handoff note..."
+                          className="flex-1 px-3 py-2 rounded-lg bg-surface-container-low text-text-primary text-[12px] border border-border-subtle focus:outline-none focus:border-primary"
+                        />
+                        <button
+                          type="submit"
+                          disabled={postingNote || !noteDraft.trim()}
+                          className="px-3.5 py-2 rounded-lg bg-primary text-on-primary font-mono text-[11px] font-semibold hover:bg-secondary transition-colors disabled:opacity-50 whitespace-nowrap"
+                        >
+                          {postingNote ? 'Posting...' : 'Post Note'}
+                        </button>
+                      </form>
+                    )}
+                  </div>
                 )}
               </div>
 
@@ -946,18 +1022,32 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
                   <div className="flex flex-col">
                     <span className="font-mono text-[11px] text-text-primary font-semibold">
                       {isReadOnlyBackend
-                        ? 'Read-Only Backend Mode (Mutations Disabled)'
-                        : 'SOAR Proposal Staging Gate (Demo Mode)'}
+                        ? 'Analyst Sign-In Required for Mutations'
+                        : isBackendConnected
+                          ? 'Authenticated Live Incident & SOAR Dry-Run Gate'
+                          : 'SOAR Proposal Staging Gate (Demo Mode)'}
                     </span>
                     <span className="text-[11px] text-text-muted">
                       {isReadOnlyBackend
-                        ? 'Incident status updates, playbook execution, and host isolation require backend POST/PATCH endpoints & analyst auth.'
-                        : 'No live host blocking runs in-browser; demo proposals stage locally in Response Queue.'}
+                        ? 'Sign in with an Analyst or Admin account to update incident status or stage SOAR containment dry-runs.'
+                        : isBackendConnected
+                          ? 'Incident status patches persist to SQLite; containment actions stage safely as dry-run proposals in /api/soar/queue.'
+                          : 'No live host blocking runs in-browser; demo proposals stage locally in Response Queue.'}
                     </span>
                   </div>
                 </div>
 
                 <div className="flex items-center gap-2 flex-wrap">
+                  {isReadOnlyBackend && onOpenAuth && (
+                    <button
+                      type="button"
+                      onClick={onOpenAuth}
+                      className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-primary text-on-primary text-[12px] font-semibold hover:bg-secondary transition-colors whitespace-nowrap"
+                    >
+                      <span className="material-symbols-outlined text-[16px]">login</span>
+                      <span>Sign In to Triage</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     disabled={isReadOnlyBackend}
@@ -1196,6 +1286,19 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
                   value={newTactic}
                   onChange={(e) => setNewTactic(e.target.value)}
                   className="px-3 py-2 rounded-lg bg-surface-container-low text-text-primary font-mono text-[12px] border border-border-subtle focus:outline-none focus:border-primary"
+                />
+              </label>
+
+              <label className="flex flex-col gap-1">
+                <span className="font-mono text-[11px] text-text-secondary">
+                  Details / Context (Optional)
+                </span>
+                <textarea
+                  rows={2}
+                  value={newDescription}
+                  onChange={(e) => setNewDescription(e.target.value)}
+                  placeholder="Initial triage summary or affected service details..."
+                  className="px-3 py-2 rounded-lg bg-surface-container-low text-text-primary text-[12px] border border-border-subtle focus:outline-none focus:border-primary resize-none"
                 />
               </label>
             </div>

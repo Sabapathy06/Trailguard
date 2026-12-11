@@ -31,6 +31,8 @@ interface AlertsViewProps {
   onInspectAlert: (alertId: string) => void;
   onQuickAction: (alertId: string, action: 'isolate' | 'revoke' | 'false_positive') => void;
   onRetry?: () => void;
+  canMutateBackend?: boolean;
+  onOpenAuth?: () => void;
   onToast: (message: string, tone?: 'primary' | 'warning' | 'critical' | 'info') => void;
 }
 
@@ -49,6 +51,8 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
   onInspectAlert,
   onQuickAction,
   onRetry,
+  canMutateBackend = false,
+  onOpenAuth,
   onToast,
 }) => {
   const [activeTab, setActiveTab] = useState<AlertTab>('all');
@@ -1211,21 +1215,32 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
                                     <span className="font-mono text-[10px] font-semibold tracking-wider text-text-muted uppercase">
                                       Investigation Actions
                                     </span>
-                                    {row.dataOrigin === 'backend' ? (
+                                    {row.dataOrigin === 'backend' && !canMutateBackend ? (
                                       <div className="p-3 rounded bg-surface-container-low border border-border-subtle/50 flex flex-col gap-2">
                                         <div className="flex items-center gap-1.5 font-mono text-[10px] font-semibold text-severity-medium uppercase">
                                           <span className="material-symbols-outlined text-[15px]">
                                             lock
                                           </span>
-                                          <span>Read-Only Backend Mode</span>
+                                          <span>Analyst Sign-In Required</span>
                                         </div>
                                         <p className="text-[11px] text-text-secondary leading-relaxed">
-                                          Containment & status mutation actions are disabled because the FastAPI backend does not yet expose alert status persistence (`PATCH /api/alerts`) or analyst authorization.
+                                          Sign in with an Analyst or Admin session to update alert status or stage dry-run SOAR containment proposals.
                                         </p>
+                                        {onOpenAuth && (
+                                          <button
+                                            type="button"
+                                            onClick={onOpenAuth}
+                                            className="mt-1 px-2.5 py-1.5 rounded bg-primary text-on-primary font-mono text-[11px] font-semibold hover:bg-secondary transition-colors self-start"
+                                          >
+                                            Sign In to Triage
+                                          </button>
+                                        )}
                                       </div>
                                     ) : (
                                       <p className="text-[12px] text-text-muted">
-                                        Demo local triage staging (not connected to live SOAR):
+                                        {row.dataOrigin === 'backend'
+                                          ? 'Authenticated FastAPI triage & dry-run SOAR staging:'
+                                          : 'Demo local triage staging (not connected to live SOAR):'}
                                       </p>
                                     )}
                                   </div>
@@ -1245,20 +1260,22 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
                                       <span className="font-mono text-[10px]">VIEW</span>
                                     </button>
 
-                                    {row.dataOrigin === 'sample' && (
+                                    {(row.dataOrigin === 'sample' || canMutateBackend) && (
                                       <>
                                         <button
                                           type="button"
                                           onClick={() => onQuickAction(row.event_id, 'isolate')}
-                                          className="w-full py-2 px-3 bg-error-container text-on-error-container rounded text-[12px] font-semibold hover:bg-severity-critical hover:text-text-primary transition-colors flex items-center justify-between"
+                                          className="w-full py-2 px-3 bg-error-container text-on-error-container rounded text-[12px] font-semibold hover:bg-severity-critical hover:text-text-primary transition-colors flex items-center justify-between gap-2"
                                         >
-                                          <span className="flex items-center gap-1.5">
-                                            <span className="material-symbols-outlined text-[16px]">
+                                          <span className="flex items-center gap-1.5 min-w-0 flex-1">
+                                            <span className="material-symbols-outlined text-[16px] shrink-0">
                                               block
                                             </span>
-                                            <span>Stage Isolation: {row.hostKey}</span>
+                                            <span className="truncate">Stage Isolation: {row.hostKey}</span>
                                           </span>
-                                          <span className="font-mono text-[10px]">DEMO</span>
+                                          <span className="font-mono text-[10px] shrink-0 whitespace-nowrap ml-1">
+                                            {row.dataOrigin === 'backend' ? 'DRY-RUN' : 'DEMO'}
+                                          </span>
                                         </button>
                                         <button
                                           type="button"

@@ -16,18 +16,32 @@ import {
 } from '../src/utils/socAnalytics';
 import { buildGlobalSearchResults } from '../src/components/TopHeader';
 import {
+  addIncidentNoteApi,
   analyzeEvent,
+  approveSoarActionApi,
+  bootstrapAdmin,
   checkHealth,
+  clearAuthSession,
+  createIncidentApi,
+  createSoarProposalApi,
   fetchAlerts,
+  fetchAuditLogsApi,
+  fetchAuthStatus,
   fetchIncidents,
   fetchMetrics,
+  fetchSoarQueueApi,
+  getAuthSession,
   ingestEvent,
   ingestLiveEventAndRefresh,
+  loginUser,
   normalizeAlertFromApi,
   normalizeIncidentFromApi,
   normalizeMetricsFromApi,
   normalizeThreatAnalysisFromApi,
   setRuntimeApiBaseUrl,
+  trainMlModelApi,
+  updateAlertStatusApi,
+  updateIncidentApi,
 } from '../src/services/trailguardApi';
 
 test('filterAlertsByTimeRange filters alerts by 1h, 24h, and 7d correctly', () => {
@@ -1452,6 +1466,303 @@ test('Day 6 QA: buildGlobalSearchResults excludes synthetic Unattributed host an
   const unavailableResults = buildGlobalSearchResults('Unavailable', [liveAlert], [liveInc]);
   assert.equal(unavailableResults.hosts.length, 0);
 });
+
+test('Day 7 Full-Stack: RBAC session bootstrap/login injects Bearer token cleanly and supports SOAR dry-run, notes, audit & ML train', async () => {
+  const seenAuthHeaders: string[] = [];
+
+  const server = http.createServer((req, res) => {
+    const url = req.url || '/';
+    const authHeader = req.headers.authorization || '';
+    seenAuthHeaders.push(`${req.method} ${url} :: ${authHeader}`);
+    res.setHeader('Content-Type', 'application/json');
+
+    if (url === '/api/auth/status' && req.method === 'GET') {
+      res.writeHead(200);
+      res.end(JSON.stringify({ bootstrap_required: true, user_count: 0 }));
+      return;
+    }
+    if (url === '/api/auth/bootstrap' && req.method === 'POST') {
+      res.writeHead(201);
+      res.end(
+        JSON.stringify({
+          access_token: 'tg-mem-token-123',
+          user: {
+            user_id: 'USR-1',
+            username: 'admin',
+            display_name: 'SOC Lead Admin',
+            role: 'admin',
+          },
+        })
+      );
+      return;
+    }
+    if (url === '/api/auth/login' && req.method === 'POST') {
+      res.writeHead(200);
+      res.end(
+        JSON.stringify({
+          access_token: 'tg-mem-token-456',
+          user: {
+            user_id: 'USR-2',
+            username: 'analyst1',
+            display_name: 'Tier 1 Analyst',
+            role: 'analyst',
+          },
+        })
+      );
+      return;
+    }
+    if (authHeader !== 'Bearer tg-mem-token-123' && authHeader !== 'Bearer tg-mem-token-456') {
+      res.writeHead(401);
+      res.end(JSON.stringify({ error: { code: 'unauthorized', message: 'Bearer token required' } }));
+      return;
+    }
+    if (url === '/api/alerts/ALT-1' && req.method === 'PATCH') {
+      res.writeHead(200);
+      res.end(
+        JSON.stringify({
+          alert_id: 'ALT-1',
+          event_id: 'EVT-1',
+          severity: 'high',
+          title: 'Cred Dump',
+          description: 'Triaged',
+          status: 'triaged',
+          created_at: '2026-01-15T15:00:00Z',
+        })
+      );
+      return;
+    }
+    if (url === '/api/incidents' && req.method === 'POST') {
+      res.writeHead(201);
+      res.end(
+        JSON.stringify({
+          incident_id: 'INC-700',
+          title: 'Escalated Incident',
+          description: 'Created from SOC',
+          severity: 'critical',
+          status: 'open',
+          host: 'prod-db-01',
+          created_at: '2026-01-15T15:00:00Z',
+          updated_at: '2026-01-15T15:00:00Z',
+        })
+      );
+      return;
+    }
+    if (url === '/api/incidents/INC-700' && req.method === 'PATCH') {
+      res.writeHead(200);
+      res.end(
+        JSON.stringify({
+          incident_id: 'INC-700',
+          title: 'Escalated Incident',
+          description: 'Created from SOC',
+          severity: 'critical',
+          status: 'resolved',
+          host: 'prod-db-01',
+          created_at: '2026-01-15T15:00:00Z',
+          updated_at: '2026-01-15T15:05:00Z',
+        })
+      );
+      return;
+    }
+    if (url === '/api/incidents/INC-700/notes' && req.method === 'POST') {
+      res.writeHead(201);
+      res.end(
+        JSON.stringify({
+          id: 'NOTE-1',
+          content: 'Verified process tree isolation.',
+          author: 'SOC Lead Admin',
+          timestamp: '2026-01-15T15:06:00Z',
+        })
+      );
+      return;
+    }
+    if (url === '/api/soar/proposals' && req.method === 'POST') {
+      res.writeHead(201);
+      res.end(
+        JSON.stringify({
+          action_id: 'SOAR-901',
+          action: 'Isolate prod-db-01',
+          target: 'prod-db-01',
+          source_ref: 'INC-700',
+          requested_by: 'admin',
+          execution_mode: 'dry_run',
+          risk: 'HIGH',
+          status: 'PENDING',
+          created_at: '2026-01-15T15:07:00Z',
+        })
+      );
+      return;
+    }
+    if (url === '/api/soar/SOAR-901/approve' && req.method === 'POST') {
+      res.writeHead(200);
+      res.end(
+        JSON.stringify({
+          action_id: 'SOAR-901',
+          action: 'Isolate prod-db-01',
+          target: 'prod-db-01',
+          source_ref: 'INC-700',
+          requested_by: 'admin',
+          reviewed_by: 'admin',
+          execution_mode: 'dry_run',
+          risk: 'HIGH',
+          status: 'APPROVED_DRY_RUN',
+          created_at: '2026-01-15T15:07:00Z',
+        })
+      );
+      return;
+    }
+    if (url === '/api/soar/queue' && req.method === 'GET') {
+      res.writeHead(200);
+      res.end(
+        JSON.stringify([
+          {
+            action_id: 'SOAR-901',
+            action: 'Isolate prod-db-01',
+            target: 'prod-db-01',
+            source_ref: 'INC-700',
+            requested_by: 'admin',
+            reviewed_by: 'admin',
+            execution_mode: 'dry_run',
+            risk: 'HIGH',
+            status: 'APPROVED_DRY_RUN',
+            created_at: '2026-01-15T15:07:00Z',
+          },
+        ])
+      );
+      return;
+    }
+    if (url === '/api/audit' && req.method === 'GET') {
+      res.writeHead(200);
+      res.end(
+        JSON.stringify([
+          {
+            audit_id: 'AUD-1',
+            timestamp: '2026-01-15T15:08:00Z',
+            actor: 'admin',
+            action: 'soar_approved_dry_run',
+            target: 'SOAR-901',
+            outcome: 'SUCCESS',
+            entry_hash: 'abcd1234',
+          },
+        ])
+      );
+      return;
+    }
+    if (url === '/api/ml/train' && req.method === 'POST') {
+      res.writeHead(200);
+      res.end(
+        JSON.stringify({
+          trained: true,
+          model_version: 'iforest-soc-v1',
+          training_samples: 45,
+        })
+      );
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const addr = server.address();
+  assert.ok(addr && typeof addr !== 'string');
+  setRuntimeApiBaseUrl(`http://127.0.0.1:${addr.port}`);
+  clearAuthSession();
+
+  try {
+    const statusRes = await fetchAuthStatus();
+    assert.equal(statusRes.data?.bootstrap_required, true);
+
+    const bootRes = await bootstrapAdmin({
+      username: 'admin',
+      password: 'Password123!',
+      display_name: 'SOC Lead Admin',
+    });
+    assert.equal(bootRes.data?.user.role, 'admin');
+    assert.equal(getAuthSession()?.token, 'tg-mem-token-123');
+
+    const alertRes = await updateAlertStatusApi('ALT-1', 'triaged');
+    assert.equal(alertRes.data?.apiStatus, 'triaged');
+
+    const incRes = await createIncidentApi({
+      title: 'Escalated Incident',
+      description: 'Created from SOC',
+      severity: 'critical',
+      host: 'prod-db-01',
+    });
+    assert.equal(incRes.data?.incident_id, 'INC-700');
+
+    const patchInc = await updateIncidentApi('INC-700', { status: 'resolved' });
+    assert.equal(patchInc.data?.status, 'resolved');
+
+    const noteRes = await addIncidentNoteApi('INC-700', 'Verified process tree isolation.');
+    assert.equal(noteRes.data?.author, 'SOC Lead Admin');
+
+    const soarCreate = await createSoarProposalApi({
+      action: 'Isolate prod-db-01',
+      target: 'prod-db-01',
+      source_ref: 'INC-700',
+      risk: 'HIGH',
+    });
+    assert.equal(soarCreate.data?.status, 'PENDING BACKEND SOAR');
+
+    const soarApprove = await approveSoarActionApi('SOAR-901');
+    assert.equal(soarApprove.data?.status, 'APPROVED DRY-RUN');
+
+    const queueRes = await fetchSoarQueueApi();
+    assert.equal(queueRes.data[0]?.reviewedBy, 'admin');
+
+    const auditRes = await fetchAuditLogsApi();
+    assert.equal(auditRes.data[0]?.id, 'AUD-1');
+    assert.equal(auditRes.data[0]?.dataOrigin, 'backend');
+
+    const trainRes = await trainMlModelApi();
+    assert.equal(trainRes.data?.trained, true);
+    assert.equal(trainRes.data?.model_version, 'iforest-soc-v1');
+
+    const loginRes = await loginUser({ username: 'analyst1', password: 'Password123!' });
+    assert.equal(loginRes.data?.user.role, 'analyst');
+    assert.ok(seenAuthHeaders.some((h) => h.includes('POST /api/ml/train :: Bearer tg-mem-token-123')));
+  } finally {
+    clearAuthSession();
+    setRuntimeApiBaseUrl('');
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test('Day 7 Full-Stack: normalizeThreatAnalysisFromApi maps hybrid IsolationForest + MITRE phases + fallback_unconfigured honestly', () => {
+  const dossier = normalizeThreatAnalysisFromApi({
+    event_id: 'EVT-HYB-1',
+    score: 88,
+    severity: 'critical',
+    model_version: 'iforest-soc-v1',
+    explanation: 'Detected LSASS credential dump via IsolationForest and deterministic rules.',
+    recommendations: ['Isolate host', 'Reset credentials'],
+    is_ai_generated: false,
+    ai_provider: 'local_fallback',
+    provider_status: 'fallback_unconfigured',
+    detection_rules: ['RULE-TG-003'],
+    correlated_event_ids: ['EVT-HYB-0', 'EVT-HYB-1'],
+    mitre_phases: [
+      {
+        phase: 'Credential Access',
+        code: 'T1003.001',
+        title: 'OS Credential Dumping: LSASS Memory',
+        detail: 'Matched RULE-TG-003',
+        color: 'critical',
+      },
+    ],
+    analyzed_at: '2026-01-15T15:10:00Z',
+  });
+
+  assert.equal(dossier.isAiGenerated, false);
+  assert.equal(dossier.providerStatus, 'fallback_unconfigured');
+  assert.deepEqual(dossier.detectionRules, ['RULE-TG-003']);
+  assert.deepEqual(dossier.correlatedEventIds, ['EVT-HYB-0', 'EVT-HYB-1']);
+  assert.equal(dossier.mitrePhases.length, 1);
+  assert.equal(dossier.mitrePhases[0]?.code, 'T1003.001');
+  assert.ok(dossier.mlScoreLabel?.includes('IsolationForest'));
+});
+
 
 
 
