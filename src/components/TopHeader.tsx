@@ -6,6 +6,7 @@ interface TopHeaderProps {
   systemStatus: SystemStatus;
   dataOrigin: DataOrigin;
   authSession?: AuthSession | null;
+  authSupported?: boolean;
   theme: 'dark' | 'light';
   onToggleTheme: () => void;
   alerts: AlertEvent[];
@@ -133,6 +134,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
   systemStatus,
   dataOrigin,
   authSession = null,
+  authSupported = false,
   theme,
   onToggleTheme,
   alerts,
@@ -612,7 +614,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
           </div>
         )}
 
-        {systemStatus.connectionState === 'connected' && onOpenAuth && (
+        {systemStatus.connectionState === 'connected' && authSupported && onOpenAuth && (
           <button
             type="button"
             onClick={onOpenAuth}
@@ -634,7 +636,11 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
 
         <button
           type="button"
-          onClick={() => (onOpenAuth && systemStatus.connectionState === 'connected' ? onOpenAuth() : onNavigate('settings'))}
+          onClick={() =>
+            onOpenAuth && authSupported && systemStatus.connectionState === 'connected'
+              ? onOpenAuth()
+              : onNavigate('settings')
+          }
           aria-label="Analyst Profile"
           className="w-8 h-8 rounded-full bg-primary flex items-center justify-center hover:bg-primary-fixed transition-colors shrink-0"
         >

@@ -31,6 +31,7 @@ interface AlertsViewProps {
   onInspectAlert: (alertId: string) => void;
   onQuickAction: (alertId: string, action: 'isolate' | 'revoke' | 'false_positive') => void;
   onRetry?: () => void;
+  authSupported?: boolean;
   canMutateBackend?: boolean;
   onOpenAuth?: () => void;
   onToast: (message: string, tone?: 'primary' | 'warning' | 'critical' | 'info') => void;
@@ -51,6 +52,7 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
   onInspectAlert,
   onQuickAction,
   onRetry,
+  authSupported = false,
   canMutateBackend = false,
   onOpenAuth,
   onToast,
@@ -1219,14 +1221,20 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
                                       <div className="p-3 rounded bg-surface-container-low border border-border-subtle/50 flex flex-col gap-2">
                                         <div className="flex items-center gap-1.5 font-mono text-[10px] font-semibold text-severity-medium uppercase">
                                           <span className="material-symbols-outlined text-[15px]">
-                                            lock
+                                            {authSupported ? 'lock' : 'link_off'}
                                           </span>
-                                          <span>Analyst Sign-In Required</span>
+                                          <span>
+                                            {authSupported
+                                              ? 'Analyst Sign-In Required'
+                                              : 'Read-Only Backend Stream'}
+                                          </span>
                                         </div>
                                         <p className="text-[11px] text-text-secondary leading-relaxed">
-                                          Sign in with an Analyst or Admin session to update alert status or stage dry-run SOAR containment proposals.
+                                          {authSupported
+                                            ? 'Sign in with an Analyst or Admin session to update alert status or stage dry-run SOAR containment proposals.'
+                                            : 'Connected FastAPI backend exposes read-only /api/alerts; /api/auth and SOAR write routes are unavailable.'}
                                         </p>
-                                        {onOpenAuth && (
+                                        {authSupported && onOpenAuth && (
                                           <button
                                             type="button"
                                             onClick={onOpenAuth}

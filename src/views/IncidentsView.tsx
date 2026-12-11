@@ -22,6 +22,7 @@ interface IncidentsViewProps {
   onQueueIsolation: (incident: Incident) => void;
   onInspectInAi: (alertId: string) => void;
   onRefreshIncidents: () => void;
+  authSupported?: boolean;
   canMutateBackend?: boolean;
   onOpenAuth?: () => void;
   onToast: (message: string, tone?: 'primary' | 'warning' | 'critical' | 'info') => void;
@@ -44,6 +45,7 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
   onQueueIsolation,
   onInspectInAi,
   onRefreshIncidents,
+  authSupported = false,
   canMutateBackend = false,
   onOpenAuth,
   onToast,
@@ -155,40 +157,49 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
             />
             <span className="font-mono text-[11px] text-text-secondary">
               {dataOrigin === 'backend' && isBackendConnected
-                ? canMutateBackend
-                  ? 'Live FastAPI Incidents (Authenticated)'
-                  : 'Live FastAPI Incidents (Sign In to Mutate)'
+                ? !authSupported
+                  ? 'Live FastAPI Incidents (Read-Only API)'
+                  : canMutateBackend
+                    ? 'Live FastAPI Incidents (Authenticated)'
+                    : 'Live FastAPI Incidents (Sign In to Mutate)'
                 : 'Disconnected · Demo Dossiers (Not Live)'}
             </span>
           </div>
           <button
             type="button"
+            disabled={isReadOnlyBackend && !authSupported}
             title={
               isReadOnlyBackend
-                ? 'Sign in with an Analyst or Admin session to create live incidents.'
+                ? authSupported
+                  ? 'Sign in with an Analyst or Admin session to create live incidents.'
+                  : 'Unavailable: connected backend does not expose /api/auth or incident creation endpoints.'
                 : isBackendConnected
                   ? 'Create a persistent FastAPI incident dossier'
                   : 'Create a local Demo Mode incident dossier'
             }
             onClick={() => {
               if (isReadOnlyBackend) {
-                onOpenAuth?.();
+                if (authSupported) onOpenAuth?.();
               } else {
                 setShowCreateModal(true);
               }
             }}
             className={`flex items-center gap-1.5 px-3 py-2 text-[12px] font-semibold rounded-lg transition-all whitespace-nowrap ${
-              isReadOnlyBackend
-                ? 'bg-surface-container text-primary border border-primary/40 hover:bg-surface-hover'
-                : 'bg-primary text-on-primary shadow-[0_0_12px_rgba(70,239,207,0.2)] hover:bg-secondary'
+              isReadOnlyBackend && !authSupported
+                ? 'bg-surface-container text-text-muted border border-border-subtle opacity-60 cursor-not-allowed'
+                : isReadOnlyBackend
+                  ? 'bg-surface-container text-primary border border-primary/40 hover:bg-surface-hover'
+                  : 'bg-primary text-on-primary shadow-[0_0_12px_rgba(70,239,207,0.2)] hover:bg-secondary'
             }`}
           >
             <span className="material-symbols-outlined text-[18px]">
-              {isReadOnlyBackend ? 'login' : 'add_moderator'}
+              {isReadOnlyBackend ? (authSupported ? 'login' : 'lock') : 'add_moderator'}
             </span>
             <span>
               {isReadOnlyBackend
-                ? 'Sign In to Create Incident'
+                ? authSupported
+                  ? 'Sign In to Create Incident'
+                  : 'Read-Only Backend'
                 : isBackendConnected
                   ? 'Create Live Incident'
                   : 'Create Manual Incident'}
@@ -869,9 +880,11 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
                     {isReadOnlyBackend ? (
                       <div className="flex items-center justify-between gap-2 flex-wrap">
                         <span className="font-mono text-[11px] text-text-muted">
-                          Sign in as an Analyst or Admin to append persistent investigation notes.
+                          {authSupported
+                            ? 'Sign in as an Analyst or Admin to append persistent investigation notes.'
+                            : 'Investigation note persistence (/api/incidents/{id}/notes) is unavailable on the connected API.'}
                         </span>
-                        {onOpenAuth && (
+                        {authSupported && onOpenAuth && (
                           <button
                             type="button"
                             onClick={onOpenAuth}
@@ -1022,14 +1035,18 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
                   <div className="flex flex-col">
                     <span className="font-mono text-[11px] text-text-primary font-semibold">
                       {isReadOnlyBackend
-                        ? 'Analyst Sign-In Required for Mutations'
+                        ? authSupported
+                          ? 'Analyst Sign-In Required for Mutations'
+                          : 'Read-Only Backend Incident View'
                         : isBackendConnected
                           ? 'Authenticated Live Incident & SOAR Dry-Run Gate'
                           : 'SOAR Proposal Staging Gate (Demo Mode)'}
                     </span>
                     <span className="text-[11px] text-text-muted">
                       {isReadOnlyBackend
-                        ? 'Sign in with an Analyst or Admin account to update incident status or stage SOAR containment dry-runs.'
+                        ? authSupported
+                          ? 'Sign in with an Analyst or Admin account to update incident status or stage SOAR containment dry-runs.'
+                          : 'Connected FastAPI deployment does not expose incident mutation, /api/auth, or /api/soar endpoints.'
                         : isBackendConnected
                           ? 'Incident status patches persist to SQLite; containment actions stage safely as dry-run proposals in /api/soar/queue.'
                           : 'No live host blocking runs in-browser; demo proposals stage locally in Response Queue.'}
@@ -1038,7 +1055,7 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
                 </div>
 
                 <div className="flex items-center gap-2 flex-wrap">
-                  {isReadOnlyBackend && onOpenAuth && (
+                  {isReadOnlyBackend && authSupported && onOpenAuth && (
                     <button
                       type="button"
                       onClick={onOpenAuth}

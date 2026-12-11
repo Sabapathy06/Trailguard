@@ -136,7 +136,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             : 'text-text-muted',
         detail:
           isBackendConnected && aiTool?.status === 'connected'
-            ? 'RuleBasedInvestigator (severity-priority-v1) active via /api/events/{id}/analyze; external LLM/ML pending.'
+            ? systemStatus.ml
+              ? `${systemStatus.ml.model_version} + hybrid rules active via /api/events/{id}/analyze${systemStatus.ai?.configured ? ' (Gemini AI enabled)' : ' (local synthesis)'}.`
+              : 'RuleBasedInvestigator (severity-priority-v1) active via /api/events/{id}/analyze; external LLM/ML pending.'
             : 'Separates severity classification, anomaly/priority score, and investigation explanation.',
       },
       {

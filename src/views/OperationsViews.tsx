@@ -15,6 +15,7 @@ import {
 } from '../utils/socAnalytics';
 
 interface SimulationLabProps {
+  isBackendConnected?: boolean;
   onInjectScenario: (scenario: {
     title: string;
     tag: string;
@@ -83,21 +84,37 @@ const SCENARIOS = [
   },
 ];
 
-export const SimulationLabView: React.FC<SimulationLabProps> = ({ onInjectScenario }) => {
+export const SimulationLabView: React.FC<SimulationLabProps> = ({
+  isBackendConnected = false,
+  onInjectScenario,
+}) => {
   const [lastLaunched, setLastLaunched] = useState<string | null>(null);
 
   return (
     <div className="p-6 flex flex-col gap-5 max-w-[1720px] mx-auto w-full">
-      <div>
-        <span className="font-mono text-[10px] font-semibold text-text-muted uppercase tracking-widest">
-          OPERATIONS / ADVERSARY EMULATION
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+        <div>
+          <span className="font-mono text-[10px] font-semibold text-text-muted uppercase tracking-widest">
+            OPERATIONS / ADVERSARY EMULATION
+          </span>
+          <h1 className="text-[32px] leading-[40px] tracking-[-0.02em] font-semibold text-text-primary mt-1">
+            Simulation Lab
+          </h1>
+          <p className="text-[14px] text-text-secondary">
+            {isBackendConnected
+              ? 'Inject clearly labelled synthetic attack vectors into POST /api/events/ingest to test live detection rules and triage workflows.'
+              : 'Inject isolated synthetic attack vectors into the local Demo detection stream (backend offline).'}
+          </p>
+        </div>
+        <span
+          className={`px-2.5 py-1 rounded-full font-mono text-[11px] font-semibold uppercase self-start ${
+            isBackendConnected
+              ? 'bg-status-operational/15 text-status-operational'
+              : 'bg-severity-medium/15 text-severity-medium'
+          }`}
+        >
+          {isBackendConnected ? 'Target: Live /api/events/ingest' : 'Target: Local Demo Stream'}
         </span>
-        <h1 className="text-[32px] leading-[40px] tracking-[-0.02em] font-semibold text-text-primary mt-1">
-          Simulation Lab
-        </h1>
-        <p className="text-[14px] text-text-secondary">
-          Inject isolated synthetic attack vectors into the TrailGuard detection stream to validate rules and analyst triage workflows.
-        </p>
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -151,6 +168,8 @@ export const SimulationLabView: React.FC<SimulationLabProps> = ({ onInjectScenar
 interface ResponseQueueProps {
   queue: ResponseQueueItem[];
   systemStatus: SystemStatus;
+  soarSupported?: boolean;
+  authSupported?: boolean;
   canMutateBackend?: boolean;
   onOpenAuth?: () => void;
   onApprove: (id: string) => void;
@@ -160,13 +179,15 @@ interface ResponseQueueProps {
 export const ResponseQueueView: React.FC<ResponseQueueProps> = ({
   queue,
   systemStatus,
+  soarSupported = false,
+  authSupported = false,
   canMutateBackend = false,
   onOpenAuth,
   onApprove,
   onReject,
 }) => {
   const isBackendConnected = systemStatus.connectionState === 'connected';
-  const soarExecutable = !isBackendConnected || Boolean(canMutateBackend);
+  const soarExecutable = !isBackendConnected || (soarSupported && Boolean(canMutateBackend));
 
   return (
     <div className="p-6 flex flex-col gap-5 max-w-[1720px] mx-auto w-full">
@@ -184,30 +205,47 @@ export const ResponseQueueView: React.FC<ResponseQueueProps> = ({
         </div>
         <span
           className={`px-2.5 py-1 rounded-full font-mono text-[11px] font-semibold uppercase self-start ${
-            isBackendConnected && canMutateBackend
+            isBackendConnected && soarSupported && canMutateBackend
               ? 'bg-status-operational/15 text-status-operational'
-              : 'bg-severity-medium/15 text-severity-medium'
+              : isBackendConnected && !soarSupported
+                ? 'bg-severity-critical/15 text-severity-critical'
+                : 'bg-severity-medium/15 text-severity-medium'
           }`}
         >
           {isBackendConnected
-            ? canMutateBackend
-              ? 'SOAR Bridge: LIVE DRY-RUN ACTIVE'
-              : 'SOAR Bridge: SIGN IN REQUIRED'
+            ? !soarSupported
+              ? 'SOAR Bridge: UNAVAILABLE (404)'
+              : canMutateBackend
+                ? 'SOAR Bridge: LIVE DRY-RUN ACTIVE'
+                : 'SOAR Bridge: SIGN IN REQUIRED'
             : 'SOAR Bridge: DEMO DRY-RUN'}
         </span>
       </div>
 
-      {isBackendConnected && !canMutateBackend && (
+      {isBackendConnected && !soarSupported && (
+        <div className="p-3.5 rounded-lg bg-surface-card border border-severity-critical/30 flex items-center gap-2.5">
+          <span className="material-symbols-outlined text-severity-critical text-[18px] shrink-0">
+            link_off
+          </span>
+          <span className="font-mono text-[11px] text-text-secondary">
+            FastAPI backend is connected, but /api/soar/* endpoints are not mounted on the active API deployment. Containment dry-run actions remain disabled rather than mixing demo data.
+          </span>
+        </div>
+      )}
+
+      {isBackendConnected && soarSupported && !canMutateBackend && (
         <div className="p-3.5 rounded-lg bg-surface-card border border-severity-medium/30 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
           <div className="flex items-center gap-2.5">
             <span className="material-symbols-outlined text-severity-medium text-[18px] shrink-0">
               lock
             </span>
             <span className="font-mono text-[11px] text-text-secondary">
-              Sign in with an Analyst or Admin account to approve (dry-run) or reject containment proposals in /api/soar/queue.
+              {authSupported
+                ? 'Sign in with an Analyst or Admin account to approve (dry-run) or reject containment proposals in /api/soar/queue.'
+                : 'SOAR endpoints require Analyst/Admin authentication (/api/auth not active).'}
             </span>
           </div>
-          {onOpenAuth && (
+          {authSupported && onOpenAuth && (
             <button
               type="button"
               onClick={onOpenAuth}
@@ -547,7 +585,9 @@ export const PerformanceView: React.FC<PerformanceViewProps> = ({
       value: `${activeEndpointCount} / ${resolvedEndpoints.length}`,
       sub:
         systemStatus.dataOrigin === 'backend'
-          ? `ML: ${systemStatus.ml?.model_version ?? 'provisional'} · AI: ${systemStatus.ai?.configured ? 'Gemini Live' : 'Local Synthesis'}`
+          ? systemStatus.ml
+            ? `ML: ${systemStatus.ml.model_version} · AI: ${systemStatus.ai?.configured ? 'Gemini Live' : 'Local Synthesis'}`
+            : 'Rule-based priority (/analyze) · External ML/AI pending'
           : 'Demo dataset fallback active',
       tone: isConnected ? 'text-primary' : 'text-text-muted',
     },
@@ -717,6 +757,7 @@ export const PerformanceView: React.FC<PerformanceViewProps> = ({
 interface AuditTrailProps {
   entries: AuditEntry[];
   dataOrigin: DataOrigin;
+  authSupported?: boolean;
   isAuthenticated?: boolean;
   onOpenAuth?: () => void;
 }
@@ -724,6 +765,7 @@ interface AuditTrailProps {
 export const AuditTrailView: React.FC<AuditTrailProps> = ({
   entries,
   dataOrigin,
+  authSupported = false,
   isAuthenticated = false,
   onOpenAuth,
 }) => {
@@ -737,15 +779,17 @@ export const AuditTrailView: React.FC<AuditTrailProps> = ({
             </span>
             <span
               className={`px-2 py-0.5 rounded font-mono text-[10px] font-semibold uppercase ${
-                dataOrigin === 'backend' && isAuthenticated
+                dataOrigin === 'backend' && authSupported && isAuthenticated
                   ? 'bg-status-operational/15 text-status-operational'
                   : 'bg-severity-medium/15 text-severity-medium'
               }`}
             >
               {dataOrigin === 'backend'
-                ? isAuthenticated
-                  ? 'Live Persistent /api/audit Ledger'
-                  : 'Sign In to Load Persistent /api/audit'
+                ? !authSupported
+                  ? 'Session Ledger (/api/audit Unavailable)'
+                  : isAuthenticated
+                    ? 'Live Persistent /api/audit Ledger'
+                    : 'Sign In to Load Persistent /api/audit'
                 : 'Demo Sample Session Ledger'}
             </span>
           </div>
@@ -753,12 +797,16 @@ export const AuditTrailView: React.FC<AuditTrailProps> = ({
             Audit Trail
           </h1>
           <p className="text-[14px] text-text-secondary">
-            {dataOrigin === 'backend' && isAuthenticated
-              ? 'Cryptographically hash-chained audit ledger persisted in SQLite via FastAPI /api/audit.'
-              : 'Session audit log of analyst triage actions. Sign in when connected to load the persistent /api/audit ledger.'}
+            {dataOrigin === 'backend'
+              ? !authSupported
+                ? 'Active FastAPI backend does not mount /api/audit or /api/auth. Showing current browser session actions only.'
+                : isAuthenticated
+                  ? 'Cryptographically hash-chained audit ledger persisted in SQLite via FastAPI /api/audit.'
+                  : 'Session audit log of analyst triage actions. Sign in when connected to load the persistent /api/audit ledger.'
+              : 'Previewing demo sample audit ledger while backend is disconnected.'}
           </p>
         </div>
-        {dataOrigin === 'backend' && !isAuthenticated && onOpenAuth && (
+        {dataOrigin === 'backend' && authSupported && !isAuthenticated && onOpenAuth && (
           <button
             type="button"
             onClick={onOpenAuth}
@@ -829,6 +877,8 @@ interface SettingsViewProps {
   onTestHealth: () => void;
   authSession?: AuthSession | null;
   authStatus?: AuthStatus | null;
+  authSupported?: boolean;
+  mlSupported?: boolean;
   mlTraining?: boolean;
   onOpenAuth?: () => void;
   onTrainMlModel?: () => void;
@@ -847,6 +897,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onTestHealth,
   authSession = null,
   authStatus = null,
+  authSupported = false,
+  mlSupported = false,
   mlTraining = false,
   onOpenAuth,
   onTrainMlModel,
@@ -1042,11 +1094,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </h2>
             <p className="text-[12px] text-text-secondary">
               {systemStatus.connectionState === 'connected'
-                ? authSession
-                  ? `Signed in as ${authSession.user.display_name} (${authSession.user.role.toUpperCase()}). Model: ${systemStatus.ml?.model_version ?? 'provisional-statistical-v1'}.`
-                  : authStatus?.bootstrap_required
-                    ? 'Backend ready — bootstrap the first Admin account to unlock authenticated mutations & ML training.'
-                    : 'Sign in with an Analyst or Admin account to enable write actions and ML model retraining.'
+                ? !authSupported
+                  ? `FastAPI backend connected, but /api/auth and /api/ml/train are unavailable on this deployment${mlSupported && systemStatus.ml ? ` (ML model: ${systemStatus.ml.model_version})` : ' (using rule-based /analyze)'}.`
+                  : authSession
+                    ? `Signed in as ${authSession.user.display_name} (${authSession.user.role.toUpperCase()}). Model: ${systemStatus.ml?.model_version ?? 'unavailable'}.`
+                    : authStatus?.bootstrap_required
+                      ? 'Backend ready — bootstrap the first Admin account to unlock authenticated mutations & ML training.'
+                      : 'Sign in with an Analyst or Admin account to enable write actions and ML model retraining.'
                 : 'Connect to a live FastAPI backend above to manage RBAC sessions and IsolationForest training.'}
             </p>
           </div>
@@ -1054,15 +1108,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             {onOpenAuth && (
               <button
                 type="button"
-                disabled={systemStatus.connectionState !== 'connected'}
+                disabled={systemStatus.connectionState !== 'connected' || !authSupported}
                 onClick={onOpenAuth}
                 className="px-3 py-1.5 rounded-lg bg-surface-container-low border border-border-subtle hover:bg-surface-hover font-mono text-[11px] font-semibold text-primary transition-colors disabled:opacity-50"
               >
-                {authSession
-                  ? `${authSession.user.username} (${authSession.user.role})`
-                  : authStatus?.bootstrap_required
-                    ? 'Setup Admin Account'
-                    : 'Sign In'}
+                {systemStatus.connectionState === 'connected' && !authSupported
+                  ? 'Auth Unavailable (404)'
+                  : authSession
+                    ? `${authSession.user.username} (${authSession.user.role})`
+                    : authStatus?.bootstrap_required
+                      ? 'Setup Admin Account'
+                      : 'Sign In'}
               </button>
             )}
             {onTrainMlModel && (
@@ -1071,17 +1127,25 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 disabled={
                   mlTraining ||
                   systemStatus.connectionState !== 'connected' ||
+                  !authSupported ||
+                  !mlSupported ||
                   authSession?.user.role !== 'admin'
                 }
                 onClick={onTrainMlModel}
                 title={
-                  authSession?.user.role !== 'admin'
-                    ? 'Admin role required to retrain IsolationForest'
-                    : 'Train scikit-learn IsolationForest baseline model on backend telemetry'
+                  !authSupported || !mlSupported
+                    ? 'Backend /api/auth or /api/ml/train endpoint not mounted on connected deployment'
+                    : authSession?.user.role !== 'admin'
+                      ? 'Admin role required to retrain IsolationForest'
+                      : 'Train scikit-learn IsolationForest baseline model on backend telemetry'
                 }
                 className="px-3 py-1.5 rounded-lg bg-primary text-on-primary font-mono text-[11px] font-semibold hover:bg-secondary transition-colors disabled:opacity-50"
               >
-                {mlTraining ? 'Training IsolationForest...' : 'Train IsolationForest Model'}
+                {systemStatus.connectionState === 'connected' && (!authSupported || !mlSupported)
+                  ? 'ML Training Unavailable'
+                  : mlTraining
+                    ? 'Training IsolationForest...'
+                    : 'Train IsolationForest Model'}
               </button>
             )}
           </div>

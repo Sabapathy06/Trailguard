@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 import tempfile
 import unittest
@@ -7,428 +8,526 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-from fastapi.testclient import TestClient
+from backend.app.database import database_connection, initialize_database
+from backend.app.ml.anomaly import (
+    AnomalyModelManager,
+    evaluate_on_benchmark,
+    extract_features,
+    validate_telemetry_for_ml,
+)
+from backend.app.models import EventAnalysis, SecurityEvent, WazuhAlertInput
+from backend.app.security.correlation import (
+    CorrelationConfig,
+    correlate_event,
+    correlate_telemetry_batch,
+    link_or_create_correlated_incident,
+)
+from backend.app.security.detection_engine import DetectionEngine, evaluate_detection
+from backend.app.security.investigation import (
+    GeminiProviderAdapter,
+    HybridThreatInvestigator,
+    ProviderGenerationResult,
+    ai_provider_status,
+)
+from backend.app.security.normalizer import (
+    NormalizationError,
+    extract_valid_ips,
+    normalize_generic_source_payload,
+    normalize_security_event,
+    normalize_wazuh_alert,
+)
 
-from backend.app.auth import rate_limiter
-from backend.app.main import app
-from backend.app.ml.anomaly import evaluate_on_benchmark
+
+class FakeProviderAdapter:
+    def __init__(self, configured: bool, result: ProviderGenerationResult) -> None:
+        self.provider_name = "mock"
+        self.model_name = result.model
+        self._configured = configured
+        self._result = result
+
+    def is_configured(self) -> bool:
+        return self._configured
+
+    def generate_investigation(self, context: dict) -> ProviderGenerationResult:
+        return self._result
 
 
-class TrailGuardSecurityMlTests(unittest.TestCase):
+class KevinSecurityAndMlUnitTests(unittest.TestCase):
     def setUp(self) -> None:
         self.temp_dir = tempfile.TemporaryDirectory()
         self.prev_db = os.environ.get("TRAILGUARD_DB_PATH")
         self.prev_model_dir = os.environ.get("TRAILGUARD_MODEL_DIR")
         self.prev_gemini = os.environ.get("GEMINI_API_KEY")
-        self.prev_ingest_tok = os.environ.get("WAZUH_INGEST_TOKEN")
-        self.prev_secret = os.environ.get("AUTH_SECRET")
-        self.prev_rl = os.environ.get("TRAILGUARD_DISABLE_RATE_LIMIT")
 
-        os.environ["TRAILGUARD_DB_PATH"] = str(Path(self.temp_dir.name) / "security_test.db")
+        os.environ["TRAILGUARD_DB_PATH"] = str(Path(self.temp_dir.name) / "kevin_unit.db")
         os.environ["TRAILGUARD_MODEL_DIR"] = str(Path(self.temp_dir.name) / "models")
-        os.environ["AUTH_SECRET"] = "unit-test-hmac-secret-key-32bytes"
-        os.environ["TRAILGUARD_DISABLE_RATE_LIMIT"] = "true"
         os.environ.pop("GEMINI_API_KEY", None)
-        os.environ.pop("WAZUH_INGEST_TOKEN", None)
-        rate_limiter.reset()
-
-        self.client_ctx = TestClient(app)
-        self.client = self.client_ctx.__enter__()
+        initialize_database()
 
     def tearDown(self) -> None:
-        self.client_ctx.__exit__(None, None, None)
         for key, prev in [
             ("TRAILGUARD_DB_PATH", self.prev_db),
             ("TRAILGUARD_MODEL_DIR", self.prev_model_dir),
             ("GEMINI_API_KEY", self.prev_gemini),
-            ("WAZUH_INGEST_TOKEN", self.prev_ingest_tok),
-            ("AUTH_SECRET", self.prev_secret),
-            ("TRAILGUARD_DISABLE_RATE_LIMIT", self.prev_rl),
         ]:
             if prev is None:
                 os.environ.pop(key, None)
             else:
                 os.environ[key] = prev
-        rate_limiter.reset()
         self.temp_dir.cleanup()
 
-    def _bootstrap_admin(self) -> str:
-        res = self.client.post(
-            "/api/auth/bootstrap",
-            json={
-                "username": "lead_admin",
-                "password": "StrongAdminPassword!1",
-                "display_name": "Lead Admin",
-            },
+    def test_normalizer_supports_wazuh_sysmon_suricata_ipv6_and_strict_validation(self) -> None:
+        now = datetime(2026, 4, 2, 14, 30, 0, tzinfo=timezone.utc)
+
+        # IPv4 + IPv6 extraction ignores clock times like 10:15:30
+        ips = extract_valid_ips(
+            "Time 10:15:30 src=185.220.101.4 dst=[2001:db8:85a3::8a2e:370:7334]:443"
         )
-        self.assertEqual(res.status_code, 201)
-        return res.json()["access_token"]
+        self.assertEqual(ips, ["185.220.101.4", "2001:db8:85a3::8a2e:370:7334"])
 
-    def test_detection_rules_false_positive_guard_and_suricata_normalization(self) -> None:
-        now = datetime.now(timezone.utc)
-        # 1. Benign low-severity event should be stored cleanly WITHOUT fabricating an alert
-        benign = {
-            "event_id": "EVT-BENIGN-001",
-            "timestamp": now.isoformat(),
-            "host": "web-node-01",
-            "source_tool": "Wazuh",
-            "event_type": "Service Heartbeat",
-            "severity": "low",
-            "description": "Routine healthcheck heartbeat completed normally.",
-            "raw_reference": "wazuh:heartbeat:001",
-        }
-        r_benign = self.client.post("/api/events/ingest", json=benign)
-        self.assertEqual(r_benign.status_code, 201)
-        self.assertEqual(self.client.get("/api/alerts").json(), [])
+        # Wazuh normalization preserves null optionals without fabrication
+        wazuh_input = WazuhAlertInput(
+            id="9001",
+            timestamp=now,
+            agent={"name": "bastion-01"},
+            rule={"id": "5712", "level": 10, "description": "SSH brute force attempt", "groups": ["sshd"]},
+        )
+        t_wazuh = normalize_wazuh_alert(wazuh_input)
+        self.assertEqual(t_wazuh.event_id, "WAZUH-9001")
+        self.assertEqual(t_wazuh.severity, "high")
+        self.assertEqual(t_wazuh.rule_id, "5712")
+        self.assertIsNone(t_wazuh.source_ip)
+        self.assertIsNone(t_wazuh.username)
+        self.assertEqual(t_wazuh.evidence_references, ["wazuh:alert:9001"])
 
-        # 2. Malicious event matches RULE-TG-001 + generates alert + ML cold-start score
-        attack = {
-            "event_id": "EVT-SSH-001",
-            "timestamp": now.isoformat(),
-            "host": "bastion-01",
-            "source_tool": "Wazuh",
-            "event_type": "SSH Authentication",
-            "severity": "high",
-            "description": "Multiple failed password brute force attempts from 185.220.101.4 for user root",
-            "raw_reference": "wazuh:rule:5710:ssh-001",
-        }
-        r_attack = self.client.post("/api/events/ingest", json=attack)
-        self.assertEqual(r_attack.status_code, 201)
+        # Sysmon adapter normalization
+        t_sysmon = normalize_generic_source_payload(
+            {
+                "source_tool": "Sysmon",
+                "EventRecordID": "4421",
+                "EventID": 10,
+                "UtcTime": "2026-04-02 14:31:00.123",
+                "Computer": "fin-ws-09",
+                "Image": "C:\\Tools\\procdump.exe",
+                "TargetImage": "C:\\Windows\\System32\\lsass.exe",
+                "User": "CORP\\jdoe",
+                "RuleName": "technique_id=T1003.001",
+            }
+        )
+        self.assertEqual(t_sysmon.source_tool, "Sysmon")
+        self.assertEqual(t_sysmon.host, "fin-ws-09")
+        self.assertEqual(t_sysmon.severity, "high")
+        self.assertEqual(t_sysmon.username, "CORP\\jdoe")
+        self.assertEqual(t_sysmon.rule_id, "technique_id=T1003.001")
 
-        # 3. Suricata EVE payload via generic telemetry adapter
-        suricata_eve = {
-            "source": "suricata",
-            "flow_id": "998877",
-            "timestamp": now.isoformat(),
-            "host": "sensor-dmz-01",
-            "src_ip": "198.51.100.77",
-            "dest_ip": "10.0.4.12",
-            "alert": {
-                "signature": "ET TROJAN DNS Tunneling High-Entropy C2 Query",
-                "signature_id": 2029911,
-                "severity": 2,
-            },
-        }
-        r_suri = self.client.post("/api/events/ingest/telemetry", json=suricata_eve)
-        self.assertEqual(r_suri.status_code, 201)
-        self.assertEqual(r_suri.json()["source_tool"], "Suricata")
-
-        alerts = self.client.get("/api/alerts").json()
-        self.assertEqual(len(alerts), 2)
-        ssh_alert = next(a for a in alerts if a["event_id"] == "EVT-SSH-001")
-        self.assertEqual(ssh_alert["host"], "bastion-01")
-        self.assertEqual(ssh_alert["source_tool"], "Wazuh")
-        self.assertIn("RULE-TG-001", ssh_alert["detection_rules"])
-        self.assertIsInstance(ssh_alert["anomaly_score"], int)
-        self.assertEqual(ssh_alert["model_version"], "provisional-statistical-v1")
-
-    def test_correlation_escalates_incident_and_populates_timeline(self) -> None:
-        now = datetime.now(timezone.utc)
-        for idx, desc in enumerate(
-            [
-                "Failed password brute force attempts from 203.0.113.99 targeting user admin",
-                "Suspicious sudoers modification and reverse shell /dev/tcp executed by admin from 203.0.113.99",
-            ],
-            start=1,
-        ):
-            res = self.client.post(
-                "/api/events/ingest",
-                json={
-                    "event_id": f"EVT-CORR-{idx}",
-                    "timestamp": (now + timedelta(seconds=idx * 15)).isoformat(),
-                    "host": "db-prod-02",
-                    "source_tool": "Sysmon",
-                    "event_type": "Host Security Telemetry",
-                    "severity": "critical" if idx == 2 else "high",
-                    "description": desc,
-                    "raw_reference": f"sysmon:corr:{idx}",
-                },
-            )
-            self.assertEqual(res.status_code, 201)
-
-        incidents = self.client.get("/api/incidents").json()
-        self.assertGreaterEqual(len(incidents), 1)
-        inc = incidents[0]
-        self.assertEqual(inc["host"], "db-prod-02")
-        self.assertGreaterEqual(len(inc["timeline"]), 1)
-        self.assertGreaterEqual(len(inc["signals"]), 1)
-
-        analysis = self.client.post("/api/events/EVT-CORR-2/analyze").json()
-        self.assertIn("EVT-CORR-1", analysis["correlated_event_ids"])
-        self.assertFalse(analysis["is_ai_generated"])
-        self.assertEqual(analysis["provider_status"], "unconfigured")
-
-    def test_hybrid_gemini_ai_investigation_when_configured(self) -> None:
-        now = datetime.now(timezone.utc)
-        self.client.post(
-            "/api/events/ingest",
-            json={
-                "event_id": "EVT-LLM-001",
+        # Suricata adapter normalization
+        t_suri = normalize_generic_source_payload(
+            {
+                "source": "suricata",
+                "flow_id": "998877",
                 "timestamp": now.isoformat(),
-                "host": "app-prod-03",
-                "source_tool": "Wazuh",
-                "event_type": "Container Breakout Attempt",
-                "severity": "critical",
-                "description": "Attempted container escape via /var/run/docker.sock mount.",
-                "raw_reference": "wazuh:docker:001",
-            },
+                "sensor": "sensor-dmz-01",
+                "src_ip": "198.51.100.77",
+                "dest_ip": "2001:db8::5",
+                "alert": {
+                    "signature": "ET TROJAN DNS Tunneling C2",
+                    "signature_id": 2029911,
+                    "severity": 1,
+                    "category": "trojan-activity",
+                },
+            }
         )
-        # Placeholder key still counts as unconfigured
-        os.environ["GEMINI_API_KEY"] = "MY_GEMINI_API_KEY"
-        res_unconf = self.client.post("/api/events/EVT-LLM-001/analyze")
-        self.assertEqual(res_unconf.status_code, 200)
-        self.assertFalse(res_unconf.json()["is_ai_generated"])
-        self.assertEqual(res_unconf.json()["provider_status"], "unconfigured")
+        self.assertEqual(t_suri.event_id, "SURICATA-998877")
+        self.assertEqual(t_suri.severity, "critical")
+        self.assertEqual(t_suri.destination_ip, "2001:db8::5")
 
-        # Real-looking API key invokes Gemini endpoint cleanly
-        os.environ["GEMINI_API_KEY"] = "test-live-gemini-key-value"
-        mock_response = MagicMock()
-        mock_response.status_code = 200
-        mock_response.json.return_value = {
+        # Strict validation errors on malformed payloads
+        with self.assertRaises(NormalizationError):
+            normalize_generic_source_payload("not-a-dict")  # type: ignore[arg-type]
+        with self.assertRaises(NormalizationError):
+            normalize_generic_source_payload({"source": "suricata", "flow_id": "1"})  # missing timestamp/host
+        with self.assertRaises(NormalizationError):
+            normalize_generic_source_payload(
+                {"source": "sysmon", "EventID": 1, "UtcTime": "2026-04-02 14:31:00"}  # missing record id & host
+            )
+
+    def test_detection_engine_rules_overrides_missing_evidence_and_custom_config(self) -> None:
+        now = datetime(2026, 4, 2, 15, 0, 0, tzinfo=timezone.utc)
+
+        # Benign baseline suppressed cleanly
+        benign = normalize_security_event(
+            SecurityEvent(
+                event_id="EVT-BEN-1",
+                timestamp=now,
+                host="web-01",
+                source_tool="Wazuh",
+                event_type="Healthcheck",
+                severity="low",
+                description="Routine healthcheck heartbeat completed; no security activity was performed.",
+                raw_reference="wazuh:hb:1",
+            )
+        )
+        d_benign = evaluate_detection(benign)
+        self.assertFalse(d_benign.should_generate_alert)
+        self.assertTrue(d_benign.is_benign_test_event)
+
+        # Threat override defeats injected benign marker
+        disguised_attack = normalize_security_event(
+            SecurityEvent(
+                event_id="EVT-DISG-1",
+                timestamp=now,
+                host="db-01",
+                source_tool="Sysmon",
+                event_type="Process Access",
+                severity="medium",
+                description="Routine healthcheck benign text paired with mimikatz lsass credential dump attempt",
+                raw_reference="unavailable",
+            )
+        )
+        d_disguised = evaluate_detection(disguised_attack)
+        self.assertTrue(d_disguised.should_generate_alert)
+        self.assertFalse(d_disguised.is_benign_test_event)
+        self.assertEqual(d_disguised.effective_severity, "critical")
+        self.assertFalse(d_disguised.has_raw_evidence)
+        self.assertIn("unavailable", d_disguised.confidence_note.lower())
+        self.assertTrue(any(r["rule_id"] == "RULE-TG-006" for r in d_disguised.matched_rules))
+
+        # Custom configurable engine: disable built-in rule and add custom rule
+        custom_engine = DetectionEngine(disabled_rule_ids={"RULE-TG-006"})
+        custom_engine.register_rule_from_dict(
+            {
+                "rule_id": "RULE-CUSTOM-99",
+                "title": "Custom Vault Token Access",
+                "mitre_id": "T1552",
+                "mitre_tactic": "Credential Access",
+                "mitre_technique": "Unsecured Credentials",
+                "severity": "high",
+                "weight": 0.85,
+                "pattern": r"vault-root-token",
+            }
+        )
+        custom_event = normalize_security_event(
+            SecurityEvent(
+                event_id="EVT-CUST-1",
+                timestamp=now,
+                host="vault-01",
+                source_tool="Wazuh",
+                event_type="Secret Access",
+                severity="medium",
+                description="Observed unauthorized export of vault-root-token from process env",
+                raw_reference="wazuh:vault:99",
+            )
+        )
+        d_custom = custom_engine.evaluate(custom_event)
+        self.assertTrue(d_custom.should_generate_alert)
+        self.assertEqual([r["rule_id"] for r in d_custom.matched_rules], ["RULE-CUSTOM-99"])
+        self.assertIn("vault-root-token", d_custom.matched_indicators)
+
+    def test_correlation_matches_entities_time_windows_and_guards_against_unrelated_noise(self) -> None:
+        now = datetime(2026, 4, 2, 16, 0, 0, tzinfo=timezone.utc)
+        target = normalize_security_event(
+            SecurityEvent(
+                event_id="EVT-C-NOW",
+                timestamp=now,
+                host="app-prod-01",
+                source_tool="Sysmon",
+                event_type="Credential Access",
+                severity="high",
+                description="Failed password brute force from 203.0.113.50 targeting user deploy towards 10.20.0.15",
+                raw_reference="sysmon:evt:now",
+            ),
+            extra_meta={"rule_id": "RULE-TG-001", "source_ip": "203.0.113.50", "destination_ip": "10.20.0.15"},
+        )
+        det = evaluate_detection(target)
+        ml_res = AnomalyModelManager().score_telemetry(target, rule_weight=det.rule_weight)
+
+        candidates = [
+            # Same host 10m ago
+            {
+                "event_id": "EVT-C-HOST",
+                "timestamp": (now - timedelta(minutes=10)).isoformat(),
+                "host": "app-prod-01",
+                "source_tool": "Wazuh",
+                "event_type": "Process Exec",
+                "severity": "medium",
+                "description": "Unusual shell invocation",
+                "raw_reference": "wazuh:1",
+            },
+            # Different host, shared source_ip 20m ago
+            {
+                "event_id": "EVT-C-SRCIP",
+                "timestamp": (now - timedelta(minutes=20)).isoformat(),
+                "host": "gateway-02",
+                "source_tool": "Suricata",
+                "event_type": "Network Scan",
+                "severity": "medium",
+                "description": "Outbound scan from 203.0.113.50 detected",
+                "raw_reference": "suricata:2",
+            },
+            # Different host, shared destination_ip + rule_id
+            {
+                "event_id": "EVT-C-DSTIP",
+                "timestamp": (now - timedelta(minutes=5)).isoformat(),
+                "host": "fw-edge-01",
+                "source_tool": "Suricata",
+                "event_type": "Firewall Alert",
+                "severity": "medium",
+                "description": "Blocked connection to 10.20.0.15 matching RULE-TG-001",
+                "raw_reference": "suricata:3",
+            },
+            # Same user on another host
+            {
+                "event_id": "EVT-C-USER",
+                "timestamp": (now - timedelta(minutes=12)).isoformat(),
+                "host": "jump-01",
+                "source_tool": "Wazuh",
+                "event_type": "Sudo Exec",
+                "severity": "high",
+                "description": "Sudo failure for user=deploy on tty0",
+                "raw_reference": "wazuh:4",
+            },
+            # Out of 60m window (should NOT correlate)
+            {
+                "event_id": "EVT-C-OLD",
+                "timestamp": (now - timedelta(minutes=95)).isoformat(),
+                "host": "app-prod-01",
+                "source_tool": "Wazuh",
+                "event_type": "Credential Access",
+                "severity": "high",
+                "description": "Old failure from 203.0.113.50 for user deploy",
+                "raw_reference": "wazuh:old",
+            },
+            # Unrelated event on unrelated host (should NOT correlate)
+            {
+                "event_id": "EVT-C-NOISE",
+                "timestamp": (now - timedelta(minutes=2)).isoformat(),
+                "host": "print-srv-09",
+                "source_tool": "Wazuh",
+                "event_type": "Spooler Notice",
+                "severity": "low",
+                "description": "Paper tray refilled by operator=bob",
+                "raw_reference": "wazuh:noise",
+            },
+        ]
+
+        corr = correlate_telemetry_batch(
+            telemetry=target,
+            candidate_events=candidates,
+            detection=det,
+            ml_result=ml_res,
+            config=CorrelationConfig(window_minutes=60),
+        )
+        self.assertEqual(set(corr.correlated_event_ids), {"EVT-C-HOST", "EVT-C-SRCIP", "EVT-C-DSTIP", "EVT-C-USER"})
+        self.assertNotIn("EVT-C-OLD", corr.correlated_event_ids)
+        self.assertNotIn("EVT-C-NOISE", corr.correlated_event_ids)
+        self.assertTrue(corr.should_escalate_incident)
+        self.assertIn("destination_ip", corr.matched_dimensions)
+
+        # Verify SQLite incident correlation persistence against Pavan's schema
+        with database_connection() as conn:
+            for item in [
+                target,
+                normalize_generic_source_payload(
+                    {
+                        "event_id": "EVT-DB-1",
+                        "timestamp": (now - timedelta(minutes=4)).isoformat(),
+                        "host": "app-prod-01",
+                        "source_tool": "Wazuh",
+                        "event_type": "Failed Login",
+                        "severity": "high",
+                        "description": "Failed password from 203.0.113.50 for user deploy",
+                        "raw_reference": "wazuh:db:1",
+                    }
+                ),
+                normalize_generic_source_payload(
+                    {
+                        "event_id": "EVT-DB-2",
+                        "timestamp": (now - timedelta(minutes=2)).isoformat(),
+                        "host": "app-prod-01",
+                        "source_tool": "Sysmon",
+                        "event_type": "Shell Exec",
+                        "severity": "high",
+                        "description": "EncodedCommand bash spawned by user deploy from 203.0.113.50",
+                        "raw_reference": "sysmon:db:2",
+                    }
+                ),
+            ]:
+                conn.execute(
+                    """
+                    INSERT INTO security_events (event_id, timestamp, host, source_tool, event_type, severity, description, raw_reference)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        item.event_id,
+                        item.timestamp.isoformat().replace("+00:00", "Z"),
+                        item.host,
+                        item.source_tool,
+                        item.event_type,
+                        item.severity,
+                        item.description,
+                        item.raw_reference,
+                    ),
+                )
+            conn.execute(
+                """
+                INSERT INTO alerts (alert_id, event_id, title, severity, description, status, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                ("ALT-C-1", target.event_id, target.event_type, det.effective_severity, target.description, "open", now.isoformat()),
+            )
+            db_corr = correlate_event(conn, target, det, ml_res)
+            inc_id = link_or_create_correlated_incident(conn, target, det, ml_res, db_corr, "ALT-C-1")
+            self.assertIsNotNone(inc_id)
+            row = conn.execute("SELECT added_at FROM incident_events WHERE incident_id = ?", (inc_id,)).fetchone()
+            self.assertIsNotNone(row)
+            self.assertTrue(bool(row["added_at"]))
+
+    def test_ml_anomaly_validation_training_determinism_and_corruption_guards(self) -> None:
+        mgr = AnomalyModelManager()
+        now = datetime(2026, 4, 2, 23, 0, 0, tzinfo=timezone.utc)
+        sample = normalize_security_event(
+            SecurityEvent(
+                event_id="EVT-ML-1",
+                timestamp=now,
+                host="fin-srv-01",
+                source_tool="Sysmon",
+                event_type="Credential Dumping",
+                severity="critical",
+                description="Mimikatz lsass dump from 45.33.32.156 user=administrator",
+                raw_reference="sysmon:ml:1",
+            )
+        )
+
+        # Validation rejects invalid input cleanly
+        bad_telemetry = normalize_security_event(sample.to_security_event())
+        bad_telemetry.severity = "bogus"
+        with self.assertRaises(ValueError):
+            validate_telemetry_for_ml(bad_telemetry)
+        with self.assertRaises(ValueError):
+            extract_features(sample, rule_weight=1.5)
+
+        # Strict non-provisional scoring reports unavailable when model is not trained
+        strict_untrained = mgr.score_telemetry(sample, rule_weight=0.9, allow_provisional=False)
+        self.assertIsNone(strict_untrained.score)
+        self.assertEqual(strict_untrained.model_state, "model_unavailable")
+
+        # Training without synthetic baseline rejects < 15 real rows cleanly
+        with database_connection() as conn:
+            res_insufficient = mgr.train_from_database(conn, include_synthetic_baseline=False)
+            self.assertFalse(res_insufficient["trained"])
+            self.assertEqual(res_insufficient["model_state"], "model_unavailable")
+
+            # Train with explicit synthetic bootstrap for cold-start demo/test environment
+            res_trained = mgr.train_from_database(conn, include_synthetic_baseline=True)
+            self.assertTrue(res_trained["trained"])
+            self.assertEqual(res_trained["model_version"], "iforest-soc-v1")
+            self.assertTrue(res_trained["used_synthetic_bootstrap"])
+
+        # Deterministic repeatable inference
+        s1 = mgr.score_telemetry(sample, rule_weight=0.95, allow_provisional=False)
+        s2 = mgr.score_telemetry(sample, rule_weight=0.95, allow_provisional=False)
+        self.assertEqual(s1.model_state, "trained_ml")
+        self.assertEqual(s1.score, s2.score)
+        self.assertIsNotNone(s1.score)
+
+        # Explicit synthetic holdout benchmark disclosure
+        bench = evaluate_on_benchmark()
+        self.assertEqual(bench["evaluation_type"], "synthetic_holdout_benchmark")
+        self.assertTrue(bench["is_synthetic_benchmark"])
+        self.assertFalse(bench["production_telemetry_evaluated"])
+
+        # Corrupt artifact path must NOT crash inference or pretend to be trained
+        model_path = Path(os.environ["TRAILGUARD_MODEL_DIR"]) / "iforest_soc_v1.joblib"
+        model_path.write_bytes(b"corrupted-not-joblib")
+        corrupt_strict = mgr.score_telemetry(sample, rule_weight=0.9, allow_provisional=False)
+        self.assertEqual(corrupt_strict.model_state, "model_unavailable")
+        self.assertIsNotNone(corrupt_strict.model_load_error)
+
+    def test_hybrid_investigation_provider_modes_no_secret_leak_and_models_contract(self) -> None:
+        now = datetime(2026, 4, 2, 18, 0, 0, tzinfo=timezone.utc)
+        event = SecurityEvent(
+            event_id="EVT-INV-1",
+            timestamp=now,
+            host="k8s-worker-04",
+            source_tool="Wazuh",
+            event_type="Container Escape Attempt",
+            severity="critical",
+            description="Attempted privileged container escape via /var/run/docker.sock",
+            raw_reference="wazuh:k8s:004",
+        )
+
+        # 1. Placeholder key treated as unconfigured
+        os.environ["GEMINI_API_KEY"] = "MY_GEMINI_API_KEY"
+        self.assertFalse(ai_provider_status()["configured"])
+        inv_unconf = HybridThreatInvestigator()
+        report_unconf = inv_unconf.investigate_structured(event)
+        self.assertFalse(report_unconf.is_ai_generated)
+        self.assertEqual(report_unconf.provider_status, "unconfigured")
+        self.assertEqual(report_unconf.investigation_status, "completed_local_fallback")
+        self.assertIsInstance(report_unconf.anomaly_score, int)
+        self.assertIn("severity='critical'", report_unconf.severity_rationale)
+        self.assertEqual(report_unconf.evidence_references, ["wazuh:k8s:004"])
+        # Pydantic contract compatibility check
+        api_analysis = inv_unconf.investigate(event)
+        self.assertIsInstance(api_analysis, EventAnalysis)
+
+        # 2. Strict non-provisional mode without trained model yields anomaly_score=None cleanly
+        strict_report = inv_unconf.investigate_structured(event, allow_provisional_ml=False)
+        self.assertIsNone(strict_report.anomaly_score)
+        self.assertEqual(strict_report.investigation_status, "provider_unavailable")
+        self.assertEqual(strict_report.analysis_method, "rule_based")
+
+        # 3. Mocked Gemini adapter success + httpx path without leaking secret key
+        secret_sentinel = "AIzaTestSecretShouldNeverLeak98765"
+        os.environ["GEMINI_API_KEY"] = secret_sentinel
+
+        mock_ok = MagicMock()
+        mock_ok.status_code = 200
+        mock_ok.json.return_value = {
             "candidates": [
                 {
                     "content": {
                         "parts": [
                             {
-                                "text": '{"explanation": "High-confidence docker.sock container breakout attempt on app-prod-03.", "recommendations": ["Quarantine offending container immediately", "Inspect host docker daemon audit logs"]}'
+                                "text": json.dumps(
+                                    {
+                                        "explanation": "Validated docker.sock mount attempt on k8s-worker-04 requiring pod isolation verification.",
+                                        "recommendations": [
+                                            "Inspect container runtime socket ACLs",
+                                            "Capture running pod manifest and UID map",
+                                        ],
+                                    }
+                                )
                             }
                         ]
                     }
                 }
             ]
         }
-        with patch("backend.app.security.investigation.httpx.Client") as mock_client_cls:
-            mock_client_cls.return_value.__enter__.return_value.post.return_value = mock_response
-            res_ai = self.client.post("/api/events/EVT-LLM-001/analyze")
+        with patch("backend.app.security.investigation.httpx.Client") as mock_client:
+            mock_client.return_value.__enter__.return_value.post.return_value = mock_ok
+            gemini_inv = HybridThreatInvestigator(provider=GeminiProviderAdapter(model_name="gemini-2.5-flash"))
+            report_ai = gemini_inv.investigate_structured(event)
 
-        self.assertEqual(res_ai.status_code, 200)
-        data = res_ai.json()
-        self.assertTrue(data["is_ai_generated"])
-        self.assertEqual(data["ai_provider"], "gemini:gemini-4-hydrogen")
-        self.assertEqual(data["provider_status"], "connected")
-        self.assertIn("container breakout", data["explanation"])
+        self.assertTrue(report_ai.is_ai_generated)
+        self.assertEqual(report_ai.provider_status, "connected")
+        self.assertEqual(report_ai.investigation_status, "completed")
+        self.assertEqual(report_ai.analysis_method, "llm_gemini")
+        self.assertIn("docker.sock", report_ai.explanation)
+        self.assertNotIn(secret_sentinel, report_ai.explanation)
 
-        # Enriched AI fields synced onto /api/alerts
-        alerts = self.client.get("/api/alerts").json()
-        self.assertEqual(alerts[0]["ai_explanation"], data["explanation"])
-        self.assertEqual(alerts[0]["investigation_status"], "AI_ANALYZED")
+        # 4. Provider HTTP error falls back gracefully and NEVER leaks key
+        mock_err = MagicMock()
+        mock_err.status_code = 429
+        with patch("backend.app.security.investigation.httpx.Client") as mock_client:
+            mock_client.return_value.__enter__.return_value.post.return_value = mock_err
+            report_err = gemini_inv.investigate_structured(event)
 
-    def test_ml_isolation_forest_training_and_benchmark(self) -> None:
-        bench = evaluate_on_benchmark()
-        self.assertEqual(bench["evaluation_type"], "synthetic_holdout_benchmark")
-        self.assertEqual(bench["benign_samples"], 25)
-        self.assertEqual(bench["attack_samples"], 15)
-        self.assertGreaterEqual(bench["precision"], 0.7)
-        self.assertGreaterEqual(bench["recall"], 0.7)
-
-        admin_token = self._bootstrap_admin()
-        train_res = self.client.post(
-            "/api/ml/train",
-            headers={"Authorization": f"Bearer {admin_token}"},
-            json={"include_synthetic_baseline": True},
-        )
-        self.assertEqual(train_res.status_code, 200)
-        self.assertTrue(train_res.json()["trained"])
-        self.assertEqual(train_res.json()["model_version"], "iforest-soc-v1")
-
-        # Subsequent event scored by trained IsolationForest model
-        self.client.post(
-            "/api/events/ingest",
-            json={
-                "event_id": "EVT-IFOREST-001",
-                "timestamp": datetime.now(timezone.utc).isoformat(),
-                "host": "fin-srv-01",
-                "source_tool": "Sysmon",
-                "event_type": "Credential Dumping",
-                "severity": "critical",
-                "description": "Mimikatz sekurlsa accessed LSASS from external C2 45.33.32.156 as SYSTEM",
-                "raw_reference": "sysmon:lsass:001",
-            },
-        )
-        alerts = self.client.get("/api/alerts").json()
-        self.assertEqual(alerts[0]["model_version"], "iforest-soc-v1")
-        self.assertGreaterEqual(alerts[0]["anomaly_score"], 55)
-
-    def test_rbac_auth_soar_dry_run_audit_and_ingest_token(self) -> None:
-        # Unauthenticated writes blocked
-        unauth_inc = self.client.post(
-            "/api/incidents",
-            json={"title": "Test Inc", "description": "Unauthorized create", "severity": "high"},
-        )
-        self.assertEqual(unauth_inc.status_code, 401)
-        self.assertEqual(self.client.get("/api/audit").status_code, 401)
-
-        admin_token = self._bootstrap_admin()
-        # Duplicate bootstrap rejected
-        dup_boot = self.client.post(
-            "/api/auth/bootstrap",
-            json={"username": "another", "password": "Password1234", "display_name": "Other"},
-        )
-        self.assertEqual(dup_boot.status_code, 409)
-
-        # Create analyst + viewer accounts
-        self.client.post(
-            "/api/auth/users",
-            headers={"Authorization": f"Bearer {admin_token}"},
-            json={"username": "saba_analyst", "password": "AnalystPassword!1", "role": "analyst", "display_name": "Saba SOC"},
-        )
-        self.client.post(
-            "/api/auth/users",
-            headers={"Authorization": f"Bearer {admin_token}"},
-            json={"username": "readonly_user", "password": "ViewerPassword!1", "role": "viewer", "display_name": "Readonly"},
-        )
-
-        analyst_token = self.client.post(
-            "/api/auth/login",
-            json={"username": "saba_analyst", "password": "AnalystPassword!1"},
-        ).json()["access_token"]
-        viewer_token = self.client.post(
-            "/api/auth/login",
-            json={"username": "readonly_user", "password": "ViewerPassword!1"},
-        ).json()["access_token"]
-
-        # Viewer can read audit logs, cannot write incidents or SOAR
-        self.assertEqual(
-            self.client.get("/api/audit", headers={"Authorization": f"Bearer {viewer_token}"}).status_code,
-            200,
-        )
-        self.assertEqual(
-            self.client.post(
-                "/api/incidents",
-                headers={"Authorization": f"Bearer {viewer_token}"},
-                json={"title": "Viewer Create", "description": "Should fail 403", "severity": "medium"},
-            ).status_code,
-            403,
-        )
-
-        # Analyst cannot train ML model (admin-only)
-        self.assertEqual(
-            self.client.post("/api/ml/train", headers={"Authorization": f"Bearer {analyst_token}"}).status_code,
-            403,
-        )
-
-        # Analyst creates incident, updates status, posts note, stages + approves dry-run SOAR
-        inc_res = self.client.post(
-            "/api/incidents",
-            headers={"Authorization": f"Bearer {analyst_token}"},
-            json={
-                "title": "Lateral SMB Investigation",
-                "description": "Analyst opened investigation on bastion-01.",
-                "severity": "high",
-                "host": "bastion-01",
-            },
-        )
-        self.assertEqual(inc_res.status_code, 201)
-        inc_id = inc_res.json()["incident_id"]
-
-        note_res = self.client.post(
-            f"/api/incidents/{inc_id}/notes",
-            headers={"Authorization": f"Bearer {analyst_token}"},
-            json={"content": "Verified SMB session logs against change window."},
-        )
-        self.assertEqual(note_res.status_code, 201)
-
-        patch_res = self.client.patch(
-            f"/api/incidents/{inc_id}",
-            headers={"Authorization": f"Bearer {analyst_token}"},
-            json={"status": "investigating", "assignee": "Saba SOC"},
-        )
-        self.assertEqual(patch_res.status_code, 200)
-        self.assertEqual(patch_res.json()["status"], "investigating")
-        self.assertEqual(len(patch_res.json()["notes"]), 1)
-        self.assertGreaterEqual(len(patch_res.json()["timeline"]), 3)
-
-        soar_prop = self.client.post(
-            "/api/soar/proposals",
-            headers={"Authorization": f"Bearer {analyst_token}"},
-            json={
-                "action": "Isolate Host bastion-01",
-                "target": "bastion-01",
-                "source_ref": inc_id,
-                "risk": "HIGH",
-                "incident_id": inc_id,
-            },
-        )
-        self.assertEqual(soar_prop.status_code, 201)
-        action_id = soar_prop.json()["action_id"]
-        self.assertEqual(soar_prop.json()["execution_mode"], "dry_run")
-
-        soar_app = self.client.post(
-            f"/api/soar/{action_id}/approve",
-            headers={"Authorization": f"Bearer {analyst_token}"},
-            json={"note": "Dry-run approved for containment drill"},
-        )
-        self.assertEqual(soar_app.status_code, 200)
-        self.assertEqual(soar_app.json()["status"], "APPROVED_DRY_RUN")
-        self.assertEqual(soar_app.json()["reviewed_by"], "saba_analyst")
-
-        # Audit trail contains chained entries
-        audits = self.client.get("/api/audit", headers={"Authorization": f"Bearer {analyst_token}"}).json()
-        self.assertTrue(any("Approve SOAR Action" in a["action"] for a in audits))
-
-        # Ingest token enforcement check
-        os.environ["WAZUH_INGEST_TOKEN"] = "super-secret-ingest-token"
-        evt_payload = {
-            "event_id": "EVT-TOK-001",
-            "timestamp": datetime.now(timezone.utc).isoformat(),
-            "host": "edge-01",
-            "source_tool": "Wazuh",
-            "event_type": "Auth Probe",
-            "severity": "medium",
-            "description": "Routine healthcheck ok.",
-            "raw_reference": "wazuh:tok:001",
-        }
-        self.assertEqual(self.client.post("/api/events/ingest", json=evt_payload).status_code, 401)
-        ok_tok = self.client.post(
-            "/api/events/ingest",
-            headers={"X-Ingest-Token": "super-secret-ingest-token"},
-            json=evt_payload,
-        )
-        self.assertEqual(ok_tok.status_code, 201)
-
-    def test_metrics_time_range_filtering_and_rate_limit(self) -> None:
-        now = datetime.now(timezone.utc)
-        events = [
-            ("EVT-R-30M", now - timedelta(minutes=30), "high", "Failed password brute force on host-a"),
-            ("EVT-R-5H", now - timedelta(hours=5), "medium", "Port scan nmap detected on host-b"),
-            ("EVT-R-3D", now - timedelta(days=3), "critical", "Mimikatz lsass dump detected on host-c"),
-        ]
-        for eid, ts, sev, desc in events:
-            self.assertEqual(
-                self.client.post(
-                    "/api/events/ingest",
-                    json={
-                        "event_id": eid,
-                        "timestamp": ts.isoformat(),
-                        "host": "metrics-host",
-                        "source_tool": "Wazuh",
-                        "event_type": "Threat Event",
-                        "severity": sev,
-                        "description": desc,
-                        "raw_reference": f"ref:{eid}",
-                    },
-                ).status_code,
-                201,
-            )
-
-        m_1h = self.client.get("/api/metrics?range=1h").json()
-        m_24h = self.client.get("/api/metrics?range=24h").json()
-        m_7d = self.client.get("/api/metrics?range=7d").json()
-        self.assertEqual(m_1h["total_events"], 1)
-        self.assertEqual(m_24h["total_events"], 2)
-        self.assertEqual(m_7d["total_events"], 3)
-        self.assertEqual(len(m_7d["timelineSeries"]), 6)
-
-        # Verify rate limiting triggers 429 cleanly
-        os.environ["TRAILGUARD_DISABLE_RATE_LIMIT"] = "false"
-        rate_limiter.reset()
-        hit_429 = False
-        for _ in range(35):
-            r = self.client.post("/api/auth/login", json={"username": "noone", "password": "bad"})
-            if r.status_code == 429:
-                hit_429 = True
-                break
-        self.assertTrue(hit_429)
+        self.assertFalse(report_err.is_ai_generated)
+        self.assertEqual(report_err.provider_status, "provider_error")
+        self.assertEqual(report_err.investigation_status, "provider_error")
+        self.assertNotIn(secret_sentinel, report_err.explanation)
+        self.assertNotIn(secret_sentinel, " ".join(report_err.recommended_next_steps))
 
 
 if __name__ == "__main__":

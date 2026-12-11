@@ -157,13 +157,17 @@ export default function App() {
 
   const [authSession, setAuthSession] = useState<AuthSession | null>(() => getAuthSession());
   const [authStatus, setAuthStatus] = useState<AuthStatus | null>(null);
+  const [authSupported, setAuthSupported] = useState<boolean>(false);
+  const [soarSupported, setSoarSupported] = useState<boolean>(false);
   const [authModalOpen, setAuthModalOpen] = useState<boolean>(false);
   const [mlTraining, setMlTraining] = useState<boolean>(false);
 
   const [toasts, setToasts] = useState<ToastNotice[]>([]);
 
+  const mlSupported = Boolean(systemStatus.ml);
   const canMutateBackend =
     systemStatus.connectionState === 'connected' &&
+    authSupported &&
     (authSession?.user.role === 'admin' || authSession?.user.role === 'analyst');
 
   const pushToast = useCallback(
@@ -208,7 +212,14 @@ export default function App() {
             ? await fetchAuditLogsApi()
             : null;
 
-        setAuthStatus(authStatusRes.data);
+        const nextAuthSupported =
+          health.connectionState === 'connected' && authStatusRes.dataOrigin === 'backend';
+        const nextSoarSupported =
+          health.connectionState === 'connected' && soarRes.dataOrigin === 'backend';
+
+        setAuthStatus(nextAuthSupported ? authStatusRes.data : null);
+        setAuthSupported(nextAuthSupported);
+        setSoarSupported(nextSoarSupported);
 
         const effectiveAlerts = alertsRes.dataOrigin === 'backend' ? alertsRes.data : [];
         const effectiveIncidents = incidentsRes.dataOrigin === 'backend' ? incidentsRes.data : [];
@@ -239,8 +250,8 @@ export default function App() {
           metricsOk:
             health.connectionState === 'connected' ? metricsRes.dataOrigin === 'backend' : null,
           metricsError: metricsRes.error,
-          soarOk: health.connectionState === 'connected' ? soarRes.dataOrigin === 'backend' : false,
-          authAuthenticated: Boolean(currentSession),
+          soarOk: nextSoarSupported,
+          authAuthenticated: nextAuthSupported && Boolean(currentSession),
           lastSuccessfulSync: nextSyncStamp,
         });
 
@@ -255,9 +266,14 @@ export default function App() {
         if (health.connectionState === 'connected') {
           if (soarRes.dataOrigin === 'backend') {
             setResponseQueue(soarRes.data);
+          } else {
+            setResponseQueue([]);
           }
           if (auditRes && auditRes.dataOrigin === 'backend') {
             setAuditLog(auditRes.data);
+          } else {
+            const demoAuditIds = new Set(INITIAL_AUDIT_LOG.map((entry) => entry.id));
+            setAuditLog((prev) => prev.filter((entry) => !demoAuditIds.has(entry.id)));
           }
 
           if (alertsRes.dataOrigin === 'backend') {
@@ -1036,6 +1052,7 @@ export default function App() {
           systemStatus={systemStatus}
           dataOrigin={dataOrigin}
           authSession={authSession}
+          authSupported={authSupported}
           theme={theme}
           onToggleTheme={() => {
             const next = theme === 'dark' ? 'light' : 'dark';
@@ -1132,6 +1149,7 @@ export default function App() {
               }}
               onQuickAction={(alertId, action) => void handleAlertQuickAction(alertId, action)}
               onRetry={() => void synchronizeFromBackend(true, dashboardTimeRange)}
+              authSupported={authSupported}
               canMutateBackend={canMutateBackend}
               onOpenAuth={() => setAuthModalOpen(true)}
               onToast={pushToast}
@@ -1150,6 +1168,7 @@ export default function App() {
               onCreateIncident={(payload) => void handleCreateManualIncident(payload)}
               onUpdateIncidentStatus={(id, status) => void handleUpdateIncidentStatus(id, status)}
               onAddNote={handleAddIncidentNote}
+              authSupported={authSupported}
               canMutateBackend={canMutateBackend}
               onOpenAuth={() => setAuthModalOpen(true)}
               onDispatchPlaybook={async (inc) => {
@@ -1249,6 +1268,7 @@ export default function App() {
               onAnalystAction={(id, action) => void handleAiAnalystAction(id, action)}
               onNavigateAlerts={() => setActiveSection('threat-detection')}
               onRetry={() => void synchronizeFromBackend(true, dashboardTimeRange)}
+              authSupported={authSupported}
               canMutateBackend={canMutateBackend}
               onOpenAuth={() => setAuthModalOpen(true)}
             />
@@ -1256,6 +1276,7 @@ export default function App() {
 
           {activeSection === 'simulation-lab' && (
             <SimulationLabView
+              isBackendConnected={systemStatus.connectionState === 'connected'}
               onInjectScenario={(scenario) => {
                 void handleSimulateIngest(scenario);
               }}
@@ -1266,6 +1287,8 @@ export default function App() {
             <ResponseQueueView
               queue={responseQueue}
               systemStatus={systemStatus}
+              soarSupported={soarSupported}
+              authSupported={authSupported}
               canMutateBackend={canMutateBackend}
               onOpenAuth={() => setAuthModalOpen(true)}
               onApprove={async (id) => {
@@ -1341,7 +1364,8 @@ export default function App() {
             <AuditTrailView
               entries={auditLog}
               dataOrigin={dataOrigin}
-              isAuthenticated={Boolean(authSession)}
+              authSupported={authSupported}
+              isAuthenticated={Boolean(authSession) && authSupported}
               onOpenAuth={() => setAuthModalOpen(true)}
             />
           )}
@@ -1363,6 +1387,8 @@ export default function App() {
               onTestHealth={() => void synchronizeFromBackend(true, dashboardTimeRange)}
               authSession={authSession}
               authStatus={authStatus}
+              authSupported={authSupported}
+              mlSupported={mlSupported}
               mlTraining={mlTraining}
               onOpenAuth={() => setAuthModalOpen(true)}
               onTrainMlModel={() => void handleTrainMlModel()}

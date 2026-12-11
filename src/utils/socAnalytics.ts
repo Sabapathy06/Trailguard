@@ -531,11 +531,13 @@ export function buildSystemEndpointStatuses(params: {
         : params.authAuthenticated
           ? 'connected'
           : 'disconnected',
-      detail: !writeReady
-        ? 'Incident creation/updates and SOAR actions require backend write APIs & auth'
-        : params.authAuthenticated
-          ? 'Authenticated analyst/admin write operations & dry-run SOAR active'
-          : 'Endpoints active — sign in via Analyst Session to unlock write/SOAR mutations',
+      detail: !isUp
+        ? 'Requires active backend connection'
+        : !writeReady
+          ? 'Not mounted on active FastAPI deployment (/api/soar/* returned 404 or unavailable)'
+          : params.authAuthenticated
+            ? 'Authenticated analyst/admin write operations & dry-run SOAR active'
+            : 'Endpoints active — sign in via Analyst Session to unlock write/SOAR mutations',
       lastSync: writeReady ? syncStamp : null,
     },
   ];

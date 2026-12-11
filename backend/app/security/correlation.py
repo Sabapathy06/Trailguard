@@ -4,33 +4,237 @@ import json
 import sqlite3
 import uuid
 from dataclasses import dataclass, field
-from datetime import timedelta, timezone
+from datetime import datetime, timedelta, timezone
+from typing import Any, Iterable, Mapping
 
 from ..ml.anomaly import AnomalyScoreResult
-from ..security.detection_engine import SEVERITY_ORDER, DetectionResult
-from ..security.normalizer import NormalizedTelemetry
+from ..security.detection_engine import BENIGN_TEST_MARKERS, SEVERITY_ORDER, DetectionResult
+from ..security.normalizer import NormalizedTelemetry, extract_valid_ips
+
+
+@dataclass(frozen=True)
+class CorrelationConfig:
+    window_minutes: int = 60
+    forward_skew_minutes: int = 5
+    min_correlated_for_escalation: int = 2
+    ml_escalate_threshold: int = 82
+    max_correlated_ids: int = 15
 
 
 @dataclass
 class CorrelationResult:
     correlated_event_ids: list[str] = field(default_factory=list)
     correlation_reasons: list[str] = field(default_factory=list)
+    matched_dimensions: list[str] = field(default_factory=list)
     should_escalate_incident: bool = False
     incident_id: str | None = None
+
+
+def _coerce_candidate(item: NormalizedTelemetry | Mapping[str, Any]) -> dict[str, Any] | None:
+    if isinstance(item, NormalizedTelemetry):
+        return {
+            "event_id": item.event_id,
+            "timestamp": item.timestamp.astimezone(timezone.utc),
+            "host": item.host,
+            "source_tool": item.source_tool,
+            "event_type": item.event_type,
+            "severity": item.severity,
+            "description": item.description,
+            "raw_reference": item.raw_reference,
+            "source_ip": item.source_ip,
+            "destination_ip": item.destination_ip,
+            "username": item.username,
+            "rule_id": item.rule_id,
+        }
+    try:
+        raw_ts = item["timestamp"]
+        if isinstance(raw_ts, datetime):
+            ts = raw_ts.astimezone(timezone.utc) if raw_ts.tzinfo else raw_ts.replace(tzinfo=timezone.utc)
+        else:
+            ts = datetime.fromisoformat(str(raw_ts).strip().replace("Z", "+00:00"))
+            if ts.tzinfo is None:
+                ts = ts.replace(tzinfo=timezone.utc)
+            else:
+                ts = ts.astimezone(timezone.utc)
+        return {
+            "event_id": str(item["event_id"]).strip(),
+            "timestamp": ts,
+            "host": str(item["host"]).strip(),
+            "source_tool": str(item.get("source_tool") or "").strip(),
+            "event_type": str(item.get("event_type") or "").strip(),
+            "severity": str(item.get("severity") or "low").strip(),
+            "description": str(item.get("description") or "").strip(),
+            "raw_reference": str(item.get("raw_reference") or "").strip(),
+            "source_ip": str(item["source_ip"]).strip() if item.get("source_ip") else None,
+            "destination_ip": str(item["destination_ip"]).strip() if item.get("destination_ip") else None,
+            "username": str(item["username"]).strip() if item.get("username") else None,
+            "rule_id": str(item["rule_id"]).strip() if item.get("rule_id") else None,
+        }
+    except Exception:
+        return None
+
+
+def correlate_telemetry_batch(
+    telemetry: NormalizedTelemetry,
+    candidate_events: Iterable[NormalizedTelemetry | Mapping[str, Any]],
+    detection: DetectionResult,
+    ml_result: AnomalyScoreResult | None = None,
+    config: CorrelationConfig | None = None,
+) -> CorrelationResult:
+    """Group related events across host, source/destination IP, user, rule ID, and repeated alert types."""
+    if detection.is_benign_test_event:
+        return CorrelationResult()
+
+    cfg = config or CorrelationConfig()
+    ts_utc = telemetry.timestamp.astimezone(timezone.utc)
+    window_start = ts_utc - timedelta(minutes=cfg.window_minutes)
+    window_end = ts_utc + timedelta(minutes=cfg.forward_skew_minutes)
+
+    correlated_ids: list[str] = []
+    reasons: list[str] = []
+    matched_dimensions: set[str] = set()
+
+    same_host_count = 0
+    same_src_ip_count = 0
+    same_dst_ip_count = 0
+    same_user_count = 0
+    same_rule_count = 0
+    same_type_count = 0
+
+    telemetry_rule_ids = {
+        r["rule_id"].strip().lower()
+        for r in detection.matched_rules
+        if isinstance(r, dict) and r.get("rule_id")
+    }
+    if telemetry.rule_id:
+        telemetry_rule_ids.add(telemetry.rule_id.strip().lower())
+
+    for raw_item in candidate_events:
+        cand = _coerce_candidate(raw_item)
+        if not cand:
+            continue
+        if cand["event_id"] == telemetry.event_id:
+            continue
+        if not (window_start <= cand["timestamp"] <= window_end):
+            continue
+
+        desc_lower = cand["description"].lower()
+        if any(marker in desc_lower for marker in BENIGN_TEST_MARKERS):
+            continue
+
+        cand_text = f"{cand['description']} {cand['raw_reference']}"
+        cand_ips = set(extract_valid_ips(cand_text))
+        if cand["source_ip"]:
+            cand_ips.add(cand["source_ip"])
+        if cand["destination_ip"]:
+            cand_ips.add(cand["destination_ip"])
+
+        matched_this_row = False
+
+        if telemetry.host and cand["host"] == telemetry.host:
+            same_host_count += 1
+            matched_dimensions.add("host")
+            matched_this_row = True
+
+        if telemetry.source_ip and (
+            cand["source_ip"] == telemetry.source_ip or telemetry.source_ip in cand_ips
+        ):
+            same_src_ip_count += 1
+            matched_dimensions.add("source_ip")
+            matched_this_row = True
+
+        if telemetry.destination_ip and (
+            cand["destination_ip"] == telemetry.destination_ip or telemetry.destination_ip in cand_ips
+        ):
+            same_dst_ip_count += 1
+            matched_dimensions.add("destination_ip")
+            matched_this_row = True
+
+        if telemetry.username and (
+            (cand["username"] and cand["username"].lower() == telemetry.username.lower())
+            or telemetry.username.lower() in desc_lower
+        ):
+            same_user_count += 1
+            matched_dimensions.add("username")
+            matched_this_row = True
+
+        cand_rule = cand["rule_id"].lower() if cand["rule_id"] else ""
+        if telemetry_rule_ids and (
+            (cand_rule and cand_rule in telemetry_rule_ids)
+            or any(rid in cand_text.lower() for rid in telemetry_rule_ids)
+        ):
+            same_rule_count += 1
+            matched_dimensions.add("rule_id")
+            matched_this_row = True
+
+        # Only group purely by event_type when this event already carries an alert signal
+        # so unrelated benign/low events on separate hosts are not falsely grouped together.
+        if (
+            cand["event_type"]
+            and cand["event_type"] == telemetry.event_type
+            and (matched_this_row or detection.should_generate_alert)
+        ):
+            same_type_count += 1
+            matched_dimensions.add("event_type")
+            matched_this_row = True
+
+        if matched_this_row and cand["event_id"] not in correlated_ids:
+            correlated_ids.append(cand["event_id"])
+
+    if same_host_count > 0:
+        reasons.append(
+            f"{same_host_count} nearby event(s) observed on host '{telemetry.host}' within {cfg.window_minutes}m"
+        )
+    if same_src_ip_count > 0 and telemetry.source_ip:
+        reasons.append(
+            f"{same_src_ip_count} event(s) shared source IP {telemetry.source_ip} within {cfg.window_minutes}m"
+        )
+    if same_dst_ip_count > 0 and telemetry.destination_ip:
+        reasons.append(
+            f"{same_dst_ip_count} event(s) shared destination IP {telemetry.destination_ip} within {cfg.window_minutes}m"
+        )
+    if same_user_count > 0 and telemetry.username:
+        reasons.append(
+            f"{same_user_count} event(s) referenced identity '{telemetry.username}' within {cfg.window_minutes}m"
+        )
+    if same_rule_count > 0:
+        reasons.append(
+            f"{same_rule_count} event(s) matched overlapping rule identifier(s) within {cfg.window_minutes}m"
+        )
+    if same_type_count > 0:
+        reasons.append(
+            f"{same_type_count} repeated '{telemetry.event_type}' event(s) within {cfg.window_minutes}m"
+        )
+
+    ml_score = int(ml_result.score) if (ml_result is not None and ml_result.score is not None) else 0
+    should_escalate = bool(
+        (detection.effective_severity == "critical" and detection.matched_rules)
+        or (len(correlated_ids) >= cfg.min_correlated_for_escalation and detection.should_generate_alert)
+        or (ml_score >= cfg.ml_escalate_threshold and bool(detection.matched_rules))
+    )
+
+    return CorrelationResult(
+        correlated_event_ids=correlated_ids[: cfg.max_correlated_ids],
+        correlation_reasons=reasons,
+        matched_dimensions=sorted(matched_dimensions),
+        should_escalate_incident=should_escalate,
+    )
 
 
 def correlate_event(
     connection: sqlite3.Connection,
     telemetry: NormalizedTelemetry,
     detection: DetectionResult,
-    ml_result: AnomalyScoreResult,
+    ml_result: AnomalyScoreResult | None = None,
+    config: CorrelationConfig | None = None,
 ) -> CorrelationResult:
     if detection.is_benign_test_event:
         return CorrelationResult()
 
+    cfg = config or CorrelationConfig()
     ts_utc = telemetry.timestamp.astimezone(timezone.utc)
-    window_start = (ts_utc - timedelta(minutes=60)).isoformat().replace("+00:00", "Z")
-    window_end = (ts_utc + timedelta(minutes=5)).isoformat().replace("+00:00", "Z")
+    window_start = (ts_utc - timedelta(minutes=cfg.window_minutes)).isoformat().replace("+00:00", "Z")
+    window_end = (ts_utc + timedelta(minutes=cfg.forward_skew_minutes)).isoformat().replace("+00:00", "Z")
 
     rows = connection.execute(
         """
@@ -43,52 +247,13 @@ def correlate_event(
         (telemetry.event_id, window_start, window_end),
     ).fetchall()
 
-    correlated_ids: list[str] = []
-    reasons: list[str] = []
-    same_host_count = 0
-    same_ip_count = 0
-    same_user_count = 0
-    same_type_count = 0
-
-    for row in rows:
-        if "no security activity was performed" in str(row["description"]).lower():
-            continue
-        matched_this_row = False
-        if row["host"] == telemetry.host:
-            same_host_count += 1
-            matched_this_row = True
-        if telemetry.source_ip and telemetry.source_ip in f"{row['description']} {row['raw_reference']}":
-            same_ip_count += 1
-            matched_this_row = True
-        if telemetry.username and telemetry.username.lower() in str(row["description"]).lower():
-            same_user_count += 1
-            matched_this_row = True
-        if row["event_type"] == telemetry.event_type:
-            same_type_count += 1
-            matched_this_row = True
-
-        if matched_this_row and row["event_id"] not in correlated_ids:
-            correlated_ids.append(row["event_id"])
-
-    if same_host_count > 0:
-        reasons.append(f"{same_host_count} prior event(s) on host '{telemetry.host}' within 60m")
-    if same_ip_count > 0 and telemetry.source_ip:
-        reasons.append(f"{same_ip_count} event(s) involving source IP {telemetry.source_ip} within 60m")
-    if same_user_count > 0 and telemetry.username:
-        reasons.append(f"{same_user_count} event(s) targeting user '{telemetry.username}' within 60m")
-    if same_type_count > 0:
-        reasons.append(f"{same_type_count} repeated '{telemetry.event_type}' event(s) within 60m")
-
-    should_escalate = bool(
-        (detection.effective_severity == "critical" and detection.matched_rules)
-        or (len(correlated_ids) >= 2 and detection.should_generate_alert)
-        or (ml_result.score >= 82 and bool(detection.matched_rules))
-    )
-
-    return CorrelationResult(
-        correlated_event_ids=correlated_ids[:15],
-        correlation_reasons=reasons,
-        should_escalate_incident=should_escalate,
+    candidates = [dict(row) for row in rows]
+    return correlate_telemetry_batch(
+        telemetry=telemetry,
+        candidate_events=candidates,
+        detection=detection,
+        ml_result=ml_result,
+        config=cfg,
     )
 
 
@@ -100,7 +265,7 @@ def link_or_create_correlated_incident(
     connection: sqlite3.Connection,
     telemetry: NormalizedTelemetry,
     detection: DetectionResult,
-    ml_result: AnomalyScoreResult,
+    ml_result: AnomalyScoreResult | None,
     correlation: CorrelationResult,
     alert_id: str | None,
 ) -> str | None:
@@ -114,6 +279,7 @@ def link_or_create_correlated_incident(
         if detection.recommendations
         else "Review correlated alerts and isolate host only after analyst verification."
     )
+    ml_score = int(ml_result.score) if (ml_result is not None and ml_result.score is not None) else 0
 
     existing = connection.execute(
         """
@@ -138,7 +304,7 @@ def link_or_create_correlated_incident(
         for t in tactics:
             if t not in existing_tactics:
                 existing_tactics.append(t)
-        max_score = max(int(existing["anomaly_score"] or 0), ml_result.score)
+        max_score = max(int(existing["anomaly_score"] or 0), ml_score)
 
         connection.execute(
             """
@@ -175,7 +341,7 @@ def link_or_create_correlated_incident(
             (
                 incident_id,
                 f"{title} on {telemetry.host}",
-                f"{telemetry.description} Correlation: {summary_reasons}",
+                f"{telemetry.description} Correlation signals: {summary_reasons}",
                 detection.effective_severity,
                 "open",
                 telemetry.host,
@@ -185,7 +351,7 @@ def link_or_create_correlated_incident(
                 json.dumps(tactics),
                 recommendation_text,
                 "CORRELATED_TRIAGE",
-                ml_result.score,
+                ml_score,
                 now_iso,
                 now_iso,
             ),

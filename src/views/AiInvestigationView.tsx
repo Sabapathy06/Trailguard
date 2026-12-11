@@ -22,6 +22,7 @@ interface AiInvestigationViewProps {
   ) => void;
   onNavigateAlerts?: () => void;
   onRetry?: () => void;
+  authSupported?: boolean;
   canMutateBackend?: boolean;
   onOpenAuth?: () => void;
 }
@@ -37,6 +38,7 @@ export const AiInvestigationView: React.FC<AiInvestigationViewProps> = ({
   onAnalystAction,
   onNavigateAlerts,
   onRetry,
+  authSupported = false,
   canMutateBackend = false,
   onOpenAuth,
 }) => {
@@ -1162,7 +1164,9 @@ export const AiInvestigationView: React.FC<AiInvestigationViewProps> = ({
                 {baseDossier.dataOrigin === 'backend'
                   ? canMutateBackend
                     ? 'Live Authenticated'
-                    : 'Sign In Required'
+                    : authSupported
+                      ? 'Sign In Required'
+                      : 'Read-Only API'
                   : 'Demo Local'}
               </span>
             </div>
@@ -1170,13 +1174,19 @@ export const AiInvestigationView: React.FC<AiInvestigationViewProps> = ({
             {baseDossier.dataOrigin === 'backend' && !canMutateBackend ? (
               <div className="p-3.5 rounded-lg bg-surface-container-low border border-border-subtle/60 flex flex-col gap-2">
                 <div className="flex items-center gap-2 text-severity-medium font-mono text-[11px] font-semibold uppercase">
-                  <span className="material-symbols-outlined text-[16px]">lock</span>
-                  <span>Analyst Sign-In Required</span>
+                  <span className="material-symbols-outlined text-[16px]">
+                    {authSupported ? 'lock' : 'link_off'}
+                  </span>
+                  <span>
+                    {authSupported ? 'Analyst Sign-In Required' : 'Read-Only Backend Investigation'}
+                  </span>
                 </div>
                 <p className="text-[12px] text-text-secondary leading-relaxed">
-                  Sign in as an Analyst or Admin to triage this event via PATCH /api/alerts or stage dry-run SOAR capture/escalation actions.
+                  {authSupported
+                    ? 'Sign in as an Analyst or Admin to triage this event via PATCH /api/alerts or stage dry-run SOAR capture/escalation actions.'
+                    : 'Connected FastAPI backend supports /api/events/{id}/analyze but does not expose /api/auth, PATCH /api/alerts, or SOAR write endpoints.'}
                 </p>
-                {onOpenAuth && (
+                {authSupported && onOpenAuth && (
                   <button
                     type="button"
                     onClick={onOpenAuth}

@@ -1763,8 +1763,56 @@ test('Day 7 Full-Stack: normalizeThreatAnalysisFromApi maps hybrid IsolationFore
   assert.ok(dossier.mlScoreLabel?.includes('IsolationForest'));
 });
 
+test('Final Capability Honesty: connected API without /api/auth, /api/soar, or /health.ml reports unavailable cleanly without fabricating support', async () => {
+  const server = http.createServer((req, res) => {
+    const url = req.url ?? '/';
+    res.setHeader('Content-Type', 'application/json');
+    if (url === '/health') {
+      res.writeHead(200);
+      res.end(JSON.stringify({ status: 'ok', database: 'connected' }));
+      return;
+    }
+    res.writeHead(404);
+    res.end(JSON.stringify({ detail: 'Not Found' }));
+  });
 
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const addr = server.address();
+  assert.ok(addr && typeof addr !== 'string');
+  setRuntimeApiBaseUrl(`http://127.0.0.1:${addr.port}`);
+  clearAuthSession();
 
+  try {
+    const [health, authStatusRes, soarRes] = await Promise.all([
+      checkHealth(),
+      fetchAuthStatus(),
+      fetchSoarQueueApi(),
+    ]);
 
+    assert.equal(health.connectionState, 'connected');
+    assert.equal(health.ml, undefined);
+    assert.equal(authStatusRes.dataOrigin, 'sample');
+    assert.equal(authStatusRes.statusCode, 404);
+    assert.equal(soarRes.dataOrigin, 'sample');
+    assert.equal(soarRes.statusCode, 404);
 
+    const endpoints = buildSystemEndpointStatuses({
+      health,
+      alertsOk: true,
+      incidentsOk: true,
+      metricsOk: true,
+      soarOk: false,
+      authAuthenticated: false,
+      lastSuccessfulSync: '2026-01-15T15:10:00Z',
+    });
+    const soarRow = endpoints.find((e) => e.endpoint.includes('/api/soar'));
+    const analyzeRow = endpoints.find((e) => e.endpoint.includes('/analyze'));
+    assert.equal(soarRow?.status, 'unavailable');
+    assert.ok(soarRow?.detail.includes('404'));
+    assert.ok(analyzeRow?.detail.includes('Rule-based analysis active'));
+  } finally {
+    setRuntimeApiBaseUrl('');
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
 
