@@ -3,7 +3,6 @@ export type NavSection =
   | 'threat-detection'
   | 'incidents'
   | 'ai-investigation'
-  | 'simulation-lab'
   | 'response-queue'
   | 'log-management'
   | 'performance'
@@ -12,11 +11,11 @@ export type NavSection =
 
 export type Severity = 'low' | 'medium' | 'high' | 'critical';
 
-export type AlertTab = 'all' | 'review' | 'suppressed' | 'simulation';
+export type AlertTab = 'all' | 'review' | 'suppressed';
 
 export type IncidentStatus = 'open' | 'investigating' | 'pending' | 'resolved';
 
-export type DataOrigin = 'backend' | 'sample';
+export type DataOrigin = 'backend' | 'sample' | 'none';
 
 export type BackendConnectionState = 'connected' | 'disconnected' | 'unavailable';
 

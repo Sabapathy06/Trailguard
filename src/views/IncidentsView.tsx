@@ -59,7 +59,7 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
   const [showCreateModal, setShowCreateModal] = useState(false);
 
   const [newTitle, setNewTitle] = useState('');
-  const [newHost, setNewHost] = useState('prod-k8s-worker-11.corp');
+  const [newHost, setNewHost] = useState('');
   const [newSeverity, setNewSeverity] = useState<Severity>('high');
   const [newTactic, setNewTactic] = useState('TA0006 Credential Access');
   const [newDescription, setNewDescription] = useState('');
@@ -106,7 +106,7 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
     if (!newTitle.trim()) return;
     onCreateIncident({
       shortTitle: newTitle.trim(),
-      primaryHost: newHost.trim() || 'unassigned-host.corp',
+      primaryHost: newHost.trim(),
       severity: newSeverity,
       tactic: newTactic,
       description: newDescription.trim() || undefined,
@@ -117,7 +117,7 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
   };
 
   const isBackendConnected = systemStatus.connectionState === 'connected';
-  const isReadOnlyBackend = isBackendConnected && !canMutateBackend;
+  const isReadOnlyBackend = !canMutateBackend;
 
   const counts = {
     all: incidents.length,
@@ -162,12 +162,12 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
                   : canMutateBackend
                     ? 'Live FastAPI Incidents (Authenticated)'
                     : 'Live FastAPI Incidents (Sign In to Mutate)'
-                : 'Disconnected · Demo Dossiers (Not Live)'}
+                : 'Disconnected · No Live Incidents'}
             </span>
           </div>
           <button
             type="button"
-            disabled={isReadOnlyBackend && !authSupported}
+            disabled={!isBackendConnected || (isReadOnlyBackend && !authSupported)}
             title={
               isReadOnlyBackend
                 ? authSupported
@@ -175,9 +175,12 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
                   : 'Unavailable: connected backend does not expose /api/auth or incident creation endpoints.'
                 : isBackendConnected
                   ? 'Create a persistent FastAPI incident dossier'
-                  : 'Create a local Demo Mode incident dossier'
+                  : 'Connect the backend to create a persistent incident'
             }
             onClick={() => {
+              if (!isBackendConnected) {
+                return;
+              }
               if (isReadOnlyBackend) {
                 if (authSupported) onOpenAuth?.();
               } else {
@@ -239,8 +242,8 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
             </span>
             <span className="font-mono text-[11px] text-severity-medium truncate">
               {apiError
-                ? `Backend disconnected (${apiError}). Showing labelled demo dossiers.`
-                : 'FastAPI backend disconnected — showing labelled demo incident dossiers (not live incidents).'}
+                ? `Backend disconnected (${apiError}). No live incidents are displayed.`
+                : 'FastAPI backend disconnected — no live incident records are displayed.'}
             </span>
           </div>
           <button
@@ -568,7 +571,7 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
                           {inc.hasAssignee === false || inc.assignee === 'Unavailable' ? (
                             'Assignee: Unavailable (not provided by API)'
                           ) : inc.assignee === 'Unassigned' ? (
-                            'Unassigned · Demo triage ready'
+                            'Unassigned · Awaiting triage'
                           ) : (
                             <>
                               Assigned to{' '}
@@ -765,11 +768,9 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
                     </h3>
                   </div>
                   <span className="font-mono text-[11px] text-text-muted">
-                    {activeIncident.dataOrigin === 'sample'
-                      ? 'Demo Sample Timeline Reconstruction'
-                      : activeIncident.timeline.length > 0
-                        ? 'Chronological Backend Event Sequence'
-                        : 'No timeline events returned by API'}
+                    {activeIncident.timeline.length > 0
+                      ? 'Chronological Backend Event Sequence'
+                      : 'No timeline events returned by API'}
                   </span>
                 </div>
 
@@ -836,11 +837,9 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
                     </h3>
                   </div>
                   <span className="font-mono text-[11px] text-text-muted">
-                    {activeIncident.dataOrigin === 'sample'
-                      ? 'Demo Sample Notes'
-                      : canMutateBackend
-                        ? 'Persistent FastAPI Analyst Notes'
-                        : 'Backend Analyst Notes (Sign In to Post)'}
+                    {canMutateBackend
+                      ? 'Persistent FastAPI Analyst Notes'
+                      : 'Backend Analyst Notes (Sign In to Post)'}
                   </span>
                 </div>
 
@@ -1040,7 +1039,7 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
                           : 'Read-Only Backend Incident View'
                         : isBackendConnected
                           ? 'Authenticated Live Incident & SOAR Dry-Run Gate'
-                          : 'SOAR Proposal Staging Gate (Demo Mode)'}
+                          : 'Backend Required for Persistent Actions'}
                     </span>
                     <span className="text-[11px] text-text-muted">
                       {isReadOnlyBackend
@@ -1049,7 +1048,7 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
                           : 'Connected FastAPI deployment does not expose incident mutation, /api/auth, or /api/soar endpoints.'
                         : isBackendConnected
                           ? 'Incident status patches persist to SQLite; containment actions stage safely as dry-run proposals in /api/soar/queue.'
-                          : 'No live host blocking runs in-browser; demo proposals stage locally in Response Queue.'}
+                          : 'Connect the backend to save incident and response actions.'}
                     </span>
                   </div>
                 </div>
@@ -1273,8 +1272,10 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
                   </span>
                   <input
                     type="text"
+                    required
                     value={newHost}
                     onChange={(e) => setNewHost(e.target.value)}
+                    placeholder="Enter the affected host"
                     className="px-3 py-2 rounded-lg bg-surface-container-low text-text-primary font-mono text-[12px] border border-border-subtle focus:outline-none focus:border-primary"
                   />
                 </label>

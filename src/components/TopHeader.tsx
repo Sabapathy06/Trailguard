@@ -24,7 +24,6 @@ const SECTION_TITLES: Record<NavSection, string> = {
   'threat-detection': 'Threat detection',
   incidents: 'Incidents',
   'ai-investigation': 'AI investigation',
-  'simulation-lab': 'Simulation lab',
   'response-queue': 'Response queue',
   'log-management': 'Log management',
   performance: 'Performance',
@@ -344,7 +343,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                   No matches for &ldquo;{query}&rdquo;
                 </p>
                 <p className="font-mono text-[11px] text-text-muted">
-                  Try EVT-92810-TG, INC-2025-0891, auth-srv, or AD-DC01
+                  Search for an alert, incident, or host from backend telemetry
                 </p>
               </div>
             ) : (
@@ -537,7 +536,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
           >
             {dataOrigin === 'backend' && systemStatus.connectionState === 'connected'
               ? 'Live Backend'
-              : 'Disconnected · Demo Data'}
+              : 'Disconnected · No Live Data'}
           </span>
         </button>
 
@@ -562,7 +561,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                 </span>
                 {dataOrigin !== 'backend' && (
                   <span className="font-mono text-[9px] text-severity-medium uppercase">
-                    Demo Sample Signals · Not Live Detections
+                    No Live Signals
                   </span>
                 )}
               </div>

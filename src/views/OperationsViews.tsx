@@ -14,157 +14,6 @@ import {
   formatDisplayTimestamp,
 } from '../utils/socAnalytics';
 
-interface SimulationLabProps {
-  isBackendConnected?: boolean;
-  onInjectScenario: (scenario: {
-    title: string;
-    tag: string;
-    host: string;
-    hostKey: string;
-    sourceTool: string;
-    sourceKey: string;
-    severity: 'critical' | 'high' | 'medium';
-    description: string;
-    mitreId: string;
-  }) => void;
-}
-
-const SCENARIOS = [
-  {
-    id: 'sim-sudo',
-    title: 'Sudo Heap Overflow Exploit Probe',
-    tag: 'CVE-2021-3156',
-    host: 'auth-srv-us-east.corp',
-    hostKey: 'auth-srv',
-    sourceTool: 'auditd/syslog',
-    sourceKey: 'auditd',
-    severity: 'critical' as const,
-    mitreId: 'T1068',
-    description:
-      'Simulated Baron Samedit sudoedit heap buffer overflow spawning an interactive root shell.',
-  },
-  {
-    id: 'sim-dns',
-    title: 'High-Entropy DNS TXT Exfiltration',
-    tag: 'DNS-C2',
-    host: 'k8s-ingress-prod-02',
-    hostKey: 'k8s-ingress',
-    sourceTool: 'Zeek Network',
-    sourceKey: 'zeek',
-    severity: 'high' as const,
-    mitreId: 'T1071.004',
-    description:
-      'Synthetic base32-encoded payload chunks dispatched to isolated sinkhole nameserver.',
-  },
-  {
-    id: 'sim-kerb',
-    title: 'Kerberoasting RC4_HMAC Ticket Sweep',
-    tag: 'T1558.003',
-    host: 'vpn-edge-gateway-eu',
-    hostKey: 'gw-vpn',
-    sourceTool: 'Suricata IDS',
-    sourceKey: 'suricata',
-    severity: 'high' as const,
-    mitreId: 'T1558.003',
-    description:
-      'Simulated TGS-REQ enumeration targeting service principal accounts with weak RC4 cipher.',
-  },
-  {
-    id: 'sim-cron',
-    title: 'Shared Memory Cron Persistence Drop',
-    tag: 'T1053.003',
-    host: 'db-cluster-node-04',
-    hostKey: 'db-cluster',
-    sourceTool: 'CrowdStrike EDR',
-    sourceKey: 'edr',
-    severity: 'medium' as const,
-    mitreId: 'T1053.003',
-    description:
-      'Synthetic crontab mutation referencing hidden payload in /dev/shm/.systemd-cache.',
-  },
-];
-
-export const SimulationLabView: React.FC<SimulationLabProps> = ({
-  isBackendConnected = false,
-  onInjectScenario,
-}) => {
-  const [lastLaunched, setLastLaunched] = useState<string | null>(null);
-
-  return (
-    <div className="p-6 flex flex-col gap-5 max-w-[1720px] mx-auto w-full">
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
-        <div>
-          <span className="font-mono text-[10px] font-semibold text-text-muted uppercase tracking-widest">
-            OPERATIONS / ADVERSARY EMULATION
-          </span>
-          <h1 className="text-[32px] leading-[40px] tracking-[-0.02em] font-semibold text-text-primary mt-1">
-            Simulation Lab
-          </h1>
-          <p className="text-[14px] text-text-secondary">
-            {isBackendConnected
-              ? 'Inject clearly labelled synthetic attack vectors into POST /api/events/ingest to test live detection rules and triage workflows.'
-              : 'Inject isolated synthetic attack vectors into the local Demo detection stream (backend offline).'}
-          </p>
-        </div>
-        <span
-          className={`px-2.5 py-1 rounded-full font-mono text-[11px] font-semibold uppercase self-start ${
-            isBackendConnected
-              ? 'bg-status-operational/15 text-status-operational'
-              : 'bg-severity-medium/15 text-severity-medium'
-          }`}
-        >
-          {isBackendConnected ? 'Target: Live /api/events/ingest' : 'Target: Local Demo Stream'}
-        </span>
-      </div>
-
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        {SCENARIOS.map((sc) => (
-          <div
-            key={sc.id}
-            className="rounded-xl bg-surface-card p-5 flex flex-col justify-between gap-4 border border-border-subtle/60"
-          >
-            <div className="flex flex-col gap-2">
-              <div className="flex items-center justify-between gap-2">
-                <span className="font-mono text-[11px] text-secondary font-semibold">
-                  MITRE {sc.mitreId} · {sc.sourceTool}
-                </span>
-                <span
-                  className={`px-2 py-0.5 rounded font-mono text-[10px] font-semibold uppercase ${
-                    sc.severity === 'critical'
-                      ? 'bg-severity-critical/15 text-severity-critical'
-                      : sc.severity === 'high'
-                        ? 'bg-severity-high/15 text-severity-high'
-                        : 'bg-severity-medium/15 text-severity-medium'
-                  }`}
-                >
-                  {sc.severity}
-                </span>
-              </div>
-              <h2 className="text-[16px] font-semibold text-text-primary">{sc.title}</h2>
-              <p className="text-[13px] text-text-secondary leading-relaxed">{sc.description}</p>
-            </div>
-
-            <div className="flex items-center justify-between pt-3 border-t border-border-subtle/50">
-              <span className="font-mono text-[11px] text-text-muted">Target: {sc.host}</span>
-              <button
-                type="button"
-                onClick={() => {
-                  onInjectScenario(sc);
-                  setLastLaunched(sc.id);
-                }}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-primary text-on-primary font-mono text-[11px] font-semibold hover:bg-secondary transition-colors"
-              >
-                <span className="material-symbols-outlined text-[16px]">bolt</span>
-                <span>{lastLaunched === sc.id ? 'Injected into Stream' : 'Launch Vector'}</span>
-              </button>
-            </div>
-          </div>
-        ))}
-      </div>
-    </div>
-  );
-};
-
 interface ResponseQueueProps {
   queue: ResponseQueueItem[];
   systemStatus: SystemStatus;
@@ -187,7 +36,7 @@ export const ResponseQueueView: React.FC<ResponseQueueProps> = ({
   onReject,
 }) => {
   const isBackendConnected = systemStatus.connectionState === 'connected';
-  const soarExecutable = !isBackendConnected || (soarSupported && Boolean(canMutateBackend));
+  const soarExecutable = isBackendConnected && soarSupported && Boolean(canMutateBackend);
 
   return (
     <div className="p-6 flex flex-col gap-5 max-w-[1720px] mx-auto w-full">
@@ -218,7 +67,7 @@ export const ResponseQueueView: React.FC<ResponseQueueProps> = ({
               : canMutateBackend
                 ? 'SOAR Bridge: LIVE DRY-RUN ACTIVE'
                 : 'SOAR Bridge: SIGN IN REQUIRED'
-            : 'SOAR Bridge: DEMO DRY-RUN'}
+            : 'SOAR Bridge: UNAVAILABLE'}
         </span>
       </div>
 
@@ -320,34 +169,28 @@ export const ResponseQueueView: React.FC<ResponseQueueProps> = ({
                         <div className="inline-flex items-center gap-1.5">
                           <button
                             type="button"
-                            disabled={isBackendConnected && !soarExecutable}
+                            disabled={!soarExecutable}
                             title={
-                              isBackendConnected && !soarExecutable
+                              !soarExecutable
                                 ? 'Sign in as Analyst or Admin to approve SOAR dry-run.'
-                                : isBackendConnected
-                                  ? 'Record dry-run approval in FastAPI SOAR queue'
-                                  : 'Record dry-run approval in Demo Mode'
+                                : 'Record dry-run approval in FastAPI SOAR queue'
                             }
                             onClick={() => {
                               if (soarExecutable) onApprove(item.id);
                             }}
                             className={`px-2.5 py-1 rounded font-mono text-[11px] font-semibold transition-colors ${
-                              isBackendConnected && !soarExecutable
+                              !soarExecutable
                                 ? 'bg-surface-container text-text-muted opacity-55 cursor-not-allowed'
                                 : 'bg-primary text-on-primary hover:bg-secondary'
                             }`}
                           >
-                            {isBackendConnected
-                              ? soarExecutable
-                                ? 'Approve (Dry-Run)'
-                                : 'Sign In Required'
-                              : 'Record Dry-Run'}
+                            {soarExecutable ? 'Approve (Dry-Run)' : 'Unavailable'}
                           </button>
                           <button
                             type="button"
-                            disabled={isBackendConnected && !soarExecutable}
+                            disabled={!soarExecutable}
                             title={
-                              isBackendConnected && !soarExecutable
+                              !soarExecutable
                                 ? 'Sign in as Analyst or Admin to reject proposal.'
                                 : 'Reject containment proposal'
                             }
@@ -355,7 +198,7 @@ export const ResponseQueueView: React.FC<ResponseQueueProps> = ({
                               if (soarExecutable) onReject(item.id);
                             }}
                             className={`px-2.5 py-1 rounded font-mono text-[11px] transition-colors ${
-                              isBackendConnected && !soarExecutable
+                              !soarExecutable
                                 ? 'bg-surface-container text-text-muted opacity-55 cursor-not-allowed'
                                 : 'bg-surface-container text-text-secondary hover:text-severity-critical'
                             }`}
@@ -424,7 +267,7 @@ export const LogManagementView: React.FC<LogManagementProps> = ({
               </span>
             ) : (
               <span className="px-2 py-0.5 rounded bg-severity-medium/15 text-severity-medium font-mono text-[10px] font-semibold uppercase">
-                Demo Sample Archive · Not Live Logs
+                No Live Telemetry
               </span>
             )}
           </div>
@@ -432,7 +275,7 @@ export const LogManagementView: React.FC<LogManagementProps> = ({
             Log Management
           </h1>
           <p className="text-[14px] text-text-secondary">
-            Normalized telemetry records synced from active backend alert feeds or demo archive.
+            Normalized telemetry records synced from the active backend alert feed.
           </p>
         </div>
         <div className="relative w-full sm:w-80">
@@ -588,7 +431,7 @@ export const PerformanceView: React.FC<PerformanceViewProps> = ({
           ? systemStatus.ml
             ? `ML: ${systemStatus.ml.model_version} · AI: ${systemStatus.ai?.configured ? 'Gemini Live' : 'Local Synthesis'}`
             : 'Rule-based priority (/analyze) · External ML/AI pending'
-          : 'Demo dataset fallback active',
+          : 'No backend data is available',
       tone: isConnected ? 'text-primary' : 'text-text-muted',
     },
   ];
@@ -790,7 +633,7 @@ export const AuditTrailView: React.FC<AuditTrailProps> = ({
                   : isAuthenticated
                     ? 'Live Persistent /api/audit Ledger'
                     : 'Sign In to Load Persistent /api/audit'
-                : 'Demo Sample Session Ledger'}
+                : 'No Live Audit Records'}
             </span>
           </div>
           <h1 className="text-[32px] leading-[40px] tracking-[-0.02em] font-semibold text-text-primary mt-1">
@@ -803,7 +646,7 @@ export const AuditTrailView: React.FC<AuditTrailProps> = ({
                 : isAuthenticated
                   ? 'Cryptographically hash-chained audit ledger persisted in SQLite via FastAPI /api/audit.'
                   : 'Session audit log of analyst triage actions. Sign in when connected to load the persistent /api/audit ledger.'
-              : 'Previewing demo sample audit ledger while backend is disconnected.'}
+              : 'No persisted audit records are available while the backend is disconnected.'}
           </p>
         </div>
         {dataOrigin === 'backend' && authSupported && !isAuthenticated && onOpenAuth && (
@@ -979,7 +822,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               aria-label="FastAPI Backend Base URL"
               value={urlInput}
               onChange={(e) => setUrlInput(e.target.value)}
-              placeholder="https://your-fastapi-backend.onrender.com (leave empty for Demo Mode)"
+              placeholder="https://your-fastapi-backend.onrender.com"
               className="flex-1 px-3 py-2 rounded-lg bg-surface-container-low text-text-primary font-mono text-[12px] border border-border-subtle focus:outline-none focus:border-primary"
             />
             <button
@@ -1016,7 +859,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 }}
                 className="px-3 py-2 rounded-lg bg-surface-container text-text-secondary hover:text-text-primary font-mono text-[11px] transition-colors whitespace-nowrap disabled:opacity-60"
               >
-                Use Demo Mode
+                Clear Backend URL
               </button>
             )}
           </div>

@@ -50,7 +50,7 @@ All timestamps supplied to ingestion must include a timezone; the backend normal
 | `POST /api/events/{event_id}/analyze` | Persist a hybrid local investigation with deterministic rules, anomaly score, correlation, and optional Gemini provider metadata. |
 | `GET /api/events/{event_id}/analysis` | Retrieve the stored analysis. |
 | `GET /api/ml/status` | Report model training state and optional AI provider configuration. |
-| `POST /api/ml/train` | Train the local model from stored events; admin bearer authentication required. Accepts `include_synthetic_baseline` to explicitly enable/disable demo bootstrap samples. |
+| `POST /api/ml/train` | Train the local model from stored events; admin bearer authentication required. `include_synthetic_baseline` defaults to `false`; training requires enough valid stored telemetry. |
 | `/api/auth/*` | Bootstrap/login/status/current-user and admin user management. |
 | `GET /api/metrics` | Dashboard event, alert, and incident counts. |
 
@@ -74,9 +74,11 @@ npm run dev
 
 Open the displayed local frontend URL (normally `http://localhost:3000`) and use its backend health probe/refresh. The backend CORS allowlist includes the configured frontend origin `https://trailguard-frontend.onrender.com` and local Vite origins on ports 3000/5173. Bootstrap/login at `/api/auth` for protected analyst operations. For incident status changes without a bearer token, a long, random `TRAILGUARD_API_KEY` can be used as `X-API-Key`; never put the key in frontend code or a `VITE_` variable.
 
-## Hosted frontend limitation and safe demo
+## Hosted frontend and real-data presentation
 
-The public Vercel/Render frontend cannot reach `localhost` on a developer's computer. No Render service has been created or deployed. Local development keeps public reads and optional ingestion-token protection by default; the Render blueprint enables authenticated reads, disables public admin bootstrap, and fails closed on ingestion until `WAZUH_INGEST_TOKEN` is configured. Do not expose the API before setting initial admin credentials and the ingest token in Render's secret settings. Review Render's current service/disk charges before deployment. Until a protected HTTPS backend is deployed and approved, demonstrate with the frontend and API on the same controlled local machine/network; otherwise leave `VITE_API_BASE_URL` unset so the UI stays in its clearly labelled demo mode.
+A hosted frontend cannot reach `localhost` on a developer's computer. Set `VITE_API_BASE_URL` to the authorized HTTPS backend URL and configure the backend's admin credentials and `WAZUH_INGEST_TOKEN` through the host's secret settings. The Render blueprint enables authenticated reads, disables public admin bootstrap, and fails closed on ingestion until the token is configured. Do not expose the API without those protections.
+
+If `VITE_API_BASE_URL` is unset or the backend is unavailable, the UI shows empty/error states; it does not display demo alerts, incidents, analysis, or offline actions. That does not create live telemetry: connect an authorized source that forwards events and verify its provenance before presenting the records as real.
 
 No live Wazuh, Sysmon, or Suricata collector is started by the API. Wazuh-shaped and other sample requests are fixtures unless a separate trusted integration explicitly forwards verified sensor data. Ingestion uses deterministic rules and a provisional cold-start score until there is sufficient real or labeled training data; these scores are triage aids, not proof of malicious activity. Gemini is not used unless a server-side `GEMINI_API_KEY` is configured. Incident correlation may create/update an incident for high-confidence escalation conditions, but the API performs no blocking or containment.
 

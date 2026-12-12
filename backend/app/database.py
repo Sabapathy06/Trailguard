@@ -241,3 +241,53 @@ def initialize_database() -> None:
     with database_connection() as connection:
         connection.executescript(SCHEMA)
         _apply_additive_migrations(connection)
+        event_columns = {
+            str(row["name"])
+            for row in connection.execute("PRAGMA table_info(security_events)").fetchall()
+        }
+        if not {"description", "raw_reference"}.issubset(event_columns):
+            return
+        synthetic_event_ids = [
+            str(row["event_id"])
+            for row in connection.execute(
+                """
+                SELECT event_id
+                FROM security_events
+                WHERE description LIKE 'SYNTHETIC SAMPLE ONLY%'
+                  AND raw_reference LIKE 'sample:%'
+                """
+            ).fetchall()
+        ]
+        if synthetic_event_ids:
+            placeholders = ",".join("?" for _ in synthetic_event_ids)
+            connection.execute(
+                f"DELETE FROM alerts WHERE event_id IN ({placeholders}) "
+                "AND description LIKE 'SYNTHETIC SAMPLE ONLY%'",
+                synthetic_event_ids,
+            )
+            deletable_event_ids = [
+                str(row["event_id"])
+                for row in connection.execute(
+                    f"""
+                    SELECT event_id
+                    FROM security_events
+                    WHERE event_id IN ({placeholders})
+                      AND NOT EXISTS (
+                          SELECT 1 FROM alerts
+                          WHERE alerts.event_id = security_events.event_id
+                      )
+                    """,
+                    synthetic_event_ids,
+                ).fetchall()
+            ]
+            if not deletable_event_ids:
+                return
+            deletable_placeholders = ",".join("?" for _ in deletable_event_ids)
+            connection.execute(
+                f"DELETE FROM event_analyses WHERE event_id IN ({deletable_placeholders})",
+                deletable_event_ids,
+            )
+            connection.execute(
+                f"DELETE FROM security_events WHERE event_id IN ({deletable_placeholders})",
+                deletable_event_ids,
+            )

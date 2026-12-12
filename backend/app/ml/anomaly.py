@@ -253,7 +253,7 @@ class AnomalyModelManager:
     def train_from_database(
         self,
         connection: sqlite3.Connection,
-        include_synthetic_baseline: bool = True,
+        include_synthetic_baseline: bool = False,
     ) -> dict[str, Any]:
         rows = connection.execute(
             """

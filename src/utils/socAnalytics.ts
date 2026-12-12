@@ -253,9 +253,6 @@ export function filterAlerts(
     ) {
       return false;
     }
-    if (params.tab === 'simulation' && !row.isSimulated && row.tabCategory !== 'simulation') {
-      return false;
-    }
     if (params.severity && params.severity !== 'all' && row.severity !== params.severity) {
       return false;
     }
@@ -399,7 +396,7 @@ export function pruneStaleInvestigationCache(
 
 export function sanitizeApiUrlForDisplay(rawUrl: string): string {
   const trimmed = rawUrl.trim();
-  if (!trimmed) return 'Not configured (Demo fallback active)';
+  if (!trimmed) return 'Not configured';
   try {
     const parsed = new URL(trimmed);
     parsed.username = '';
@@ -507,7 +504,7 @@ export function buildSystemEndpointStatuses(params: {
       status: isUp ? 'connected' : 'disconnected',
       detail: isUp
         ? 'Event ingestion pipeline ready (/api/events/ingest, /wazuh & /telemetry)'
-        : 'Backend offline; simulation injections run in Demo Mode only',
+        : 'Backend offline; live event ingestion is unavailable',
       lastSync: isUp ? params.health.lastChecked : null,
     },
     {
