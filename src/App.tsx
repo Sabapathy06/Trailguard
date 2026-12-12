@@ -968,6 +968,7 @@ export default function App() {
         onClose={() => setAuthModalOpen(false)}
         authStatus={authStatus}
         authSession={authSession}
+        authSupported={authSupported}
         onBootstrap={async (payload) => {
           const res = await bootstrapAdmin(payload);
           if (res.error || !res.data) {

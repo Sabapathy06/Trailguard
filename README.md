@@ -1,78 +1,112 @@
-# TrailGuard — Security Operations Center (SOC) Platform
+# TrailGuard
 
-**Team Cyberpunk** | Saba (Frontend) · Pavan (Backend) · Kevin (Cybersecurity & ML/AI)
+## Project description
 
-TrailGuard is an end-to-end Security Operations Center (SOC) platform integrating normalized telemetry ingestion (Wazuh, Sysmon, Suricata, and simulation payloads), deterministic rule-based threat detection with MITRE ATT&CK alignment, `IsolationForest` anomaly scoring (`iforest-soc-v1`), hybrid Gemini / local evidence-grounded investigation, 60-minute cross-event incident correlation, RBAC-protected analyst workflows, dry-run SOAR gating, and a cryptographically hash-chained SQLite audit ledger.
+TrailGuard is a security operations center (SOC) web application that helps analysts review and investigate security events from monitored computers and networks. A telemetry source such as Wazuh sends its events to TrailGuard's FastAPI backend. The backend validates and standardizes each event, stores it, evaluates it with deterministic detection rules, and correlates related activity. The React dashboard then gives analysts a central place to view alerts, examine investigations, track incidents, and record decisions.
 
-## Repository Structure
+TrailGuard supports an analyst workflow rather than replacing security sensors. Its rules and anomaly scores help prioritize review; they are not proof that an event is malicious. Investigation uses local evidence-based analysis by default and can use Gemini only when a server-side key is configured. Response proposals are approval-gated and dry-run only.
+
+## Main capabilities
+
+- **Telemetry ingestion:** Accept Wazuh alerts and supported normalized or source-specific event payloads through the API.
+- **Normalization and storage:** Standardize fields such as event ID, UTC timestamp, host, source tool, event type, severity, description, and raw-event reference; persist accepted records in SQLite.
+- **Detection and prioritization:** Apply deterministic rules, calculate anomaly scores when possible, and correlate related activity into incident records.
+- **Analyst investigation:** Review evidence, recommendations, event relationships, and incident timelines; update supported triage fields and add analyst notes.
+- **Access control and accountability:** Protect analyst/admin operations with role-based authentication and record supported actions in the audit log.
+- **Safe response workflow:** Stage response proposals for review. TrailGuard does not automatically execute containment or block a host.
+
+## How it works
 
 ```text
-├── src/                        # React 19 + TypeScript + Tailwind CSS frontend (Saba)
-│   ├── components/             # Sidebar, TopHeader (global search), AuthModal
-│   ├── services/               # trailguardApi.ts client, normalizers, RBAC Bearer injection
-│   ├── utils/                  # socAnalytics.ts pure calculations & CSV/cache helpers
-│   └── views/                  # All 10 SOC views (Dashboard, Alerts, Incidents, AI, Ops, Settings)
-├── backend/
-│   ├── app/
-│   │   ├── main.py             # FastAPI endpoints, SOAR, Audit, Incidents, Alerts, Metrics (Pavan)
-│   │   ├── auth.py             # scrypt passwords, HMAC-SHA256 tokens, RBAC, rate limiting
-│   │   ├── database.py         # 11-table SQLite schema & additive migrations
-│   │   ├── models.py           # Strict Pydantic v2 schemas
-│   │   ├── ml/anomaly.py       # scikit-learn IsolationForest training, inference & benchmark (Kevin)
-│   │   └── security/           # Normalizer, 8 detection rules, correlation, Gemini/fallback investigation
-│   ├── tests/                  # 19 unittest cases (API contract, ML, rules, correlation, RBAC, security)
-│   ├── Procfile                # Web process entrypoint for Render / PaaS
-│   └── README.md               # Backend-specific setup & contract documentation
-├── tests/socAnalytics.test.ts  # 23 frontend unit & FastAPI contract tests
-├── docs/                       # Day 1–Day 7 engineering reports, architecture & QA evidence
-├── render.yaml                 # Render full-stack Blueprint (backend + static frontend)
-└── .env.example                # Non-secret environment variable template
+Authorized endpoint -> Wazuh agent -> Wazuh manager/rules
+  -> trusted forwarder -> TrailGuard API -> normalized/stored events
+  -> detection and correlation -> analyst dashboard
 ```
 
-## Quick Start (Local Full Stack)
+The Wazuh adapter accepts one Wazuh alert JSON object at `POST /api/events/ingest/wazuh`. In production, send it over HTTPS with the `X-Ingest-Token` header. Keep the matching `WAZUH_INGEST_TOKEN` in Render's secret settings and on the trusted forwarder only; never put it in frontend code or a `VITE_` variable. The adapter's input fields, normalization, severity mapping, validation, and response behavior are documented in [backend/README.md](backend/README.md).
 
-### 1. Start the FastAPI Backend
+## Scope and data behavior
 
-```bash
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -r backend/requirements.txt -r backend/requirements-dev.txt
-TRAILGUARD_AUTH_SECRET="local-dev-secret-min-16-chars" \
-  .venv/bin/uvicorn backend.app.main:app --host 127.0.0.1 --port 8000
+- The backend does not monitor computers or websites by itself. A trusted telemetry source must be installed/configured separately and send events to its ingestion API.
+- Wazuh rules decide which activities become Wazuh alerts. TrailGuard can store an accepted Wazuh event, but only creates a TrailGuard alert when its detection engine finds a match; not every event becomes an alert.
+- The frontend displays records returned by the backend and shows empty/unavailable states when no live data is available. Production presentation data is not seeded from demo fixtures; tests use synthetic fixtures only.
+- TrailGuard does not scan websites, collect endpoint logs on its own, send email/SMS notifications, or automatically block activity. Website telemetry must first be collected by an authorized logging/security product and forwarded through a supported adapter.
+
+## Local development
+
+### Start the backend
+
+From the repository root:
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r backend\requirements.txt -r backend\requirements-dev.txt
+python -m uvicorn backend.app.main:app --host 127.0.0.1 --port 8000
 ```
 
-### 2. Start the React/Vite Frontend
+On macOS/Linux, activate the environment with `source .venv/bin/activate`.
 
-```bash
+### Start the frontend
+
+In another terminal:
+
+```powershell
 npm ci
-# Optionally create .env.local with VITE_API_BASE_URL=http://127.0.0.1:8000
-# Or set the Backend URL dynamically inside Settings -> FastAPI Backend Base URL
+```
+
+Create a repository-root `.env.local` file:
+
+```dotenv
+VITE_API_BASE_URL=http://127.0.0.1:8000
+```
+
+Then run:
+
+```powershell
 npm run dev
 ```
 
-### 3. First-Time Operator Flow
+Open the local URL printed by Vite (normally `http://localhost:3000`). You can also set the backend base URL in **Settings**. Restart Vite after changing `.env.local`.
 
-1. Open **Settings**, verify `http://127.0.0.1:8000` health (`CONNECTED`), click **Setup Admin Account** to bootstrap the initial Admin via `POST /api/auth/bootstrap`, and click **Train IsolationForest Model**.
-2. Use **Simulation lab** to ingest test events (`POST /api/events/ingest`), inspect alerts in **Threat detection**, run ML/AI dossiers in **AI investigation**, triage correlated incidents in **Incidents**, approve dry-run containment in **Response queue**, and audit every action in **Audit trail**.
+## Render deployment
 
-## Automated Verification Suites
+The root [`render.yaml`](render.yaml) Blueprint defines a free Python FastAPI service (`trailguard-fastapi`) and a static frontend (`trailguard-frontend`). Sync/create the Blueprint in Render and configure these server-side values in the Render dashboard:
 
-```bash
-# Backend unit, ML, correlation, and security tests (19 tests)
-.venv/bin/python -m unittest discover -s backend/tests -v
+- `AUTH_ADMIN_USERNAME` and `AUTH_ADMIN_PASSWORD` for the initial administrator.
+- `WAZUH_INGEST_TOKEN` for the trusted telemetry forwarder.
+- `AUTH_SECRET` is generated by Render and should remain stable.
+- `GEMINI_API_KEY` is optional; without it, investigation uses local evidence synthesis.
 
-# Frontend TypeScript check, analytics + contract tests (23 tests), and production bundle
+The frontend is configured to use `https://trailguard-fastapi.onrender.com`. Verify `GET /health` returns HTTP 200 before connecting a telemetry source, and sign in to the app for protected analyst operations. See the [deployment guide](docs/DEPLOYMENT_GUIDE.md) for the full setup.
+
+**Free-tier limitation:** The free service has cold starts and no persistent disk. SQLite records and model files may be lost after a restart, redeploy, or spin-down. Do not rely on free-tier local storage for durable incident history.
+
+## API overview
+
+| Method | Endpoint | Purpose |
+| --- | --- | --- |
+| `GET` | `/health` | Check API and database availability. |
+| `POST` | `/api/events/ingest/wazuh` | Normalize and ingest one Wazuh alert. |
+| `POST` | `/api/events/ingest` | Ingest a normalized event. |
+| `GET` | `/api/alerts?limit=50&offset=0` | Read a paginated alert list. |
+| `GET` | `/api/incidents` | Read stored incidents. |
+| `GET` | `/api/metrics` | Read event, alert, and incident counts. |
+
+The API also supports investigation, authentication, incident management, anomaly scoring, and dry-run response workflows. See the backend README and [Day 7 runbook](docs/DAY7_BACKEND_DEMO.md) for endpoint details and limitations.
+
+## Verification
+
+```powershell
 npm run lint
 npm test
 npm run build
+python -m unittest discover -s backend\tests -v
 ```
 
-## Documentation Index (`/docs`)
+## Project documentation
 
-- [`docs/FINAL_PROJECT_COMPLETION_REPORT.md`](docs/FINAL_PROJECT_COMPLETION_REPORT.md)
-- [`docs/FINAL_API_DOCUMENTATION.md`](docs/FINAL_API_DOCUMENTATION.md)
-- [`docs/SECURITY_ARCHITECTURE.md`](docs/SECURITY_ARCHITECTURE.md)
-- [`docs/ML_AI_IMPLEMENTATION.md`](docs/ML_AI_IMPLEMENTATION.md)
-- [`docs/END_TO_END_TEST_REPORT.md`](docs/END_TO_END_TEST_REPORT.md)
-- [`docs/DEPLOYMENT_GUIDE.md`](docs/DEPLOYMENT_GUIDE.md)
-- [`docs/FINAL_DAY1_TO_DAY7_COMPLETE_PROJECT_AUDIT.md`](docs/FINAL_DAY1_TO_DAY7_COMPLETE_PROJECT_AUDIT.md)
+- [Backend setup and API contract](backend/README.md)
+- [Deployment guide](docs/DEPLOYMENT_GUIDE.md)
+- [Backend demo runbook](docs/DAY7_BACKEND_DEMO.md)
+- [API integration handoff](docs/API_INTEGRATION_HANDOFF.md)

@@ -6,6 +6,7 @@ interface AuthModalProps {
   onClose: () => void;
   authStatus: AuthStatus | null;
   authSession: AuthSession | null;
+  authSupported: boolean;
   onBootstrap: (payload: {
     username: string;
     password: string;
@@ -20,6 +21,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   onClose,
   authStatus,
   authSession,
+  authSupported,
   onBootstrap,
   onLogin,
   onLogout,
@@ -142,6 +144,15 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           </div>
         ) : (
           <form onSubmit={handleSubmit} className="p-5 flex flex-col gap-3.5">
+            {!authSupported && (
+              <div
+                role="status"
+                className="p-2.5 rounded-lg bg-severity-medium/10 border border-severity-medium/30 text-[11px] text-severity-medium"
+              >
+                Sign-in is unavailable because the backend is disconnected or does not provide
+                authentication. Connect a compatible backend in Settings, then try again.
+              </div>
+            )}
             <p className="text-[12px] text-text-secondary leading-relaxed">
               {isBootstrap
                 ? 'No users are configured yet. Create the initial administrator account to unlock alert triage, incident mutations, ML training, dry-run SOAR approval, and /api/audit.'
@@ -209,7 +220,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               </button>
               <button
                 type="submit"
-                disabled={submitting}
+                disabled={submitting || !authSupported}
                 className="px-4 py-1.5 rounded-lg bg-primary text-on-primary font-semibold text-[12px] hover:bg-secondary transition-colors disabled:opacity-60"
               >
                 {submitting

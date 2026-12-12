@@ -613,12 +613,12 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
           </div>
         )}
 
-        {systemStatus.connectionState === 'connected' && authSupported && onOpenAuth && (
+        {onOpenAuth && (
           <button
             type="button"
             onClick={onOpenAuth}
             aria-label={authSession ? `Signed in as ${authSession.user.username}` : 'Analyst Sign In'}
-            className={`hidden md:flex items-center gap-1.5 px-2.5 py-1 rounded-lg border font-mono text-[11px] transition-colors whitespace-nowrap shrink-0 ${
+            className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg border font-mono text-[11px] transition-colors whitespace-nowrap shrink-0 ${
               authSession
                 ? 'bg-status-operational/10 border-status-operational/30 text-status-operational'
                 : 'bg-surface-card border-border-subtle text-text-secondary hover:text-primary'
