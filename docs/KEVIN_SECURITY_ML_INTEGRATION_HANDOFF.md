@@ -2,14 +2,14 @@
 
 **Prepared For:** Pavan (Backend Developer)  
 **Prepared By:** Saba (Frontend) & Kevin (Cybersecurity / ML-AI)  
-**Date:** 2026-12-11  
+**Date:** 2026-12-12
 **Original Scope Boundary (at handoff time):** Kevin's security/ML modules and Saba's frontend modules had been implemented and verified independently, without modifying Pavan-owned backend files.
 
 ---
 
 ## Implementation follow-up
 
-The findings and integration steps below describe the pre-integration baseline and are retained as historical handoff context. The backend integration has since been implemented locally: the active API now runs normalization, detection, anomaly scoring, correlation, and hybrid investigation; the incident association/migration issue and duplicate model definitions are fixed; and the auth, ML status/training, alert triage, analyst notes, dry-run SOAR, audit, and generic telemetry routes are mounted. The current backend suite passes all 28 tests using temporary SQLite databases and synthetic fixtures.
+The findings and integration steps below describe the pre-integration baseline and are retained as historical handoff context. The backend integration has since been implemented on the current feature branch: the active API now runs normalization, detection, anomaly scoring, correlation, and hybrid investigation; the incident association/migration issue and duplicate model definitions are fixed; and the auth, ML status/training, alert triage, analyst notes, dry-run SOAR, audit, and generic telemetry routes are mounted. The current backend suite passes all 31 tests using temporary SQLite databases and synthetic fixtures.
 
 Still out of scope for this local MVP are live Wazuh/Sysmon/Suricata collectors, customer telemetry, production deployment and hardening, and a trained model based on validated real/labeled data. Gemini remains optional and unconfigured unless a server-side key is deliberately set. SOAR approvals remain dry-run and never execute response actions.
 
@@ -85,7 +85,7 @@ Mount routes using existing singleton helpers:
 
 | Workstream | Status | Notes |
 | :--- | :--- | :--- |
-| **Saba (Frontend)** | **~100% of Local Frontend Scope Complete** | `24/24` tests, `tsc --noEmit` (`0`), `vite build`, `npm audit` (`0`), Playwright live/demo/mobile QA complete; Render static redeploy waits on Pavan's live backend URL. |
-| **Kevin (Cybersecurity & ML/AI)** | **~100% of Independent Module Scope Complete** | `normalizer.py`, `detection_engine.py`, `correlation.py`, `ml/anomaly.py`, `security/investigation.py`, and `test_security_ml.py` (`5/5` PASS) complete & schema-compatible. |
-| **Pavan (Backend)** | **Out-of-Scope / Unmodified Baseline** | FastAPI `main.py` MVP remains unwired to Kevin's modules & has pre-existing `incident_events.added_at` DB bug (`16/17` in `test_api.py`). |
-| **End-to-End Backend Wiring** | **Ready for Pavan Merge** | Frontend automatically switches from `Read-Only` / `UNAVAILABLE (404)` cards to full Auth/ML/SOAR/Audit capability as soon as Pavan wires Steps A–C above. |
+| **Saba (Frontend)** | **Locally verified** | `24/24` tests, `tsc --noEmit`, and `vite build` pass. Hosted redeploy and cloud smoke test remain pending. |
+| **Kevin (Cybersecurity & ML/AI)** | **Integrated; local/synthetic verification** | Normalization, detection, correlation, anomaly scoring, and hybrid investigation are wired into the active feature-branch API. Real sensor/data validation remains pending. |
+| **Pavan (Backend)** | **Integrated; locally verified** | Auth/RBAC, incidents, ingestion, ML, SOAR dry-run, audit, and related routes are mounted; all 31 backend tests pass. The current branch still needs review/merge to `main`. |
+| **End-to-End Backend Wiring** | **Implemented on feature branch** | Local tests pass. Hosted frontend/backend connectivity and live telemetry have not been verified. |

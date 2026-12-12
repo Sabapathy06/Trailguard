@@ -176,6 +176,12 @@ def verify_optional_read_auth(
 def verify_ingest_credentials(request: Request) -> None:
     expected = os.environ.get("WAZUH_INGEST_TOKEN", "").strip()
     if not expected:
+        if os.environ.get("TRAILGUARD_REQUIRE_INGEST_TOKEN", "").strip().lower() == "true":
+            raise AuthError(
+                503,
+                "ingest_auth_unconfigured",
+                "Ingestion is disabled until WAZUH_INGEST_TOKEN is configured.",
+            )
         return
     provided = (
         request.headers.get("X-Ingest-Token")
@@ -297,6 +303,12 @@ def bootstrap_first_admin(
     payload: AuthBootstrapRequest,
     _: None = Depends(rate_limit_auth),
 ) -> AuthTokenResponse:
+    if os.environ.get("AUTH_BOOTSTRAP_ENABLED", "true").strip().lower() != "true":
+        raise AuthError(
+            403,
+            "bootstrap_disabled",
+            "Public admin bootstrap is disabled; configure the initial admin through server-side secrets.",
+        )
     username = payload.username.strip().lower()
     now_iso = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
     with database_connection() as connection:

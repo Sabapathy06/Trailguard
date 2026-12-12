@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 
 from backend.app.auth import create_access_token, hash_password
 from backend.app.database import database_connection, initialize_database
-from backend.app.main import app
+from backend.app.main import app, configured_cors_origins
 from backend.app.models import AuthUserPublic
 from backend.app.sample_data import main as seed_sample_data
 
@@ -23,10 +23,18 @@ class TrailGuardApiTests(unittest.TestCase):
         self.previous_api_key = os.environ.get("TRAILGUARD_API_KEY")
         self.previous_gemini_key = os.environ.get("GEMINI_API_KEY")
         self.previous_ingest_token = os.environ.get("WAZUH_INGEST_TOKEN")
+        self.previous_require_reads = os.environ.get("TRAILGUARD_REQUIRE_AUTH_FOR_READS")
+        self.previous_require_ingest = os.environ.get("TRAILGUARD_REQUIRE_INGEST_TOKEN")
+        self.previous_bootstrap_enabled = os.environ.get("AUTH_BOOTSTRAP_ENABLED")
+        self.previous_cors_origins = os.environ.get("CORS_ORIGINS")
         os.environ["TRAILGUARD_DB_PATH"] = str(Path(self.temp_dir.name) / "test.db")
         os.environ.pop("TRAILGUARD_API_KEY", None)
         os.environ.pop("GEMINI_API_KEY", None)
         os.environ.pop("WAZUH_INGEST_TOKEN", None)
+        os.environ.pop("TRAILGUARD_REQUIRE_AUTH_FOR_READS", None)
+        os.environ.pop("TRAILGUARD_REQUIRE_INGEST_TOKEN", None)
+        os.environ.pop("AUTH_BOOTSTRAP_ENABLED", None)
+        os.environ.pop("CORS_ORIGINS", None)
         self.client_context = TestClient(app)
         self.client = self.client_context.__enter__()
 
@@ -48,6 +56,22 @@ class TrailGuardApiTests(unittest.TestCase):
             os.environ.pop("WAZUH_INGEST_TOKEN", None)
         else:
             os.environ["WAZUH_INGEST_TOKEN"] = self.previous_ingest_token
+        if self.previous_require_reads is None:
+            os.environ.pop("TRAILGUARD_REQUIRE_AUTH_FOR_READS", None)
+        else:
+            os.environ["TRAILGUARD_REQUIRE_AUTH_FOR_READS"] = self.previous_require_reads
+        if self.previous_require_ingest is None:
+            os.environ.pop("TRAILGUARD_REQUIRE_INGEST_TOKEN", None)
+        else:
+            os.environ["TRAILGUARD_REQUIRE_INGEST_TOKEN"] = self.previous_require_ingest
+        if self.previous_bootstrap_enabled is None:
+            os.environ.pop("AUTH_BOOTSTRAP_ENABLED", None)
+        else:
+            os.environ["AUTH_BOOTSTRAP_ENABLED"] = self.previous_bootstrap_enabled
+        if self.previous_cors_origins is None:
+            os.environ.pop("CORS_ORIGINS", None)
+        else:
+            os.environ["CORS_ORIGINS"] = self.previous_cors_origins
         self.temp_dir.cleanup()
 
     @staticmethod
@@ -80,6 +104,15 @@ class TrailGuardApiTests(unittest.TestCase):
         self.assertIn("ai", ml_status.json())
         self.assertEqual(unauthorized_train.status_code, 401)
 
+    def test_public_admin_bootstrap_can_be_disabled_for_hosted_deployments(self) -> None:
+        os.environ["AUTH_BOOTSTRAP_ENABLED"] = "false"
+        response = self.client.post(
+            "/api/auth/bootstrap",
+            json={"username": "fixture-admin", "password": "fixture-password"},
+        )
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.json()["detail"]["error"]["code"], "bootstrap_disabled")
+
     def test_authenticated_incident_notes_alert_triage_and_dry_run_soar(self) -> None:
         now = "2026-01-15T10:00:00Z"
         user = AuthUserPublic(
@@ -103,6 +136,9 @@ class TrailGuardApiTests(unittest.TestCase):
                 ),
             )
         headers = {"Authorization": f"Bearer {create_access_token(user)}"}
+        os.environ["TRAILGUARD_REQUIRE_AUTH_FOR_READS"] = "true"
+        self.assertEqual(self.client.get("/api/metrics").status_code, 401)
+        self.assertEqual(self.client.get("/api/metrics", headers=headers).status_code, 200)
         training = self.client.post(
             "/api/ml/train",
             json={"include_synthetic_baseline": False},
@@ -130,6 +166,7 @@ class TrailGuardApiTests(unittest.TestCase):
                 "linked_alert_id": alert_id,
                 "tactics": ["Credential Access"],
             },
+            headers=headers,
         )
         self.assertEqual(created.status_code, 201)
         incident_id = created.json()["incident_id"]
@@ -142,7 +179,7 @@ class TrailGuardApiTests(unittest.TestCase):
         self.assertEqual(note.status_code, 201)
         self.assertEqual(note.json()["author"], user.display_name)
         self.assertEqual(
-            self.client.get(f"/api/incidents/{incident_id}").json()["notes"][0]["content"],
+            self.client.get(f"/api/incidents/{incident_id}", headers=headers).json()["notes"][0]["content"],
             "Fixture analyst note",
         )
 
@@ -184,11 +221,20 @@ class TrailGuardApiTests(unittest.TestCase):
             "/health",
             headers={"Origin": "https://trailguard-frontend.onrender.com"},
         )
-
         self.assertEqual(
             response.headers["access-control-allow-origin"],
             "https://trailguard-frontend.onrender.com",
         )
+
+    def test_cors_origins_are_configurable_without_permissive_wildcards(self) -> None:
+        os.environ["CORS_ORIGINS"] = "https://soc.example, http://localhost:5173/"
+        self.assertEqual(
+            configured_cors_origins(),
+            ["https://soc.example", "http://localhost:5173"],
+        )
+        os.environ["CORS_ORIGINS"] = "*"
+        with self.assertRaises(RuntimeError):
+            configured_cors_origins()
 
     def test_pagination_headers_are_exposed_to_frontend(self) -> None:
         response = self.client.get(
@@ -250,6 +296,12 @@ class TrailGuardApiTests(unittest.TestCase):
         )
         self.assertEqual(denied.status_code, 401)
         self.assertEqual(accepted.status_code, 201)
+
+    def test_ingestion_fails_closed_when_required_token_is_missing(self) -> None:
+        os.environ["TRAILGUARD_REQUIRE_INGEST_TOKEN"] = "true"
+        response = self.client.post("/api/events/ingest", json=self.sample_event("TOKEN-NOT-CONFIGURED"))
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response.json()["detail"]["error"]["code"], "ingest_auth_unconfigured")
 
     @staticmethod
     def sample_wazuh_alert(

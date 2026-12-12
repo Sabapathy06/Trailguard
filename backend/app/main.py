@@ -69,15 +69,29 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+DEFAULT_CORS_ORIGINS = [
+    "https://trailguard-frontend.onrender.com",
+    "http://localhost:3000",
+    "http://127.0.0.1:3000",
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+]
+
+
+def configured_cors_origins() -> list[str]:
+    configured = os.environ.get("CORS_ORIGINS", "").strip()
+    if not configured:
+        return DEFAULT_CORS_ORIGINS
+    origins = list(dict.fromkeys(origin.strip().rstrip("/") for origin in configured.split(",") if origin.strip()))
+    invalid = [origin for origin in origins if not origin.startswith(("https://", "http://")) or "*" in origin]
+    if invalid:
+        raise RuntimeError("CORS_ORIGINS must contain explicit HTTP(S) origins and must not use wildcards.")
+    return origins
+
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "https://trailguard-frontend.onrender.com",
-        "http://localhost:3000",
-        "http://127.0.0.1:3000",
-        "http://localhost:5173",
-        "http://127.0.0.1:5173",
-    ],
+    allow_origins=configured_cors_origins(),
     allow_methods=["GET", "POST", "PATCH"],
     allow_headers=["Authorization", "Content-Type", "X-API-Key", "X-Ingest-Token", "X-Wazuh-Token"],
     expose_headers=["X-Total-Count", "X-Limit", "X-Offset"],
@@ -121,7 +135,11 @@ def health() -> dict[str, str]:
     return {"status": "ok", "database": "connected"}
 
 
-@app.get("/api/alerts", response_model=list[Alert])
+@app.get(
+    "/api/alerts",
+    response_model=list[Alert],
+    dependencies=[Depends(verify_optional_read_auth)],
+)
 def list_alerts(
     response: Response,
     limit: int = Query(default=50, ge=1, le=100),
@@ -155,7 +173,11 @@ def list_alerts(
     return alerts
 
 
-@app.get("/api/incidents", response_model=list[Incident])
+@app.get(
+    "/api/incidents",
+    response_model=list[Incident],
+    dependencies=[Depends(verify_optional_read_auth)],
+)
 def list_incidents() -> list[dict[str, Any]]:
     with database_connection() as connection:
         rows = connection.execute(
@@ -282,7 +304,12 @@ def get_incident_detail(connection: sqlite3.Connection, incident_id: str) -> dic
     return detail
 
 
-@app.post("/api/incidents", response_model=IncidentDetail, status_code=201)
+@app.post(
+    "/api/incidents",
+    response_model=IncidentDetail,
+    status_code=201,
+    dependencies=[Depends(verify_optional_read_auth)],
+)
 def create_incident(payload: IncidentCreate) -> IncidentDetail | JSONResponse:
     alert_ids = list(dict.fromkeys(payload.alert_ids + ([payload.linked_alert_id] if payload.linked_alert_id else [])))
     event_ids = list(dict.fromkeys(payload.event_ids + ([payload.linked_event_id] if payload.linked_event_id else [])))
@@ -378,7 +405,11 @@ def create_incident(payload: IncidentCreate) -> IncidentDetail | JSONResponse:
     return IncidentDetail(**detail)
 
 
-@app.get("/api/incidents/{incident_id}", response_model=IncidentDetail)
+@app.get(
+    "/api/incidents/{incident_id}",
+    response_model=IncidentDetail,
+    dependencies=[Depends(verify_optional_read_auth)],
+)
 def get_incident(incident_id: str) -> IncidentDetail | JSONResponse:
     with database_connection() as connection:
         detail = get_incident_detail(connection, incident_id)
@@ -679,7 +710,7 @@ def list_audit_logs(
     ]
 
 
-@app.get("/api/metrics")
+@app.get("/api/metrics", dependencies=[Depends(verify_optional_read_auth)])
 def get_metrics() -> dict[str, int]:
     with database_connection() as connection:
         total_events = connection.execute("SELECT COUNT(*) FROM security_events").fetchone()[0]
@@ -884,7 +915,11 @@ def ingest_telemetry(payload: dict[str, Any] = Body(...)) -> dict[str, Any] | JS
     }
 
 
-@app.post("/api/events/{event_id}/analyze", response_model=EventAnalysis)
+@app.post(
+    "/api/events/{event_id}/analyze",
+    response_model=EventAnalysis,
+    dependencies=[Depends(verify_optional_read_auth)],
+)
 def analyze_event(event_id: str) -> EventAnalysis | JSONResponse:
     with database_connection() as connection:
         row = connection.execute(
@@ -949,7 +984,11 @@ def analyze_event(event_id: str) -> EventAnalysis | JSONResponse:
     return analysis
 
 
-@app.get("/api/events/{event_id}/analysis", response_model=EventAnalysis)
+@app.get(
+    "/api/events/{event_id}/analysis",
+    response_model=EventAnalysis,
+    dependencies=[Depends(verify_optional_read_auth)],
+)
 def get_event_analysis(event_id: str) -> EventAnalysis | JSONResponse:
     with database_connection() as connection:
         row = connection.execute(
@@ -984,7 +1023,7 @@ def get_event_analysis(event_id: str) -> EventAnalysis | JSONResponse:
     )
 
 
-@app.get("/api/ml/status")
+@app.get("/api/ml/status", dependencies=[Depends(verify_optional_read_auth)])
 def get_ml_status() -> dict[str, Any]:
     return {"ml": anomaly_manager.get_status(), "ai": ai_provider_status()}
 

@@ -1,5 +1,7 @@
 # TrailGuard Security, ML/AI & Frontend Verification Report
 
+> **Historical baseline note (2026-12-12):** This report's Pavan backend results were collected before the integration commit. The current feature branch wires the security/ML pipeline into the API; the full backend suite now passes 31 tests, and the frontend suite passes 24 tests. This report remains useful for its component-level test scope, but its pre-integration failure counts and compatibility findings are not current. See `FINAL_PROJECT_COMPLETION_REPORT.md`.
+
 **Date:** 2026-12-11  
 **Scope:** Saba (Frontend) and Kevin (Cybersecurity & ML/AI modules), plus read-only compatibility check against Pavan's unmodified backend.
 

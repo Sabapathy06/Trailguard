@@ -18,14 +18,22 @@ services:
       - key: TRAILGUARD_MODEL_DIR
         value: /var/data/models
       - key: CORS_ORIGINS
-        value: https://trailguard-frontend.onrender.com,http://localhost:3000,http://localhost:5173
+        value: https://trailguard-frontend.onrender.com
+      - key: TRAILGUARD_REQUIRE_AUTH_FOR_READS
+        value: "true"
+      - key: TRAILGUARD_REQUIRE_INGEST_TOKEN
+        value: "true"
       - key: AUTH_SECRET
         generateValue: true
+      - key: AUTH_BOOTSTRAP_ENABLED
+        value: "false"
+      - key: AUTH_ADMIN_USERNAME
+        sync: false
+      - key: AUTH_ADMIN_PASSWORD
+        sync: false
       - key: GEMINI_API_KEY
         sync: false
       - key: WAZUH_INGEST_TOKEN
-        sync: false
-      - key: SOAR_WEBHOOK_URL
         sync: false
 
   - type: web
