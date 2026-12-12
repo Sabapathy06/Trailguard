@@ -18,7 +18,7 @@ from ..security.normalizer import NormalizedTelemetry, normalize_security_event
 
 DEFAULT_GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
 PLACEHOLDER_KEYS = {"", "MY_GEMINI_API_KEY", "YOUR_GEMINI_API_KEY", "REPLACE_ME"}
-SEVERITY_TO_FALLBACK_PRIORITY = {"low": 20, "medium": 50, "high": 75, "critical": 90}
+SEVERITY_TO_FALLBACK_PRIORITY = {"low": 10, "medium": 35, "high": 65, "critical": 90}
 
 
 def gemini_api_key() -> str | None:

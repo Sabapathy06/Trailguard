@@ -3,11 +3,19 @@
 **Prepared For:** Pavan (Backend Developer)  
 **Prepared By:** Saba (Frontend) & Kevin (Cybersecurity / ML-AI)  
 **Date:** 2026-12-11  
-**Important Scope Boundary:** All Kevin security and ML modules and Saba frontend modules have been implemented and verified independently without modifying Pavan-owned backend files (`backend/app/main.py`, `database.py`, `models.py`, `auth.py`, `tests/test_api.py`, `render.yaml`, `Procfile`, `.env*`).
+**Original Scope Boundary (at handoff time):** Kevin's security/ML modules and Saba's frontend modules had been implemented and verified independently, without modifying Pavan-owned backend files.
 
 ---
 
-## 1. Exact Pre-Existing Issues Identified in Unmodified Backend Files (For Pavan)
+## Implementation follow-up
+
+The findings and integration steps below describe the pre-integration baseline and are retained as historical handoff context. The backend integration has since been implemented locally: the active API now runs normalization, detection, anomaly scoring, correlation, and hybrid investigation; the incident association/migration issue and duplicate model definitions are fixed; and the auth, ML status/training, alert triage, analyst notes, dry-run SOAR, audit, and generic telemetry routes are mounted. The current backend suite passes all 28 tests using temporary SQLite databases and synthetic fixtures.
+
+Still out of scope for this local MVP are live Wazuh/Sysmon/Suricata collectors, customer telemetry, production deployment and hardening, and a trained model based on validated real/labeled data. Gemini remains optional and unconfigured unless a server-side key is deliberately set. SOAR approvals remain dry-run and never execute response actions.
+
+---
+
+## 1. Baseline issues identified before integration
 
 1. **`backend/app/database.py` Duplicate `incident_events` Definition (CRASHES `POST /api/incidents`):**
    - Lines `77–83` define `incident_events` with `added_at TEXT NOT NULL`.
@@ -21,7 +29,7 @@
 3. **`backend/app/main.py:57` Still Runs `RuleBasedInvestigator()`:**
    - `event_investigator: EventInvestigator = RuleBasedInvestigator()` bypasses all of Kevin's `security/*` and `ml/*` modules.
 
-4. **Frontend Capability Endpoints Currently Unmounted (`404` on active `main.py`):**
+4. **Frontend routes that were unmounted in the baseline:**
    - `/api/auth/status`, `/api/auth/login`, `/api/auth/bootstrap` (`backend/app/auth.py` exists on disk, unmounted)
    - `/api/ml/status`, `/api/ml/train` (`backend/app/ml/anomaly.py` ready)
    - `/api/soar/queue`, `/api/soar/proposals`, `/api/soar/actions/{id}/approve|reject`
@@ -30,7 +38,7 @@
 
 ---
 
-## 2. Exact Integration Steps to Wire Kevin's Modules into `backend/app/main.py`
+## 2. Original suggested integration approach
 
 ### Step A — Upgrade `event_investigator` (`POST /api/events/{event_id}/analyze`)
 Replace:

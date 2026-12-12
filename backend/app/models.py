@@ -6,7 +6,6 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 Severity = Literal["low", "medium", "high", "critical"]
 SourceTool = Literal["Wazuh", "Sysmon", "Suricata"]
 UserRole = Literal["admin", "analyst", "viewer"]
-IncidentStatusType = Literal["open", "investigating", "pending", "resolved"]
 AlertStatusType = Literal["active", "open", "triaged", "false_positive", "proposal_staged"]
 
 
@@ -191,30 +190,6 @@ class Incident(BaseModel):
     signals: list[IncidentSignalModel] = Field(default_factory=list)
 
 
-class IncidentCreate(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    title: str = Field(min_length=3, max_length=255)
-    description: str = Field(min_length=3, max_length=4000)
-    severity: Severity
-    host: str | None = Field(default=None, max_length=255)
-    assignee: str | None = Field(default="Unassigned", max_length=120)
-    linked_event_id: str | None = Field(default=None, max_length=100)
-    linked_alert_id: str | None = Field(default=None, max_length=100)
-    tactics: list[str] = Field(default_factory=list)
-    recommendation: str | None = Field(default=None, max_length=1000)
-
-
-class IncidentUpdate(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    status: IncidentStatusType | None = None
-    severity: Severity | None = None
-    assignee: str | None = Field(default=None, max_length=120)
-    investigation_status: str | None = Field(default=None, max_length=100)
-    recommendation: str | None = Field(default=None, max_length=1000)
-
-
 class IncidentNoteCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -241,6 +216,12 @@ class IncidentCreate(BaseModel):
     status: IncidentStatus = "open"
     alert_ids: list[str] = Field(default_factory=list, max_length=100)
     event_ids: list[str] = Field(default_factory=list, max_length=100)
+    host: str | None = Field(default=None, max_length=255)
+    assignee: str | None = Field(default="Unassigned", max_length=120)
+    linked_event_id: str | None = Field(default=None, max_length=100)
+    linked_alert_id: str | None = Field(default=None, max_length=100)
+    tactics: list[str] = Field(default_factory=list, max_length=30)
+    recommendation: str | None = Field(default=None, max_length=1000)
 
     @field_validator("title", "description")
     @classmethod
@@ -268,6 +249,9 @@ class IncidentUpdate(BaseModel):
     description: str | None = Field(default=None, min_length=1, max_length=4000)
     severity: Severity | None = None
     status: IncidentStatus | None = None
+    assignee: str | None = Field(default=None, max_length=120)
+    investigation_status: str | None = Field(default=None, max_length=100)
+    recommendation: str | None = Field(default=None, max_length=1000)
 
     @field_validator("title", "description")
     @classmethod
@@ -303,7 +287,7 @@ class IncidentDetail(Incident):
 
 class WazuhIngestionResult(BaseModel):
     event: SecurityEvent
-    alert: Alert
+    alert: Alert | None = None
     correlated_incident_id: str | None = None
     anomaly_score: int | None = None
 
