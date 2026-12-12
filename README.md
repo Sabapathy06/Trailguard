@@ -1,24 +1,36 @@
 # TrailGuard
 
-TrailGuard is a security operations dashboard with a React/TypeScript frontend and a FastAPI backend. It ingests normalized security events, applies deterministic detection and correlation, and presents stored alerts and incidents for analyst review.
+## Project description
 
-## Real-data behavior
+TrailGuard is a security operations center (SOC) web application that helps analysts review and investigate security events from monitored computers and networks. A telemetry source such as Wazuh sends its events to TrailGuard's FastAPI backend. The backend validates and standardizes each event, stores it, evaluates it with deterministic detection rules, and correlates related activity. The React dashboard then gives analysts a central place to view alerts, examine investigations, track incidents, and record decisions.
 
-- The frontend displays records returned by the backend; it does not fill empty or disconnected views with demo alerts or incidents.
-- The backend does not monitor a computer or website by itself. A trusted telemetry source must send events to its ingestion API.
-- Wazuh rules decide which activities become Wazuh alerts. TrailGuard can store an accepted Wazuh event, but only creates a TrailGuard alert when its detection engine finds a match.
-- Tests use synthetic fixtures; they are not production telemetry and are not seeded into the presentation database.
+TrailGuard supports an analyst workflow rather than replacing security sensors. Its rules and anomaly scores help prioritize review; they are not proof that an event is malicious. Investigation uses local evidence-based analysis by default and can use Gemini only when a server-side key is configured. Response proposals are approval-gated and dry-run only.
 
-## Wazuh data flow
+## Main capabilities
+
+- **Telemetry ingestion:** Accept Wazuh alerts and supported normalized or source-specific event payloads through the API.
+- **Normalization and storage:** Standardize fields such as event ID, UTC timestamp, host, source tool, event type, severity, description, and raw-event reference; persist accepted records in SQLite.
+- **Detection and prioritization:** Apply deterministic rules, calculate anomaly scores when possible, and correlate related activity into incident records.
+- **Analyst investigation:** Review evidence, recommendations, event relationships, and incident timelines; update supported triage fields and add analyst notes.
+- **Access control and accountability:** Protect analyst/admin operations with role-based authentication and record supported actions in the audit log.
+- **Safe response workflow:** Stage response proposals for review. TrailGuard does not automatically execute containment or block a host.
+
+## How it works
 
 ```text
 Authorized endpoint -> Wazuh agent -> Wazuh manager/rules
-  -> trusted forwarder -> TrailGuard FastAPI -> stored events/alerts -> dashboard
+  -> trusted forwarder -> TrailGuard API -> normalized/stored events
+  -> detection and correlation -> analyst dashboard
 ```
 
 The Wazuh adapter accepts one Wazuh alert JSON object at `POST /api/events/ingest/wazuh`. In production, send it over HTTPS with the `X-Ingest-Token` header. Keep the matching `WAZUH_INGEST_TOKEN` in Render's secret settings and on the trusted forwarder only; never put it in frontend code or a `VITE_` variable. The adapter's input fields, normalization, severity mapping, validation, and response behavior are documented in [backend/README.md](backend/README.md).
 
-TrailGuard does not scan arbitrary websites, collect endpoint logs, send email/SMS notifications, or automatically block activity. Website telemetry must first be collected by an authorized logging/security product and forwarded through a supported adapter.
+## Scope and data behavior
+
+- The backend does not monitor computers or websites by itself. A trusted telemetry source must be installed/configured separately and send events to its ingestion API.
+- Wazuh rules decide which activities become Wazuh alerts. TrailGuard can store an accepted Wazuh event, but only creates a TrailGuard alert when its detection engine finds a match; not every event becomes an alert.
+- The frontend displays records returned by the backend and shows empty/unavailable states when no live data is available. Production presentation data is not seeded from demo fixtures; tests use synthetic fixtures only.
+- TrailGuard does not scan websites, collect endpoint logs on its own, send email/SMS notifications, or automatically block activity. Website telemetry must first be collected by an authorized logging/security product and forwarded through a supported adapter.
 
 ## Local development
 
