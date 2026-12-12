@@ -396,4 +396,4 @@ class AuthTokenResponse(BaseModel):
 class MlTrainRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    include_synthetic_baseline: bool = True
+    include_synthetic_baseline: bool = False

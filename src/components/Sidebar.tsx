@@ -1,12 +1,9 @@
-import React, { useState } from 'react';
+import React from 'react';
 import { AuthSession, NavSection, SystemStatus } from '../types/soc';
-import { TENANTS } from '../data/mockSocData';
 
 interface SidebarProps {
   activeSection: NavSection;
   onNavigate: (section: NavSection) => void;
-  activeTenantId: string;
-  onSelectTenant: (id: string) => void;
   systemStatus: SystemStatus;
   authSession?: AuthSession | null;
   mobileOpen: boolean;
@@ -29,7 +26,6 @@ const NAV_GROUPS: Array<{
   {
     heading: 'OPERATIONS',
     items: [
-      { id: 'simulation-lab', label: 'Simulation lab', icon: 'science' },
       { id: 'response-queue', label: 'Response queue', icon: 'inbox' },
       { id: 'log-management', label: 'Log management', icon: 'database' },
       { id: 'performance', label: 'Performance', icon: 'pulse_alert' },
@@ -45,16 +41,11 @@ const NAV_GROUPS: Array<{
 export const Sidebar: React.FC<SidebarProps> = ({
   activeSection,
   onNavigate,
-  activeTenantId,
-  onSelectTenant,
   systemStatus,
   authSession,
   mobileOpen,
   onCloseMobile,
 }) => {
-  const [tenantMenuOpen, setTenantMenuOpen] = useState(false);
-  const currentTenant = TENANTS.find((t) => t.id === activeTenantId) ?? TENANTS[0];
-
   const handleNavClick = (section: NavSection) => {
     onNavigate(section);
     onCloseMobile();
@@ -62,7 +53,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   const isConnected = systemStatus.connectionState === 'connected';
   const dotClass = isConnected ? 'bg-status-operational' : 'bg-severity-medium';
-  const statusLabel = isConnected ? 'FastAPI Backend Connected' : 'Disconnected · Demo Data';
+  const statusLabel = isConnected ? 'FastAPI Backend Connected' : 'Disconnected · No Live Data';
 
   return (
     <>
@@ -107,59 +98,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
               </button>
             </div>
 
-            {/* Tenant Switcher */}
-            <div className="mt-5 relative">
-              <button
-                type="button"
-                aria-expanded={tenantMenuOpen}
-                onClick={() => setTenantMenuOpen((prev) => !prev)}
-                className="w-full flex items-center justify-between px-3 py-2 bg-surface-container-low rounded-lg hover:bg-surface-hover transition-colors border border-border-subtle/50"
-              >
-                <div className="flex items-center gap-2 min-w-0">
-                  <span className="material-symbols-outlined text-secondary text-[16px]">
-                    corporate_fare
-                  </span>
-                  <span className="font-mono text-[11px] font-medium text-text-secondary truncate">
-                    {currentTenant.name}
-                  </span>
-                </div>
-                <span className="material-symbols-outlined text-text-muted text-[16px]">
-                  unfold_more
-                </span>
-              </button>
-
-              {tenantMenuOpen && (
-                <div className="absolute left-0 right-0 mt-1.5 rounded-lg bg-surface-container-high border border-border-active shadow-xl py-1 z-50">
-                  {TENANTS.map((tenant) => (
-                    <button
-                      key={tenant.id}
-                      type="button"
-                      onClick={() => {
-                        onSelectTenant(tenant.id);
-                        setTenantMenuOpen(false);
-                      }}
-                      className={`w-full px-3 py-2 text-left flex items-center justify-between hover:bg-surface-hover transition-colors ${
-                        tenant.id === activeTenantId ? 'text-primary' : 'text-text-secondary'
-                      }`}
-                    >
-                      <div className="flex flex-col min-w-0">
-                        <span className="font-mono text-[11px] font-medium truncate">
-                          {tenant.name}
-                        </span>
-                        <span className="font-mono text-[10px] text-text-muted">
-                          {tenant.region} · {tenant.env}
-                        </span>
-                      </div>
-                      {tenant.id === activeTenantId && (
-                        <span className="material-symbols-outlined text-[16px] text-primary">
-                          check
-                        </span>
-                      )}
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
           </div>
 
           {/* Navigation Groups */}
@@ -235,8 +173,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   {authSession
                     ? `${authSession.user.role.toUpperCase()} · ${isConnected ? 'Backend Live' : 'Offline'}`
                     : isConnected
-                      ? 'Tier 1 · Backend Live'
-                      : 'Tier 1 · Sample Mode'}
+                      ? 'Not signed in · Read-only'
+                      : 'Not signed in · Offline'}
                 </span>
               </div>
             </div>

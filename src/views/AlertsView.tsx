@@ -27,7 +27,6 @@ interface AlertsViewProps {
   initialSearchQuery?: string;
   autoRefresh: boolean;
   onToggleAutoRefresh: () => void;
-  onSimulateIngest: () => void;
   onInspectAlert: (alertId: string) => void;
   onQuickAction: (alertId: string, action: 'isolate' | 'revoke' | 'false_positive') => void;
   onRetry?: () => void;
@@ -48,7 +47,6 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
   initialSearchQuery = '',
   autoRefresh,
   onToggleAutoRefresh,
-  onSimulateIngest,
   onInspectAlert,
   onQuickAction,
   onRetry,
@@ -65,10 +63,9 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
   const [timeRange, setTimeRange] = useState<TimeRangeFilter>('7d');
   const [sortField, setSortField] = useState<AlertSortField>('severity');
   const [sortDirection, setSortDirection] = useState<SortDirection>('desc');
-  const [expandedId, setExpandedId] = useState<string | null>('EVT-92810-TG');
+  const [expandedId, setExpandedId] = useState<string | null>(null);
   const [pageSize, setPageSize] = useState<number>(10);
   const [currentPage, setCurrentPage] = useState<number>(1);
-  const [simulating, setSimulating] = useState(false);
   const [exporting, setExporting] = useState(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
 
@@ -145,14 +142,6 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
     setCurrentPage(1);
   };
 
-  const handleSimulateClick = () => {
-    setSimulating(true);
-    setTimeout(() => {
-      onSimulateIngest();
-      setSimulating(false);
-    }, 350);
-  };
-
   const handleExportCsv = () => {
     setExporting(true);
     const csvContent = buildAlertsCsvContent(filteredAlerts);
@@ -178,7 +167,6 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
   const suppressedCount = alerts.filter(
     (a) => a.tabCategory === 'suppressed' || a.status === 'false_positive'
   ).length;
-  const simCount = alerts.filter((a) => a.isSimulated || a.tabCategory === 'simulation').length;
   const anomaliesScoredCount = alerts.filter(
     (a) => a.hasAnomalyScore !== false && a.anomalyScore >= 70
   ).length;
@@ -249,23 +237,9 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
               {isBackendConnected ? 'connected' : 'disconnected'}
             </span>
             <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-surface-card text-severity-medium uppercase">
-              {dataOrigin === 'backend' ? 'Backend' : 'Demo Data'}
+              {dataOrigin === 'backend' ? 'Backend' : 'No Data'}
             </span>
           </div>
-
-          <button
-            type="button"
-            disabled={simulating || isLoading}
-            onClick={handleSimulateClick}
-            className="flex items-center gap-1.5 px-3 py-2 bg-primary text-on-primary rounded-lg text-[12px] font-semibold hover:bg-secondary-container hover:text-on-secondary transition-all shadow-md active:scale-95 whitespace-nowrap disabled:opacity-60 disabled:cursor-not-allowed"
-          >
-            <span
-              className={`material-symbols-outlined text-[18px] ${simulating ? 'animate-spin' : ''}`}
-            >
-              {simulating ? 'refresh' : 'bolt'}
-            </span>
-            <span>{simulating ? 'Injecting...' : 'Simulate Ingest'}</span>
-          </button>
 
           <button
             type="button"
@@ -280,7 +254,7 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
         </div>
       </div>
 
-      {/* Data Provenance / Error / Sample Notice */}
+      {/* Data Provenance / Error */}
       <div
         role={apiError ? 'alert' : undefined}
         className={`mt-2 p-3 rounded-lg flex items-center justify-between gap-3 shadow-sm border ${
@@ -309,10 +283,10 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
                 {apiError
                   ? dataOrigin === 'backend'
                     ? 'Backend Alerts Request Failed'
-                    : 'Backend Alerts Unavailable · Demo Data Fallback'
+                        : 'Backend Alerts Unavailable'
                   : dataOrigin === 'backend'
                     ? 'Live FastAPI Alert Stream (/api/alerts)'
-                    : 'Demo Data Fallback · Not Live Security Detections'}
+                        : 'No Live Alert Data'}
               </span>
               <span className="font-mono text-[11px] text-text-muted">·</span>
               <span className="font-mono text-[11px] text-text-muted">
@@ -320,12 +294,9 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
                   ? apiError
                   : dataOrigin === 'backend'
                     ? 'Fields omitted by /api/alerts (host, source_tool, raw_reference) are marked Unavailable'
-                    : 'Backend disconnected — displaying labelled demonstration alerts'}
+                    : 'No backend alerts are being displayed'}
               </span>
             </div>
-            <p className="text-[12px] text-text-secondary truncate mt-0.5">
-              Events injected via Simulate Ingest are tagged SIMULATED. Host isolation proposals stage in Response Queue pending FastAPI SOAR integration.
-            </p>
           </div>
         </div>
         <div className="flex items-center gap-2 shrink-0">
@@ -471,7 +442,6 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
             { id: 'all' as AlertTab, label: 'All Events', count: `${alerts.length}` },
             { id: 'review' as AlertTab, label: 'Requires Review', count: `${reviewCount}` },
             { id: 'suppressed' as AlertTab, label: 'Suppressed / Noise', count: `${suppressedCount}` },
-            { id: 'simulation' as AlertTab, label: 'Simulation Events', count: `${simCount}` },
           ].map((tab) => {
             const active = activeTab === tab.id;
             return (
@@ -495,9 +465,7 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
                       ? 'bg-primary text-on-primary'
                       : tab.id === 'review'
                         ? 'bg-surface-container text-severity-high'
-                        : tab.id === 'simulation'
-                          ? 'bg-secondary-container/20 text-secondary'
-                          : 'bg-surface-container text-text-muted'
+                        : 'bg-surface-container text-text-muted'
                   }`}
                 >
                   {tab.count}
@@ -792,7 +760,7 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
                       </p>
                       <p className="text-[12px] text-text-muted max-w-md">
                         {dataOrigin === 'backend'
-                          ? 'FastAPI /api/alerts returned an empty list (0 stored alerts). Poll again or inject a synthetic test event.'
+                          ? 'FastAPI /api/alerts returned an empty list (0 stored alerts). Ingest real telemetry or refresh.'
                           : 'No alert records are currently available.'}
                       </p>
                       <div className="flex items-center gap-2 mt-1">
@@ -805,14 +773,6 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
                             Refresh Alerts
                           </button>
                         )}
-                        <button
-                          type="button"
-                          disabled={simulating || isLoading}
-                          onClick={handleSimulateClick}
-                          className="px-3 py-1.5 rounded-lg bg-primary text-on-primary font-mono text-[11px] font-semibold disabled:opacity-60 disabled:cursor-not-allowed"
-                        >
-                          {simulating ? 'Injecting...' : 'Simulate Ingest'}
-                        </button>
                       </div>
                     </div>
                   </td>
@@ -1036,7 +996,7 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
                                   <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-surface-container text-text-muted uppercase">
                                     {row.dataOrigin === 'backend'
                                       ? 'Live Backend Event'
-                                      : 'Demo Sample · Not Live'}
+                                      : 'No Live Event Data'}
                                   </span>
                                 </div>
                                 <button
@@ -1181,7 +1141,7 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
                                           ? 'AI-Generated · Verify Evidence'
                                           : row.dataOrigin === 'backend'
                                             ? 'Unavailable on List Endpoint'
-                                            : 'Open Investigation for Demo Narrative'}
+                                              : 'Investigation Unavailable'}
                                       </span>
                                     </div>
                                     <p className="text-[12px] text-text-secondary leading-relaxed">
@@ -1189,7 +1149,7 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
                                         ? row.aiExplanation
                                         : row.dataOrigin === 'backend'
                                           ? 'No AI explanation attached to /api/alerts payload. Select "Open Full Investigation" to query POST /api/events/{event_id}/analyze.'
-                                          : 'Select "Open Full Investigation" to inspect the labelled demo AI hypothesis and forensic correlation.'}
+                                          : 'No live investigation result is available for this event.'}
                                     </p>
                                   </div>
 
@@ -1248,7 +1208,7 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
                                       <p className="text-[12px] text-text-muted">
                                         {row.dataOrigin === 'backend'
                                           ? 'Authenticated FastAPI triage & dry-run SOAR staging:'
-                                          : 'Demo local triage staging (not connected to live SOAR):'}
+                                          : 'Persistent triage is unavailable without a live backend.'}
                                       </p>
                                     )}
                                   </div>
@@ -1268,7 +1228,7 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
                                       <span className="font-mono text-[10px]">VIEW</span>
                                     </button>
 
-                                    {(row.dataOrigin === 'sample' || canMutateBackend) && (
+                                    {canMutateBackend && (
                                       <>
                                         <button
                                           type="button"
@@ -1282,7 +1242,7 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
                                             <span className="truncate">Stage Isolation: {row.hostKey}</span>
                                           </span>
                                           <span className="font-mono text-[10px] shrink-0 whitespace-nowrap ml-1">
-                                            {row.dataOrigin === 'backend' ? 'DRY-RUN' : 'DEMO'}
+                                            DRY-RUN
                                           </span>
                                         </button>
                                         <button

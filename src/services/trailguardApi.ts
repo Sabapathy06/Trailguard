@@ -1,9 +1,4 @@
 import {
-  INITIAL_ALERTS,
-  INITIAL_INCIDENTS,
-  INVESTIGATION_CASES,
-} from '../data/mockSocData';
-import {
   Alert,
   AuditEntry,
   AuthSession,
@@ -178,16 +173,15 @@ export async function checkHealth(): Promise<SystemStatus> {
       connectionState: 'disconnected',
       apiBaseUrl: safeBaseUrl,
       latencyMs: null,
-      dataOrigin: 'sample',
-      message:
-        'FastAPI backend disconnected (VITE_API_BASE_URL not configured). Using labelled demo/sample data — not live security detections.',
+      dataOrigin: 'none',
+      message: 'FastAPI backend disconnected (VITE_API_BASE_URL not configured). No live data is loaded.',
       error: 'VITE_API_BASE_URL is not configured.',
       lastChecked: checkedAt,
       tools: [
         { name: 'FastAPI Core API', status: 'disconnected', detail: 'No VITE_API_BASE_URL set' },
-        { name: 'SQLite Telemetry Store', status: 'unavailable', detail: 'Demo dataset active (not live)' },
-        { name: 'Event Ingestion Pipeline', status: 'disconnected', detail: 'Simulation runs in Demo Mode only' },
-        { name: 'Incident Read API', status: 'disconnected', detail: 'Demo dossiers active (not live)' },
+        { name: 'SQLite Telemetry Store', status: 'unavailable', detail: 'No backend data loaded' },
+        { name: 'Event Ingestion Pipeline', status: 'disconnected', detail: 'Backend not configured' },
+        { name: 'Incident Read API', status: 'disconnected', detail: 'Backend not configured' },
         { name: 'ML & AI Investigation Service', status: 'unavailable', detail: 'Backend not configured' },
         { name: 'SOAR & Incident Write API', status: 'unavailable', detail: 'Read-only UI · backend endpoints unavailable' },
       ],
@@ -217,13 +211,13 @@ export async function checkHealth(): Promise<SystemStatus> {
       connectionState: 'disconnected',
       apiBaseUrl: safeBaseUrl,
       latencyMs: null,
-      dataOrigin: 'sample',
-      message: `FastAPI backend disconnected (${errDetail}). Using labelled demo/sample data — not live security detections.`,
+      dataOrigin: 'none',
+      message: `FastAPI backend disconnected (${errDetail}). No live data is loaded.`,
       error: errDetail,
       lastChecked: checkedAt,
       tools: [
         { name: 'FastAPI Core API', status: 'disconnected', detail: errDetail },
-        { name: 'SQLite Telemetry Store', status: 'unavailable', detail: 'Backend unreachable · Demo fallback active' },
+        { name: 'SQLite Telemetry Store', status: 'unavailable', detail: 'Backend unreachable' },
         { name: 'Event Ingestion Pipeline', status: 'disconnected', detail: 'Backend unreachable' },
         { name: 'Incident Read API', status: 'disconnected', detail: 'Backend unreachable' },
         { name: 'ML & AI Investigation Service', status: 'unavailable', detail: 'Backend unreachable' },
@@ -537,9 +531,7 @@ export function normalizeAlertFromApi(
         ? 'suppressed'
         : severity === 'critical' || severity === 'high'
           ? 'review'
-          : isSimulated
-            ? 'simulation'
-            : 'all'),
+          : 'all'),
     status: normalizedStatus,
     apiStatus,
     hasHost,
@@ -1035,8 +1027,8 @@ export async function fetchAlerts(options?: {
   const res = await fetchJsonWithTimeout<unknown>(path);
   if (!res.ok) {
     return {
-      data: INITIAL_ALERTS,
-      dataOrigin: 'sample',
+      data: [],
+      dataOrigin: 'none',
       connectionState: 'disconnected',
       statusCode: res.status,
       error: res.error,
@@ -1060,8 +1052,8 @@ export async function fetchIncidents(): Promise<ApiResult<Incident[]>> {
   const res = await fetchJsonWithTimeout<unknown>('/api/incidents');
   if (!res.ok) {
     return {
-      data: INITIAL_INCIDENTS,
-      dataOrigin: 'sample',
+      data: [],
+      dataOrigin: 'none',
       connectionState: 'disconnected',
       statusCode: res.status,
       error: res.error,
@@ -1088,8 +1080,8 @@ export async function fetchMetrics(
   );
   if (!res.ok) {
     return {
-      data: computeDashboardMetrics(fallbackAlerts, fallbackIncidents, timeRange, 'sample'),
-      dataOrigin: 'sample',
+      data: computeDashboardMetrics(fallbackAlerts, fallbackIncidents, timeRange, 'none'),
+      dataOrigin: 'none',
       connectionState: 'disconnected',
       error: res.error,
     };
@@ -1109,7 +1101,7 @@ export async function ingestEvent(event: SecurityEvent): Promise<ApiResult<Secur
   if (!res.ok) {
     return {
       data: event,
-      dataOrigin: 'sample',
+      dataOrigin: 'none',
       connectionState: res.status !== undefined ? 'connected' : 'disconnected',
       statusCode: res.status,
       error: res.error,
@@ -1118,7 +1110,7 @@ export async function ingestEvent(event: SecurityEvent): Promise<ApiResult<Secur
   if (res.status !== 201) {
     return {
       data: event,
-      dataOrigin: 'sample',
+      dataOrigin: 'none',
       connectionState: 'connected',
       statusCode: res.status,
       error: `Expected HTTP 201 from /api/events/ingest, received HTTP ${res.status}.`,
@@ -1638,29 +1630,6 @@ function buildUnavailableBackendDossier(
   };
 }
 
-function hydrateDemoDossier(
-  preset: ThreatAnalysis,
-  matchingAlert?: Alert
-): ThreatAnalysis {
-  return {
-    ...preset,
-    alertId: matchingAlert?.alert_id ?? null,
-    timestamp: matchingAlert?.timestamp ?? preset.telemetryRows[0]?.timestamp ?? 'Demo Timestamp',
-    sourceTool: matchingAlert?.source_tool ?? preset.correlatedSensors,
-    eventType: matchingAlert?.event_type ?? preset.hypothesisTitle,
-    description: matchingAlert?.description ?? preset.narrativeParagraphs[0] ?? 'Demo security telemetry',
-    rawReference: matchingAlert?.raw_reference ?? preset.telemetryRows[0]?.rawRef ?? 'sample:demo_ref',
-    hasAnomalyScore: true,
-    anomalyScore: preset.deviationScore,
-    mlScoreLabel: 'Demo ML Deviation Sample (Not live telemetry)',
-    modelVersion: preset.modelName,
-    investigationStatus: preset.triageStatus,
-    analysisState: 'completed',
-    recommendedSteps: preset.playbookActions.map((p) => `${p.title} — ${p.detail}`),
-    dataOrigin: 'sample',
-  };
-}
-
 export async function analyzeEvent(
   eventId: string,
   fallbackAlert?: Alert,
@@ -1680,130 +1649,16 @@ export async function analyzeEvent(
     };
   }
 
-  // If backend is configured & reachable (responded with HTTP status) OR UI is in connected backend mode,
-  // NEVER synthesize fake ML anomaly scores or fake AI explanations.
-  const isLiveBackendContext =
-    res.status !== undefined || Boolean(options?.backendConnected);
-  if (isLiveBackendContext) {
-    const unavailableDossier = buildUnavailableBackendDossier(eventId, fallbackAlert, {
-      status: res.status,
-      errorCode: res.errorCode,
-      error: res.error,
-    });
-    return {
-      data: unavailableDossier,
-      dataOrigin: 'backend',
-      connectionState: res.status !== undefined ? 'connected' : 'disconnected',
-      statusCode: res.status,
-      error: res.error,
-    };
-  }
-
-  const preset = INVESTIGATION_CASES[eventId];
-  if (preset) {
-    const matchedAlert =
-      fallbackAlert ?? INITIAL_ALERTS.find((item) => item.event_id === eventId);
-    return {
-      data: hydrateDemoDossier(preset, matchedAlert),
-      dataOrigin: 'sample',
-      connectionState: 'disconnected',
-      error: res.error,
-    };
-  }
-
-  const a =
-    fallbackAlert ??
-    INITIAL_ALERTS.find((item) => item.event_id === eventId) ??
-    INITIAL_ALERTS[0];
-  const synthesized: ThreatAnalysis = {
-    eventId: a.event_id,
-    alertId: a.alert_id ?? null,
-    timestamp: a.timestamp,
-    host: a.host,
-    sourceTool: a.source_tool,
-    eventType: a.event_type,
-    description: a.description,
-    rawReference: a.raw_reference,
-    vpc: 'VPC-0994',
-    severity: a.severity,
-    triageStatus: 'UNCONFIRMED TRIAGE',
-    triageStage: 'Demo Sample Stage 1',
-    investigationStatus: 'UNCONFIRMED TRIAGE (DEMO SAMPLE)',
-    analysisState: 'completed',
-    hasAnomalyScore: a.hasAnomalyScore !== false,
-    anomalyScore: a.hasAnomalyScore !== false ? a.anomalyScore : null,
-    mlScoreLabel:
-      a.hasAnomalyScore !== false
-        ? 'Demo ML Deviation Sample (Not live telemetry)'
-        : 'Unscored Simulated Event',
-    deviationScore: a.anomalyScore,
-    deviationSummary: `${a.anomalyLabel} — Statistical baseline deviation on ${a.host}`,
-    hypothesisTitle: `Potential ${a.event_type} (${a.tag})`,
-    confidenceWeight: (a.anomalyScore / 100).toFixed(2),
-    correlatedSensors: a.source_tool,
-    isAiGenerated: true,
-    dataOrigin: 'sample',
-    modelName: 'TrailGuard-SecLLM-v2.4 (Demo Sample)',
-    modelVersion: 'TrailGuard-SecLLM-v2.4 (Demo Sample)',
-    analysisConfidence: Math.min(97, Math.max(76, a.anomalyScore - 3)),
-    generatedAgo: 'Just now',
-    tokensUsed: 286,
-    narrativeParagraphs: [
-      `At ${a.timestamp}, sensor ${a.source_tool} recorded ${a.event_type.toLowerCase()} originating from ${a.attributes.originIp} targeting ${a.attributes.userTarget}.`,
-      `${a.description}. Observed process path (${a.attributes.spawnedChild}) produced a demo deviation score of ${a.anomalyScore}/100 (sample heuristic).`,
-    ],
-    recommendedSteps: [
-      `Propose Host Quarantine: ${a.hostKey} — Stage isolation proposal for ${a.host}`,
-      `Propose Credential Review: ${a.attributes.userTarget} — Stage review for session ${a.attributes.sessionTty}`,
-    ],
-    playbookActions: [
-      {
-        icon: 'lock_reset',
-        title: `Propose Host Quarantine: ${a.hostKey}`,
-        detail: `Stage isolation proposal for ${a.host} (Demo dry-run)`,
-        accent: 'primary',
-      },
-      {
-        icon: 'key_off',
-        title: `Propose Credential Review: ${a.attributes.userTarget}`,
-        detail: `Stage review for session ${a.attributes.sessionTty}`,
-        accent: 'secondary',
-      },
-    ],
-    telemetryRows: [
-      {
-        eventId: a.event_id,
-        timestamp: a.timestamp.split(' ')[1] || a.timestamp,
-        host: a.hostKey,
-        sourceTool: a.source_tool,
-        severity: toShortSeverity(a.severity),
-        rawRef: `${a.raw_reference} · ${a.attributes.targetProcess}`,
-        highlight: true,
-      },
-    ],
-    blastRadiusNodes: {
-      originIp: a.attributes.originIp,
-      originMeta: a.attributes.geoLocation,
-      vector1Label: `${a.source_tool} Signal`,
-      compromisedHost: a.host,
-      compromisedMeta: a.event_type,
-      vector2Label: 'Downstream Telemetry Probe',
-      targetEndpoint: a.attributes.userTarget,
-      targetStatus: 'Monitoring Active (Demo Mode)',
-    },
-    mitrePhases: a.mitre.map((m, idx) => ({
-      phase: `Phase 0${idx + 1}: ${m.tactic}`,
-      code: m.id,
-      title: m.technique,
-      detail: m.detail,
-      color: idx === 0 ? 'high' : 'critical',
-    })),
-  };
-
+  const unavailableDossier = buildUnavailableBackendDossier(eventId, fallbackAlert, {
+    status: res.status,
+    errorCode: res.errorCode,
+    error: res.error,
+  });
   return {
-    data: synthesized,
-    dataOrigin: 'sample',
-    connectionState: 'disconnected',
+    data: unavailableDossier,
+    dataOrigin: res.status !== undefined || Boolean(options?.backendConnected) ? 'backend' : 'none',
+    connectionState: res.status !== undefined ? 'connected' : 'disconnected',
+    statusCode: res.status,
     error: res.error,
   };
 }
@@ -1817,7 +1672,7 @@ export async function fetchAuthStatus(): Promise<ApiResult<AuthStatus | null>> {
   if (!res.ok) {
     return {
       data: null,
-      dataOrigin: 'sample',
+      dataOrigin: 'none',
       connectionState: res.status !== undefined ? 'connected' : 'disconnected',
       statusCode: res.status,
       error: res.error,
@@ -2058,7 +1913,7 @@ export async function fetchSoarQueueApi(): Promise<ApiResult<ResponseQueueItem[]
   if (!res.ok) {
     return {
       data: [],
-      dataOrigin: 'sample',
+      dataOrigin: 'none',
       connectionState: res.status !== undefined ? 'connected' : 'disconnected',
       statusCode: res.status,
       error: res.error,
@@ -2172,7 +2027,7 @@ export async function fetchAuditLogsApi(): Promise<ApiResult<AuditEntry[]>> {
   if (!res.ok) {
     return {
       data: [],
-      dataOrigin: 'sample',
+      dataOrigin: 'none',
       connectionState: res.status !== undefined ? 'connected' : 'disconnected',
       statusCode: res.status,
       error: res.error,
@@ -2206,7 +2061,7 @@ export async function trainMlModelApi(): Promise<
     '/api/ml/train',
     {
       method: 'POST',
-      body: JSON.stringify({ include_synthetic_baseline: true }),
+      body: JSON.stringify({ include_synthetic_baseline: false }),
     },
     8000
   );

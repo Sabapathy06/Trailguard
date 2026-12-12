@@ -111,14 +111,13 @@ test('sortAlerts sorts cleanly by severity, anomalyScore, and host', () => {
   assert.ok(byHostAsc[0].host.localeCompare(byHostAsc[1].host) <= 0);
 });
 
-test('filterAlerts matches raw_reference, event_id, severity, and simulation tab', () => {
+test('filterAlerts matches raw_reference, event_id, and severity', () => {
   const byRawRef = filterAlerts(INITIAL_ALERTS, { query: 'syslog_auth_log_4091' });
   assert.equal(byRawRef.length, 1);
   assert.equal(byRawRef[0].event_id, 'EVT-92810-TG');
 
-  const simOnly = filterAlerts(INITIAL_ALERTS, { tab: 'simulation' });
-  assert.equal(simOnly.length, 1);
-  assert.equal(simOnly[0].isSimulated, true);
+  const criticalOnly = filterAlerts(INITIAL_ALERTS, { severity: 'critical' });
+  assert.ok(criticalOnly.every((alert) => alert.severity === 'critical'));
 });
 
 test('API normalizers hydrate Pavan FastAPI JSON payloads (created_at, alert_id, active_incidents, null/unexpected values) safely', () => {
@@ -139,7 +138,6 @@ test('API normalizers hydrate Pavan FastAPI JSON payloads (created_at, alert_id,
   assert.equal(backendAlert.timestamp, '2026-01-15 15:01:00 UTC');
   assert.equal(backendAlert.isSimulated, true);
   assert.equal(backendAlert.tabCategory, 'review');
-  assert.equal(filterAlerts([backendAlert], { tab: 'simulation' }).length, 1);
   assert.equal(backendAlert.hasAnomalyScore, false);
   assert.equal(backendAlert.anomalyScore, 0);
   assert.equal(backendAlert.dataOrigin, 'backend');
@@ -316,7 +314,7 @@ test('trailguardApi integrates end-to-end against FastAPI contract server includ
       description: 'Duplicate test',
       raw_reference: 'test:dup',
     });
-    assert.equal(dupIngest.dataOrigin, 'sample');
+    assert.equal(dupIngest.dataOrigin, 'none');
     assert.ok(dupIngest.error?.includes('duplicate_event'));
   } finally {
     setRuntimeApiBaseUrl('');
@@ -324,41 +322,42 @@ test('trailguardApi integrates end-to-end against FastAPI contract server includ
   }
 });
 
-test('trailguardApi falls back gracefully to labelled sample data when unconfigured or unavailable', async () => {
+test('trailguardApi returns no records when unconfigured or unavailable', async () => {
   setRuntimeApiBaseUrl('');
   const healthUnconfigured = await checkHealth();
   assert.equal(healthUnconfigured.connectionState, 'disconnected');
   assert.equal(healthUnconfigured.connection_status, 'disconnected');
   assert.equal(healthUnconfigured.service_name, 'TrailGuard FastAPI Backend');
   assert.ok(healthUnconfigured.last_updated.length > 0);
-  assert.equal(healthUnconfigured.dataOrigin, 'sample');
+  assert.equal(healthUnconfigured.dataOrigin, 'none');
 
   const alertsRes = await fetchAlerts();
-  assert.equal(alertsRes.dataOrigin, 'sample');
+  assert.equal(alertsRes.dataOrigin, 'none');
   assert.equal(alertsRes.connectionState, 'disconnected');
-  assert.equal(alertsRes.data.length, INITIAL_ALERTS.length);
+  assert.equal(alertsRes.data.length, 0);
 
-  const metricsRes = await fetchMetrics(INITIAL_ALERTS, INITIAL_INCIDENTS, '7d');
-  assert.equal(metricsRes.dataOrigin, 'sample');
+  const metricsRes = await fetchMetrics([], [], '7d');
+  assert.equal(metricsRes.dataOrigin, 'none');
   assert.equal(metricsRes.connectionState, 'disconnected');
-  assert.equal(metricsRes.data.total_alerts, INITIAL_ALERTS.length);
+  assert.equal(metricsRes.data.total_alerts, 0);
 
   setRuntimeApiBaseUrl('http://127.0.0.1:59999');
   const healthUnavailable = await checkHealth();
   assert.equal(healthUnavailable.connectionState, 'disconnected');
   assert.equal(healthUnavailable.connection_status, 'disconnected');
-  assert.equal(healthUnavailable.dataOrigin, 'sample');
+  assert.equal(healthUnavailable.dataOrigin, 'none');
 
   const unreachableAlerts = await fetchAlerts();
   assert.equal(unreachableAlerts.connectionState, 'disconnected');
-  assert.equal(unreachableAlerts.dataOrigin, 'sample');
-  assert.equal(unreachableAlerts.data.length, INITIAL_ALERTS.length);
+  assert.equal(unreachableAlerts.dataOrigin, 'none');
+  assert.equal(unreachableAlerts.data.length, 0);
 
   setRuntimeApiBaseUrl('');
   const analysis = await analyzeEvent('EVT-92807-TG');
-  assert.equal(analysis.dataOrigin, 'sample');
+  assert.equal(analysis.dataOrigin, 'none');
   assert.equal(analysis.connectionState, 'disconnected');
-  assert.equal(analysis.data.isAiGenerated, true);
+  assert.equal(analysis.data.isAiGenerated, false);
+  assert.equal(analysis.data.analysisState, 'error');
   assert.equal(analysis.data.eventId, 'EVT-92807-TG');
 });
 
@@ -622,7 +621,7 @@ test('ingestLiveEventAndRefresh refreshes alerts and metrics on HTTP 201 without
     );
     assert.equal(alertRefreshErr.ingested, true);
     assert.ok(alertRefreshErr.refreshError?.includes('alerts_unavailable'));
-    assert.equal(alertRefreshErr.alertsResult?.dataOrigin, 'sample');
+    assert.equal(alertRefreshErr.alertsResult?.dataOrigin, 'none');
     assert.equal(alertRefreshErr.metricsResult?.dataOrigin, 'backend');
 
     refreshMode = 'metrics_500';
@@ -642,7 +641,7 @@ test('ingestLiveEventAndRefresh refreshes alerts and metrics on HTTP 201 without
     assert.equal(metricsRefreshErr.ingested, true);
     assert.ok(metricsRefreshErr.refreshError?.includes('metrics_unavailable'));
     assert.equal(metricsRefreshErr.alertsResult?.dataOrigin, 'backend');
-    assert.equal(metricsRefreshErr.metricsResult?.dataOrigin, 'sample');
+    assert.equal(metricsRefreshErr.metricsResult?.dataOrigin, 'none');
 
     // 6. Demo mode fallback remains functional when unconfigured
     setRuntimeApiBaseUrl('');
@@ -777,7 +776,7 @@ test('fetchAlerts handles X-Total-Count, empty [], HTTP 500 error, and retry rec
 
   try {
     const errRes = await fetchAlerts();
-    assert.equal(errRes.dataOrigin, 'sample');
+    assert.equal(errRes.dataOrigin, 'none');
     assert.equal(errRes.statusCode, 500);
     assert.ok(errRes.error?.includes('db_error'));
 
@@ -1293,7 +1292,7 @@ test('Day 5 fetchIncidents handles HTTP 500 cleanly and buildSystemEndpointStatu
     assert.ok(health.lastSuccessfulSync);
 
     const errIncidents = await fetchIncidents();
-    assert.equal(errIncidents.dataOrigin, 'sample');
+    assert.equal(errIncidents.dataOrigin, 'none');
     assert.equal(errIncidents.statusCode, 500);
     assert.ok(errIncidents.error?.includes('incidents_error'));
 
@@ -1791,9 +1790,9 @@ test('Final Capability Honesty: connected API without /api/auth, /api/soar, or /
 
     assert.equal(health.connectionState, 'connected');
     assert.equal(health.ml, undefined);
-    assert.equal(authStatusRes.dataOrigin, 'sample');
+    assert.equal(authStatusRes.dataOrigin, 'none');
     assert.equal(authStatusRes.statusCode, 404);
-    assert.equal(soarRes.dataOrigin, 'sample');
+    assert.equal(soarRes.dataOrigin, 'none');
     assert.equal(soarRes.statusCode, 404);
 
     const endpoints = buildSystemEndpointStatuses({

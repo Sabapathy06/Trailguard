@@ -1,5 +1,4 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { FORENSIC_ARTIFACTS, INVESTIGATION_CASES } from '../data/mockSocData';
 import {
   AlertEvent,
   InvestigationDossier,
@@ -42,18 +41,11 @@ export const AiInvestigationView: React.FC<AiInvestigationViewProps> = ({
   canMutateBackend = false,
   onOpenAuth,
 }) => {
-  const [statusOverrides, setStatusOverrides] = useState<
-    Record<string, InvestigationDossier['triageStatus']>
-  >({});
   const [liveAnalyses, setLiveAnalyses] = useState<Record<string, ThreatAnalysis>>({});
   const [analysisErrors, setAnalysisErrors] = useState<Record<string, string>>({});
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [analyzing, setAnalyzing] = useState(false);
   const [rerunning, setRerunning] = useState(false);
-  const [zoomArtifact, setZoomArtifact] = useState<(typeof FORENSIC_ARTIFACTS)[number] | null>(
-    null
-  );
-
   const isBackendConnected = systemStatus.connectionState === 'connected';
   const lastAlertsRef = useRef<AlertEvent[]>(alerts);
 
@@ -88,13 +80,8 @@ export const AiInvestigationView: React.FC<AiInvestigationViewProps> = ({
   }, [alerts, isLoading, isBackendConnected]);
 
   const caseOptions = useMemo(() => {
-    if (isBackendConnected) {
-      return Array.from(new Set(alerts.map((a) => a.event_id)));
-    }
-    return Array.from(
-      new Set([...alerts.map((a) => a.event_id), ...Object.keys(INVESTIGATION_CASES)])
-    );
-  }, [alerts, isBackendConnected]);
+    return Array.from(new Set(alerts.map((a) => a.event_id)));
+  }, [alerts]);
 
   const effectiveEventId = useMemo(() => {
     if (selectedEventId && caseOptions.includes(selectedEventId)) {
@@ -103,7 +90,7 @@ export const AiInvestigationView: React.FC<AiInvestigationViewProps> = ({
     return caseOptions[0] ?? '';
   }, [selectedEventId, caseOptions]);
 
-  const cacheKey = `${isBackendConnected ? 'live' : 'demo'}:${effectiveEventId}`;
+  const cacheKey = `backend:${effectiveEventId}`;
   const cachedDossier = effectiveEventId ? liveAnalyses[cacheKey] : undefined;
   const cachedError = effectiveEventId ? analysisErrors[cacheKey] : undefined;
 
@@ -164,10 +151,6 @@ export const AiInvestigationView: React.FC<AiInvestigationViewProps> = ({
         );
       } else if (updated.dataOrigin === 'backend') {
         setToastMsg(`FastAPI ML/AI analysis completed for ${effectiveEventId}.`);
-      } else {
-        setToastMsg(
-          `Demo sample synthesis refreshed for ${effectiveEventId} (Backend ${systemStatus.connectionState}).`
-        );
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to request analysis.';
@@ -302,7 +285,7 @@ export const AiInvestigationView: React.FC<AiInvestigationViewProps> = ({
     confidenceWeight: 'Unavailable',
     correlatedSensors: matchingAlert?.source_tool ?? 'Unavailable',
     isAiGenerated: false,
-    dataOrigin: isBackendConnected ? 'backend' : 'sample',
+    dataOrigin: 'backend',
     modelName: matchingAlert?.modelVersion ?? 'Unavailable',
     modelVersion: matchingAlert?.modelVersion ?? null,
     analysisConfidence: null,
@@ -334,25 +317,18 @@ export const AiInvestigationView: React.FC<AiInvestigationViewProps> = ({
     errorMessage: cachedError,
   };
 
-  const currentStatus = statusOverrides[baseDossier.eventId] ?? baseDossier.triageStatus;
   const investigationStatusDisplay =
-    baseDossier.dataOrigin === 'sample'
-      ? currentStatus
-      : baseDossier.investigationStatus ?? currentStatus;
+    baseDossier.investigationStatus ?? baseDossier.triageStatus;
 
   const isAnalysisUnavailable =
     baseDossier.analysisState === 'unavailable' || baseDossier.analysisState === 'pending';
   const isAnalysisError = baseDossier.analysisState === 'error' || Boolean(cachedError);
   const errorText = cachedError ?? baseDossier.errorMessage;
 
-  const triggerDemoAction = (
+  const triggerAnalystAction = (
     action: 'approve' | 'pcap' | 'escalate' | 'false_positive',
-    msg: string,
-    nextStatus?: InvestigationDossier['triageStatus']
+    msg: string
   ) => {
-    if (nextStatus) {
-      setStatusOverrides((prev) => ({ ...prev, [baseDossier.eventId]: nextStatus }));
-    }
     setToastMsg(msg);
     onAnalystAction(baseDossier.eventId, action);
     setTimeout(() => setToastMsg(null), 4000);
@@ -477,7 +453,7 @@ export const AiInvestigationView: React.FC<AiInvestigationViewProps> = ({
                       ? 'Event Analysis: HYBRID ML & RULES'
                       : 'Event Analysis: RULE-BASED LIVE'
                   : 'Backend Connected · Investigation Unavailable'
-                : 'Backend Disconnected · Demo Data'}
+                : 'Backend Disconnected · No Live Data'}
             </span>
           </div>
         </div>
@@ -523,11 +499,9 @@ export const AiInvestigationView: React.FC<AiInvestigationViewProps> = ({
                     ? baseDossier.errorCode === 'event_not_found'
                       ? 'EVENT NOT FOUND IN BACKEND SECURITY_EVENTS'
                       : 'BACKEND ML / AI INVESTIGATION UNAVAILABLE'
-                    : baseDossier.dataOrigin === 'sample'
-                      ? 'DEMO SAMPLE INVESTIGATION · NOT LIVE SECURITY TELEMETRY'
-                      : baseDossier.isAiGenerated
-                        ? 'GEMINI AI-GENERATED HYPOTHESIS · REQUIRES HUMAN VERIFICATION'
-                        : 'HYBRID ML & RULE SYNTHESIS · VERIFY AGAINST EVIDENCE'}
+                    : baseDossier.isAiGenerated
+                      ? 'GEMINI AI-GENERATED HYPOTHESIS · REQUIRES HUMAN VERIFICATION'
+                      : 'HYBRID ML & RULE SYNTHESIS · VERIFY AGAINST EVIDENCE'}
               </span>
               <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-surface-container text-text-secondary font-bold">
                 {baseDossier.dataOrigin === 'backend' &&
@@ -549,14 +523,12 @@ export const AiInvestigationView: React.FC<AiInvestigationViewProps> = ({
                   ? baseDossier.errorCode === 'event_not_found'
                     ? `FastAPI backend connected, but ${effectiveEventId} was not found in backend security_events (${errorText ?? 'HTTP 404 event_not_found'}). Refresh alerts or ingest the event first.`
                     : `FastAPI backend is connected, but investigation returned unavailable (${errorText ?? baseDossier.investigationStatus}). Verify missing backend AI credentials or /api/events/{event_id}/analyze deployment.`
-                  : baseDossier.dataOrigin === 'sample'
-                    ? 'Backend is disconnected. Displaying labelled demonstration telemetry and sample ML/AI synthesis — not real security detections.'
-                    : baseDossier.isAiGenerated
-                      ? 'Anomaly scores represent statistical deviation only (never a confirmed cyberattack). Verify AI explanations against raw event evidence before acting.'
-                      : baseDossier.modelVersion &&
-                          !/severity-priority/i.test(baseDossier.modelVersion)
-                        ? 'Backend combined IsolationForest/statistical anomaly scoring and detection rules with deterministic evidence synthesis (Gemini API key unconfigured on server). Verify against raw event evidence before acting.'
-                        : 'Backend returned deterministic rule-based severity priority scoring (external LLM/ML inference not yet configured). Verify against raw event evidence before acting.'}
+                  : baseDossier.isAiGenerated
+                    ? 'Anomaly scores represent statistical deviation only (never a confirmed cyberattack). Verify AI explanations against raw event evidence before acting.'
+                    : baseDossier.modelVersion &&
+                        !/severity-priority/i.test(baseDossier.modelVersion)
+                      ? 'Backend combined IsolationForest/statistical anomaly scoring and detection rules with deterministic evidence synthesis (Gemini API key unconfigured on server). Verify against raw event evidence before acting.'
+                      : 'Backend returned deterministic rule-based severity priority scoring (external LLM/ML inference not yet configured). Verify against raw event evidence before acting.'}
             </p>
           </div>
         </div>
@@ -636,9 +608,9 @@ export const AiInvestigationView: React.FC<AiInvestigationViewProps> = ({
                       ? 'bg-severity-critical/15 text-severity-critical'
                       : isAnalysisUnavailable
                         ? 'bg-surface-container text-text-secondary'
-                        : currentStatus === 'CONFIRMED THREAT'
+                        : investigationStatusDisplay === 'CONFIRMED THREAT'
                           ? 'bg-severity-critical/15 text-severity-critical'
-                          : currentStatus === 'FALSE POSITIVE'
+                          : investigationStatusDisplay === 'FALSE POSITIVE'
                             ? 'bg-severity-low/15 text-severity-low'
                             : 'bg-severity-high/15 text-severity-high'
                   }`}
@@ -773,7 +745,7 @@ export const AiInvestigationView: React.FC<AiInvestigationViewProps> = ({
                         : 'Unavailable'}
                     </span>
                     <span className="px-1.5 py-0.5 rounded text-[9px] font-mono bg-surface-container text-severity-medium uppercase">
-                      {baseDossier.dataOrigin === 'backend' ? 'Live API' : 'Demo Sample · Not Live'}
+                      {baseDossier.dataOrigin === 'backend' ? 'Live API' : 'No Live Analysis'}
                     </span>
                   </div>
                 </div>
@@ -843,55 +815,28 @@ export const AiInvestigationView: React.FC<AiInvestigationViewProps> = ({
                 </span>
                 {baseDossier.playbookActions.length > 0 ? (
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-2 pt-1">
-                    {baseDossier.playbookActions.map((act) =>
-                      baseDossier.dataOrigin === 'sample' ? (
-                        <button
-                          key={act.title}
-                          type="button"
-                          onClick={() =>
-                            triggerDemoAction('approve', `Demo staged: ${act.title}`)
-                          }
-                          className="flex items-start gap-2.5 p-2.5 rounded-lg bg-surface-container-low hover:bg-surface-hover transition-colors text-left"
+                    {baseDossier.playbookActions.map((act) => (
+                      <div
+                        key={act.title}
+                        className="flex items-start gap-2.5 p-2.5 rounded-lg bg-surface-container-low border border-border-subtle/40 text-left"
+                      >
+                        <span
+                          className={`material-symbols-outlined text-[18px] shrink-0 mt-0.5 ${
+                            act.accent === 'primary' ? 'text-primary' : 'text-secondary'
+                          }`}
                         >
-                          <span
-                            className={`material-symbols-outlined text-[18px] shrink-0 mt-0.5 ${
-                              act.accent === 'primary' ? 'text-primary' : 'text-secondary'
-                            }`}
-                          >
-                            {act.icon}
+                          {act.icon}
+                        </span>
+                        <div className="flex flex-col">
+                          <span className="text-[12px] font-semibold text-text-primary">
+                            {act.title}
                           </span>
-                          <div className="flex flex-col">
-                            <span className="text-[12px] font-semibold text-text-primary">
-                              {act.title}
-                            </span>
-                            <span className="font-mono text-[11px] text-text-muted">
-                              {act.detail}
-                            </span>
-                          </div>
-                        </button>
-                      ) : (
-                        <div
-                          key={act.title}
-                          className="flex items-start gap-2.5 p-2.5 rounded-lg bg-surface-container-low border border-border-subtle/40 text-left"
-                        >
-                          <span
-                            className={`material-symbols-outlined text-[18px] shrink-0 mt-0.5 ${
-                              act.accent === 'primary' ? 'text-primary' : 'text-secondary'
-                            }`}
-                          >
-                            {act.icon}
+                          <span className="font-mono text-[11px] text-text-muted">
+                            {act.detail}
                           </span>
-                          <div className="flex flex-col">
-                            <span className="text-[12px] font-semibold text-text-primary">
-                              {act.title}
-                            </span>
-                            <span className="font-mono text-[11px] text-text-muted">
-                              {act.detail}
-                            </span>
-                          </div>
                         </div>
-                      )
-                    )}
+                      </div>
+                    ))}
                   </div>
                 ) : baseDossier.recommendedSteps && baseDossier.recommendedSteps.length > 0 ? (
                   <ul className="list-disc pl-5 text-[13px] text-text-secondary space-y-1 bg-surface-container-low p-3 rounded-lg">
@@ -1161,17 +1106,10 @@ export const AiInvestigationView: React.FC<AiInvestigationViewProps> = ({
                 <h2 className="text-[16px] font-semibold text-text-primary">Analyst Actions</h2>
               </div>
               <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-surface-container text-text-muted uppercase">
-                {baseDossier.dataOrigin === 'backend'
-                  ? canMutateBackend
-                    ? 'Live Authenticated'
-                    : authSupported
-                      ? 'Sign In Required'
-                      : 'Read-Only API'
-                  : 'Demo Local'}
+                {canMutateBackend ? 'Live Authenticated' : authSupported ? 'Sign In Required' : 'Read-Only API'}
               </span>
             </div>
-
-            {baseDossier.dataOrigin === 'backend' && !canMutateBackend ? (
+            {!canMutateBackend ? (
               <div className="p-3.5 rounded-lg bg-surface-container-low border border-border-subtle/60 flex flex-col gap-2">
                 <div className="flex items-center gap-2 text-severity-medium font-mono text-[11px] font-semibold uppercase">
                   <span className="material-symbols-outlined text-[16px]">
@@ -1182,7 +1120,9 @@ export const AiInvestigationView: React.FC<AiInvestigationViewProps> = ({
                   </span>
                 </div>
                 <p className="text-[12px] text-text-secondary leading-relaxed">
-                  {authSupported
+                  {systemStatus.connectionState !== 'connected'
+                    ? 'Connect the backend to run persistent triage actions.'
+                    : authSupported
                     ? 'Sign in as an Analyst or Admin to triage this event via PATCH /api/alerts or stage dry-run SOAR capture/escalation actions.'
                     : 'Connected FastAPI backend supports /api/events/{id}/analyze but does not expose /api/auth, PATCH /api/alerts, or SOAR write endpoints.'}
                 </p>
@@ -1200,89 +1140,42 @@ export const AiInvestigationView: React.FC<AiInvestigationViewProps> = ({
               <div className="flex flex-col gap-2">
                 <button
                   type="button"
-                  onClick={() =>
-                    triggerDemoAction(
-                      'approve',
-                      baseDossier.dataOrigin === 'backend'
-                        ? 'Alert marked triaged in FastAPI.'
-                        : 'Demo action recorded: hypothesis confirmed locally.',
-                      'CONFIRMED THREAT'
-                    )
-                  }
+                  onClick={() => triggerAnalystAction('approve', 'Alert triage request submitted.')}
                   className="w-full flex items-center justify-center gap-2 px-3 py-2.5 rounded-lg bg-primary hover:bg-secondary text-surface-container-lowest text-[13px] font-semibold transition-all"
                 >
                   <span className="material-symbols-outlined text-[18px]">check_circle</span>
-                  <span>
-                    {baseDossier.dataOrigin === 'backend'
-                      ? 'Confirm Threat & Triage'
-                      : 'Approve Hypothesis (Demo)'}
-                  </span>
+                  <span>Confirm Threat & Triage</span>
                 </button>
 
                 <button
                   type="button"
-                  onClick={() =>
-                    triggerDemoAction(
-                      'pcap',
-                      baseDossier.dataOrigin === 'backend'
-                        ? `Dry-run PCAP request queued in SOAR for ${baseDossier.host}.`
-                        : `Demo PCAP sensor request staged for ${baseDossier.host}.`
-                    )
-                  }
+                  onClick={() => triggerAnalystAction('pcap', `Dry-run PCAP request submitted for ${baseDossier.host}.`)}
                   className="w-full flex items-center justify-center gap-2 px-3 py-2.5 rounded-lg bg-surface-container-low hover:bg-surface-hover text-text-primary text-[13px] transition-colors"
                 >
                   <span className="material-symbols-outlined text-secondary text-[18px]">
                     download_for_offline
                   </span>
-                  <span>
-                    {baseDossier.dataOrigin === 'backend'
-                      ? 'Stage Packet Capture (Dry-Run)'
-                      : 'Stage Packet Capture (Demo)'}
-                  </span>
+                  <span>Stage Packet Capture (Dry-Run)</span>
                 </button>
 
                 <button
                   type="button"
-                  onClick={() =>
-                    triggerDemoAction(
-                      'escalate',
-                      baseDossier.dataOrigin === 'backend'
-                        ? `Escalated ${baseDossier.eventId} via live incident queue.`
-                        : 'Demo escalation recorded to Tier 2 Lead.',
-                      'ESCALATED TIER 2'
-                    )
-                  }
+                  onClick={() => triggerAnalystAction('escalate', `Escalation request submitted for ${baseDossier.eventId}.`)}
                   className="w-full flex items-center justify-center gap-2 px-3 py-2.5 rounded-lg bg-surface-container-low hover:bg-surface-hover text-text-primary text-[13px] transition-colors"
                 >
                   <span className="material-symbols-outlined text-severity-medium text-[18px]">
                     arrow_upward
                   </span>
-                  <span>
-                    {baseDossier.dataOrigin === 'backend'
-                      ? 'Escalate to Tier 2 Incident'
-                      : 'Escalate to Tier 2 (Demo)'}
-                  </span>
+                  <span>Escalate to Tier 2 Incident</span>
                 </button>
 
                 <button
                   type="button"
-                  onClick={() =>
-                    triggerDemoAction(
-                      'false_positive',
-                      baseDossier.dataOrigin === 'backend'
-                        ? `Suppressed ${baseDossier.eventId} as false positive in FastAPI.`
-                        : 'Demo flag recorded: marked as false positive.',
-                      'FALSE POSITIVE'
-                    )
-                  }
+                  onClick={() => triggerAnalystAction('false_positive', `False-positive request submitted for ${baseDossier.eventId}.`)}
                   className="w-full flex items-center justify-center gap-2 px-3 py-2.5 rounded-lg bg-surface-container-low hover:bg-surface-hover text-text-muted hover:text-severity-critical text-[13px] transition-colors"
                 >
                   <span className="material-symbols-outlined text-[18px]">cancel</span>
-                  <span>
-                    {baseDossier.dataOrigin === 'backend'
-                      ? 'Flag False Positive'
-                      : 'Flag False Positive (Demo)'}
-                  </span>
+                  <span>Flag False Positive</span>
                 </button>
               </div>
             )}
@@ -1297,95 +1190,6 @@ export const AiInvestigationView: React.FC<AiInvestigationViewProps> = ({
         </div>
       </div>
 
-      {/* Forensic Snapshot Gallery Section (Demo Mode Only — never fabricate artifacts on live backend events) */}
-      {baseDossier.dataOrigin === 'sample' && (
-        <div className="rounded-xl bg-surface-card border border-border-subtle/70 p-5 shadow-sm flex flex-col gap-3 mt-1">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <span className="material-symbols-outlined text-primary text-[18px]">photo_camera</span>
-              <h2 className="text-[16px] font-semibold text-text-primary">
-                Demo Forensic Artifact Previews
-              </h2>
-            </div>
-            <span className="font-mono text-[11px] text-severity-medium uppercase">
-              Sample Artifacts · Demo Mode Only
-            </span>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {FORENSIC_ARTIFACTS.map((art) => (
-              <button
-                key={art.id}
-                type="button"
-                onClick={() => setZoomArtifact(art)}
-                className="group relative rounded-xl overflow-hidden bg-surface-container-low text-left focus-visible:outline-2 focus-visible:outline-primary"
-              >
-                <img
-                  src={art.imageSrc}
-                  alt={art.alt}
-                  referrerPolicy="no-referrer"
-                  className="w-full h-52 object-cover opacity-85 group-hover:opacity-100 group-hover:scale-[1.02] transition-all duration-300"
-                />
-                <div className="absolute inset-0 bg-gradient-to-t from-surface-card via-surface-card/35 to-transparent" />
-                <div className="absolute bottom-0 inset-x-0 p-3.5 flex flex-col">
-                  <div className="flex items-center justify-between">
-                    <span
-                      className={`font-mono text-[11px] font-bold ${
-                        art.accent === 'primary' ? 'text-primary' : 'text-secondary'
-                      }`}
-                    >
-                      {art.filename}
-                    </span>
-                    <span className="font-mono text-[10px] text-text-muted">{art.size}</span>
-                  </div>
-                  <span className="text-[12px] text-text-secondary truncate">{art.caption}</span>
-                </div>
-              </button>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {/* Forensic Artifact Lightbox Modal */}
-      {zoomArtifact && (
-        <div
-          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-xs flex items-center justify-center p-4"
-          onClick={() => setZoomArtifact(null)}
-        >
-          <div
-            className="w-full max-w-4xl rounded-xl bg-surface-card border border-border-active shadow-2xl overflow-hidden"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center justify-between px-4 py-3 bg-surface-container-low border-b border-border-subtle">
-              <div className="flex items-center gap-3">
-                <span className="font-mono text-[12px] text-primary font-bold">
-                  {zoomArtifact.filename}
-                </span>
-                <span className="font-mono text-[11px] text-text-muted">
-                  SHA256: {zoomArtifact.sha256}
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={() => setZoomArtifact(null)}
-                className="p-1 rounded text-text-muted hover:text-text-primary"
-              >
-                <span className="material-symbols-outlined text-[18px]">close</span>
-              </button>
-            </div>
-            <img
-              src={zoomArtifact.imageSrc}
-              alt={zoomArtifact.alt}
-              referrerPolicy="no-referrer"
-              className="w-full max-h-[70vh] object-contain bg-surface-container-lowest"
-            />
-            <div className="px-4 py-2.5 bg-surface-container-low text-[12px] text-text-secondary flex items-center justify-between">
-              <span>{zoomArtifact.caption}</span>
-              <span className="font-mono text-[11px] text-text-muted">{zoomArtifact.size}</span>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 };

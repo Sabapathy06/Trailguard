@@ -2,9 +2,7 @@ import os
 import sqlite3
 import tempfile
 import unittest
-from contextlib import redirect_stdout
 from datetime import datetime, timezone
-from io import StringIO
 from pathlib import Path
 
 from fastapi.testclient import TestClient
@@ -13,7 +11,6 @@ from backend.app.auth import create_access_token, hash_password
 from backend.app.database import database_connection, initialize_database
 from backend.app.main import app, configured_cors_origins
 from backend.app.models import AuthUserPublic
-from backend.app.sample_data import main as seed_sample_data
 
 
 class TrailGuardApiTests(unittest.TestCase):
@@ -147,6 +144,10 @@ class TrailGuardApiTests(unittest.TestCase):
         self.assertEqual(training.status_code, 200)
         self.assertFalse(training.json()["trained"])
         self.assertEqual(training.json()["model_state"], "model_unavailable")
+        training_default = self.client.post("/api/ml/train", headers=headers)
+        self.assertEqual(training_default.status_code, 200)
+        self.assertFalse(training_default.json()["trained"])
+        self.assertEqual(training_default.json()["model_state"], "model_unavailable")
 
         ingested = self.client.post(
             "/api/events/ingest/wazuh",
@@ -810,35 +811,74 @@ class TrailGuardApiTests(unittest.TestCase):
         self.assertEqual(metrics["active_incidents"], 1)
         self.assertEqual(metrics["resolved_incidents"], 0)
 
-    def test_sample_data_is_labeled_and_idempotent(self) -> None:
-        with redirect_stdout(StringIO()):
-            seed_sample_data()
-            seed_sample_data()
+    def test_startup_removes_only_explicitly_labeled_synthetic_seed_data(self) -> None:
+        timestamp = datetime.now(timezone.utc).isoformat()
+        with database_connection() as connection:
+            connection.execute(
+                """
+                INSERT INTO security_events (
+                    event_id, timestamp, host, source_tool, event_type, severity,
+                    description, raw_reference
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    "SAMPLE-EVT-001",
+                    timestamp,
+                    "sample-host",
+                    "Wazuh",
+                    "Synthetic event",
+                    "low",
+                    "SYNTHETIC SAMPLE ONLY — test fixture",
+                    "sample:test",
+                ),
+            )
+            connection.execute(
+                """
+                INSERT INTO alerts (
+                    alert_id, event_id, title, severity, description, status, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    "SAMPLE-ALT-001",
+                    "SAMPLE-EVT-001",
+                    "Synthetic alert",
+                    "low",
+                    "SYNTHETIC SAMPLE ONLY — test fixture",
+                    "open",
+                    timestamp,
+                ),
+            )
+            connection.execute(
+                """
+                INSERT INTO security_events (
+                    event_id, timestamp, host, source_tool, event_type, severity,
+                    description, raw_reference
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    "REAL-EVT-001",
+                    timestamp,
+                    "real-host",
+                    "Wazuh",
+                    "Authentication event",
+                    "low",
+                    "Forwarded by configured source",
+                    "wazuh:real-001",
+                ),
+            )
+        initialize_database()
 
         with database_connection() as connection:
-            rows = connection.execute(
-                "SELECT description, raw_reference, source_tool, timestamp "
-                "FROM security_events ORDER BY event_id"
-            ).fetchall()
-            alerts = connection.execute(
-                "SELECT description, created_at FROM alerts ORDER BY alert_id"
-            ).fetchall()
-        self.assertEqual(len(rows), 2)
-        self.assertTrue(all("SYNTHETIC SAMPLE ONLY" in row["description"] for row in rows))
-        self.assertTrue(all(row["raw_reference"].startswith("sample:") for row in rows))
-        self.assertEqual({row["source_tool"] for row in rows}, {"Wazuh", "Sysmon"})
-        self.assertEqual(len(alerts), 2)
-        self.assertTrue(all("SYNTHETIC SAMPLE ONLY" in row["description"] for row in alerts))
-        now = datetime.now(timezone.utc)
-        event_times = [datetime.fromisoformat(row["timestamp"].replace("Z", "+00:00")) for row in rows]
-        alert_times = [datetime.fromisoformat(row["created_at"].replace("Z", "+00:00")) for row in alerts]
-        self.assertTrue(all((now - timestamp).total_seconds() < 60 for timestamp in event_times))
-        self.assertTrue(all((now - timestamp).total_seconds() < 60 for timestamp in alert_times))
-
-        api_alerts = self.client.get("/api/alerts").json()
-        self.assertEqual(len(api_alerts), 2)
-        self.assertTrue(all(alert["isSimulated"] for alert in api_alerts))
-        self.assertEqual(self.client.get("/api/metrics").json()["total_alerts"], 2)
+            event_ids = {
+                row["event_id"]
+                for row in connection.execute("SELECT event_id FROM security_events")
+            }
+            alert_ids = {
+                row["alert_id"] for row in connection.execute("SELECT alert_id FROM alerts")
+            }
+        self.assertNotIn("SAMPLE-EVT-001", event_ids)
+        self.assertNotIn("SAMPLE-ALT-001", alert_ids)
+        self.assertIn("REAL-EVT-001", event_ids)
 
 
 if __name__ == "__main__":

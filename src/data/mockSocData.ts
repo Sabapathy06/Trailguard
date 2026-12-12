@@ -385,7 +385,7 @@ export const INITIAL_ALERTS: Alert[] = [
     raw_reference: 'ref:cloudtrail_sts_3012',
     anomalyScore: 63,
     anomalyLabel: 'Elevated',
-    tabCategory: 'simulation',
+    tabCategory: 'review',
     status: 'active',
     isSimulated: true,
     dataOrigin: 'sample',

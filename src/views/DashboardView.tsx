@@ -83,7 +83,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       {
         id: 'collect',
         label: 'Collect',
-        status: ingestConnected ? 'CONNECTED' : 'DEMO SAMPLE',
+        status: ingestConnected ? 'CONNECTED' : 'UNAVAILABLE',
         icon: 'sensors',
         colorClass: ingestConnected
           ? 'text-primary bg-surface-container-high shadow-[0_0_12px_rgba(70,239,207,0.3)]'
@@ -91,7 +91,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         statusClass: ingestConnected ? 'text-status-operational' : 'text-severity-medium',
         detail: ingestConnected
           ? `Connected to ${systemStatus.apiBaseUrl} collecting normalized SecurityEvent payloads.`
-          : 'Backend disconnected — displaying deterministic demo SecurityEvent records (not live detections).',
+          : 'Backend disconnected — no live SecurityEvent records are available.',
       },
       {
         id: 'normalize',
@@ -127,7 +127,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           ? aiTool?.status === 'connected'
             ? 'ANALYZE API'
             : 'UNAVAILABLE'
-          : 'AI SAMPLE',
+          : 'UNAVAILABLE',
         icon: 'auto_awesome',
         colorClass: 'text-text-secondary bg-surface-container',
         statusClass:
@@ -236,7 +236,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           <p className="text-[14px] leading-[20px] text-text-secondary">
             {metrics.dataOrigin === 'backend'
               ? 'Live FastAPI security posture calculated from normalized telemetry alerts and incident records.'
-              : 'Previewing labelled demo/sample telemetry (FastAPI backend disconnected). Counts are sample data, not live detections.'}
+              : 'Backend disconnected. No telemetry or incident data is currently displayed.'}
           </p>
         </div>
 
@@ -288,7 +288,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   : 'text-severity-medium'
               }`}
             >
-              {metrics.dataOrigin === 'backend' ? 'LIVE BACKEND' : 'DEMO · NOT LIVE'}
+              {metrics.dataOrigin === 'backend' ? 'LIVE BACKEND' : 'NO LIVE DATA'}
             </span>
           </div>
 
@@ -343,8 +343,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 }`}
               >
                 {isBackendConnected
-                  ? `Backend reachable with partial endpoint error (${apiError}). Failed sections retain safe fallback.`
-                  : `FastAPI backend disconnected (${apiError ?? 'VITE_API_BASE_URL unset'}). Using demo data fallback — not real security detections.`}
+                  ? `Backend reachable with partial endpoint error (${apiError}). Failed sections show no records.`
+                  : `FastAPI backend disconnected (${apiError ?? 'VITE_API_BASE_URL unset'}). No live data is displayed.`}
               </span>
             </div>
           </div>
@@ -406,7 +406,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 {metrics.total_alerts.toLocaleString()}
               </span>
               <span className="font-mono text-[11px] font-medium text-primary">
-                {metrics.dataOrigin === 'backend' ? 'Backend' : 'Demo Sample'}
+                {metrics.dataOrigin === 'backend' ? 'Backend' : 'No Live Data'}
               </span>
             </div>
             <div className="pt-2 flex items-center justify-between text-text-muted font-mono text-[11px] w-full">
@@ -423,7 +423,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           >
             <div className="flex items-center justify-between mb-3 w-full">
               <span className="text-[12px] text-text-secondary">
-                {metrics.dataOrigin === 'backend' ? 'Critical alerts' : 'Critical alerts (demo)'}
+                Critical alerts
               </span>
               <div className="w-8 h-8 rounded-lg bg-severity-critical/10 flex items-center justify-center text-severity-critical">
                 <span className="material-symbols-outlined text-[18px]">error_outline</span>
@@ -510,7 +510,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               </h2>
               <span className="font-mono text-[10px] font-semibold tracking-[0.08em] text-text-muted uppercase">
                 EVENT BUCKETS · WINDOW {timeRange.toUpperCase()} (
-                {metrics.dataOrigin === 'backend' ? 'LIVE' : 'DEMO SAMPLE'})
+                {metrics.dataOrigin === 'backend' ? 'LIVE' : 'NO LIVE DATA'})
               </span>
             </div>
             <div className="flex items-center gap-2">
@@ -855,10 +855,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           <div className="pt-3 flex items-center justify-between text-text-muted font-mono text-[11px]">
             <span>{openIncidents.length} active · {metrics.resolvedIncidents} resolved</span>
             <span className="text-primary font-medium">
-              {(incidentsOrigin ?? (incidents[0]?.dataOrigin === 'backend' ? 'backend' : 'sample')) ===
-              'backend'
+              {(incidentsOrigin ?? incidents[0]?.dataOrigin ?? 'none') === 'backend'
                 ? 'Backend Synced'
-                : 'Demo Sample Dossiers'}
+                : 'No Live Incident Data'}
             </span>
           </div>
         </div>
@@ -928,7 +927,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     className="p-2.5 rounded-lg bg-severity-medium/10 border border-severity-medium/25 flex items-center justify-between gap-2"
                   >
                     <span className="font-mono text-[11px] text-severity-medium truncate">
-                      Backend activity unavailable ({alertsError}) · Showing demo fallback
+                      Backend activity unavailable ({alertsError}) · No fallback data is displayed
                     </span>
                     <button
                       type="button"
@@ -1062,7 +1061,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   : systemStatus.latencyMs !== null
                     ? `FastAPI ${systemStatus.latencyMs}ms`
                     : 'FastAPI /api/alerts'
-                : 'Demo Sample Stream'}
+                : 'No Live Stream'}
             </span>
           </div>
         </div>
@@ -1165,7 +1164,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           <span>
             {metrics.dataOrigin === 'backend'
               ? `LIVE BACKEND · ${systemStatus.apiBaseUrl}`
-              : 'DISCONNECTED · DEMO DATA FALLBACK (NOT LIVE DETECTIONS)'}
+              : 'DISCONNECTED · NO LIVE DATA'}
           </span>
           <span
             className={`w-2 h-2 rounded-full ${
