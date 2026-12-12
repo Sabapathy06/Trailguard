@@ -21,7 +21,7 @@ The Saba, Pavan, and Kevin code workstreams are integrated on the current featur
 | **Backend (FastAPI + SQLite)** | Pavan | **Locally verified on feature branch** | Integrated ingestion, alerts, incidents, auth/RBAC, metrics, analysis, ML, SOAR dry-run, and audit APIs; `pytest backend/tests -q` passes 31 tests. |
 | **Cybersecurity & ML/AI** | Kevin | **Integrated; synthetic/local verification** | Wazuh/Sysmon/Suricata normalization, 8 detection rules, correlation, IsolationForest, and hybrid investigation are wired into the backend. No live collector or real labeled telemetry is configured. |
 | **End-to-End Integration & Testing** | Full Team | **Local checks pass** | 31 backend tests, 24 frontend tests, TypeScript check, and Vite production build pass. Browser E2E and cloud integration were not rerun in this verification. |
-| **GitHub Integration** | Full Team | **Pending review/merge** | Current feature branch contains integration work not yet on `main`; create/review a PR before treating the default branch as current. |
+| **GitHub Integration** | Full Team | **PR open; merge pending** | The integration is submitted for review. `main` remains unchanged until the PR is merged. |
 | **Live Production Deployment** | DevOps | **Pending user-side Render setup** | No Render service has been created. Configure the secrets in Render, review the final checkout price, deploy, and smoke-test the hosted frontend/backend. |
 
 ---
