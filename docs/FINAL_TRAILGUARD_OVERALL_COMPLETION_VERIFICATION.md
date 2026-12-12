@@ -1,4 +1,6 @@
-# TrailGuard — Final Evidence-Based Verification & Overall Completion Report
+# TrailGuard — Historical Evidence-Based Verification (Pre-Integration Baseline)
+
+> **Superseded status update (2026-12-12):** This read-only audit describes the pre-integration state observed on 2026-12-11; its reported missing backend routes, database error, and failing security tests do not describe the current feature branch. The current branch integrates those modules and fixes the incident association issue. Verified now: backend 31 tests pass; frontend 24 tests pass; TypeScript check and Vite build pass. The integration branch is not yet merged into `main`, and Render deployment, live sensors, and real/labeled telemetry remain pending. See `FINAL_PROJECT_COMPLETION_REPORT.md` for current status. The remainder below is retained as historical evidence only.
 
 **Project:** TrailGuard – Security Operations Center (SOC) Platform  
 **Team:** Cyberpunk (`Saba – Frontend`, `Pavan – Backend`, `Kevin – Cybersecurity & ML/AI`)  

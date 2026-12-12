@@ -7,23 +7,52 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import Any, AsyncIterator
 
-from fastapi import FastAPI, Header, Query, Request, Response
+from fastapi import Body, Depends, FastAPI, Header, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from .analysis import EventInvestigator, RuleBasedInvestigator
+from .auth import (
+    auth_router,
+    rate_limit_ingest,
+    require_admin,
+    require_analyst_or_admin,
+    record_audit_log,
+    verify_ingest_credentials,
+    verify_optional_read_auth,
+)
 from .database import database_connection, initialize_database
+from .ml.anomaly import anomaly_manager
 from .models import (
+    AuditLogEntry,
     Alert,
+    AlertUpdate,
     EventAnalysis,
     Incident,
     IncidentCreate,
     IncidentDetail,
+    IncidentNoteCreate,
+    IncidentNoteModel,
     IncidentUpdate,
+    MlTrainRequest,
+    SoarAction,
+    SoarDecision,
+    SoarProposalCreate,
     SecurityEvent,
     WazuhAlertInput,
     WazuhIngestionResult,
+    AuthUserPublic,
+)
+from .security.correlation import correlate_event, link_or_create_correlated_incident
+from .security.detection_engine import evaluate_detection
+from .security.investigation import HybridThreatInvestigator, ai_provider_status
+from .security.normalizer import (
+    NormalizationError,
+    NormalizedTelemetry,
+    normalize_generic_source_payload,
+    normalize_security_event,
+    normalize_wazuh_alert,
 )
 
 
@@ -35,26 +64,41 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
 
 app = FastAPI(
     title="TrailGuard API",
-    description="Local API foundation for normalized security events, alerts, incidents, and metrics.",
+    description="Local security telemetry ingestion, detection, correlation, investigation, alerts, and incidents.",
     version="1.0.0",
     lifespan=lifespan,
 )
 
+DEFAULT_CORS_ORIGINS = [
+    "https://trailguard-frontend.onrender.com",
+    "http://localhost:3000",
+    "http://127.0.0.1:3000",
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+]
+
+
+def configured_cors_origins() -> list[str]:
+    configured = os.environ.get("CORS_ORIGINS", "").strip()
+    if not configured:
+        return DEFAULT_CORS_ORIGINS
+    origins = list(dict.fromkeys(origin.strip().rstrip("/") for origin in configured.split(",") if origin.strip()))
+    invalid = [origin for origin in origins if not origin.startswith(("https://", "http://")) or "*" in origin]
+    if invalid:
+        raise RuntimeError("CORS_ORIGINS must contain explicit HTTP(S) origins and must not use wildcards.")
+    return origins
+
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "https://trailguard-frontend.onrender.com",
-        "http://localhost:3000",
-        "http://127.0.0.1:3000",
-        "http://localhost:5173",
-        "http://127.0.0.1:5173",
-    ],
+    allow_origins=configured_cors_origins(),
     allow_methods=["GET", "POST", "PATCH"],
-    allow_headers=["Content-Type", "X-API-Key"],
+    allow_headers=["Authorization", "Content-Type", "X-API-Key", "X-Ingest-Token", "X-Wazuh-Token"],
     expose_headers=["X-Total-Count", "X-Limit", "X-Offset"],
 )
 
-event_investigator: EventInvestigator = RuleBasedInvestigator()
+event_investigator: EventInvestigator = HybridThreatInvestigator()
+app.include_router(auth_router)
 
 
 def error_response(status_code: int, code: str, message: str, details: Any = None) -> JSONResponse:
@@ -91,7 +135,11 @@ def health() -> dict[str, str]:
     return {"status": "ok", "database": "connected"}
 
 
-@app.get("/api/alerts", response_model=list[Alert])
+@app.get(
+    "/api/alerts",
+    response_model=list[Alert],
+    dependencies=[Depends(verify_optional_read_auth)],
+)
 def list_alerts(
     response: Response,
     limit: int = Query(default=50, ge=1, le=100),
@@ -100,7 +148,9 @@ def list_alerts(
     with database_connection() as connection:
         total = connection.execute("SELECT COUNT(*) FROM alerts").fetchone()[0]
         rows = connection.execute(
-            "SELECT alert_id, event_id, title, severity, description, status, created_at "
+            "SELECT alert_id, event_id, title, severity, description, status, created_at, "
+            "host, source_tool, event_type, raw_reference, anomaly_score, model_version, "
+            "investigation_status, ai_explanation, recommended_steps_json, detection_rules_json "
             "FROM alerts ORDER BY created_at DESC, alert_id LIMIT ? OFFSET ?",
             (limit, offset),
         ).fetchall()
@@ -109,25 +159,46 @@ def list_alerts(
     response.headers["X-Offset"] = str(offset)
     alerts = [dict(row) for row in rows]
     for alert in alerts:
-        alert["is_simulated"] = alert["description"].startswith("SYNTHETIC SAMPLE ONLY")
+        alert["is_simulated"] = alert["description"].upper().startswith("SYNTHETIC")
+        alert["recommended_steps"] = (
+            json.loads(alert.pop("recommended_steps_json"))
+            if alert.get("recommended_steps_json")
+            else None
+        )
+        alert["detection_rules"] = (
+            json.loads(alert.pop("detection_rules_json"))
+            if alert.get("detection_rules_json")
+            else None
+        )
     return alerts
 
 
-@app.get("/api/incidents", response_model=list[Incident])
+@app.get(
+    "/api/incidents",
+    response_model=list[Incident],
+    dependencies=[Depends(verify_optional_read_auth)],
+)
 def list_incidents() -> list[dict[str, Any]]:
     with database_connection() as connection:
         rows = connection.execute(
-            "SELECT incident_id, title, description, severity, status, created_at, updated_at "
+            "SELECT incident_id, title, description, severity, status, created_at, updated_at, "
+            "host, assignee, linked_event_id, linked_alert_id, tactics_json, recommendation, "
+            "investigation_status, anomaly_score "
             "FROM incidents ORDER BY created_at DESC, incident_id"
         ).fetchall()
-    return [dict(row) for row in rows]
+    incidents = [dict(row) for row in rows]
+    for incident in incidents:
+        incident["tactics"] = json.loads(incident.pop("tactics_json") or "[]")
+    return incidents
 
 
 def utc_now() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
 
-def authorize_status_change(api_key: str | None) -> JSONResponse | None:
+def authorize_status_change(api_key: str | None, user: AuthUserPublic | None) -> JSONResponse | None:
+    if user is not None and user.role in {"admin", "analyst"}:
+        return None
     configured_key = os.environ.get("TRAILGUARD_API_KEY")
     if not configured_key:
         return error_response(
@@ -143,7 +214,9 @@ def authorize_status_change(api_key: str | None) -> JSONResponse | None:
 def get_incident_detail(connection: sqlite3.Connection, incident_id: str) -> dict[str, Any] | None:
     row = connection.execute(
         """
-        SELECT incident_id, title, description, severity, status, created_at, updated_at
+        SELECT incident_id, title, description, severity, status, created_at, updated_at,
+               host, assignee, linked_event_id, linked_alert_id, tactics_json,
+               recommendation, investigation_status, anomaly_score
         FROM incidents
         WHERE incident_id = ?
         """,
@@ -176,25 +249,81 @@ def get_incident_detail(connection: sqlite3.Connection, incident_id: str) -> dic
         (incident_id,),
     ).fetchall()
     detail = dict(row)
+    detail["tactics"] = json.loads(detail.pop("tactics_json") or "[]") if "tactics_json" in detail else []
     detail["alert_ids"] = alert_ids
     detail["event_ids"] = event_ids
     detail["history"] = [dict(history) for history in history_rows]
+    detail["timeline"] = [
+        dict(item)
+        for item in connection.execute(
+            "SELECT timestamp, title, badge, severity, description FROM incident_timeline "
+            "WHERE incident_id = ? ORDER BY id",
+            (incident_id,),
+        ).fetchall()
+    ]
+    detail["notes"] = [
+        {
+            "id": item["note_id"],
+            "content": item["content"],
+            "author": item["author"],
+            "timestamp": item["created_at"],
+        }
+        for item in connection.execute(
+            "SELECT note_id, content, author, created_at FROM incident_notes "
+            "WHERE incident_id = ? ORDER BY created_at, note_id",
+            (incident_id,),
+        ).fetchall()
+    ]
+    detail["signals"] = [
+        {
+            "eventId": item["event_id"],
+            "timestamp": item["timestamp"],
+            "host": item["host"],
+            "sourceTool": item["source_tool"],
+            "classification": item["event_type"],
+            "severity": {
+                "critical": "CRIT",
+                "high": "HIGH",
+                "medium": "MED",
+                "low": "LOW",
+            }[item["severity"]],
+            "rawReference": item["raw_reference"],
+        }
+        for item in connection.execute(
+            """
+            SELECT e.event_id, e.timestamp, e.host, e.source_tool, e.event_type,
+                   e.severity, e.raw_reference
+            FROM incident_events ie
+            JOIN security_events e ON e.event_id = ie.event_id
+            WHERE ie.incident_id = ?
+            ORDER BY e.timestamp, e.event_id
+            """,
+            (incident_id,),
+        ).fetchall()
+    ]
     return detail
 
 
-@app.post("/api/incidents", response_model=IncidentDetail, status_code=201)
+@app.post(
+    "/api/incidents",
+    response_model=IncidentDetail,
+    status_code=201,
+    dependencies=[Depends(verify_optional_read_auth)],
+)
 def create_incident(payload: IncidentCreate) -> IncidentDetail | JSONResponse:
+    alert_ids = list(dict.fromkeys(payload.alert_ids + ([payload.linked_alert_id] if payload.linked_alert_id else [])))
+    event_ids = list(dict.fromkeys(payload.event_ids + ([payload.linked_event_id] if payload.linked_event_id else [])))
     with database_connection() as connection:
-        if payload.alert_ids:
-            placeholders = ",".join("?" for _ in payload.alert_ids)
+        if alert_ids:
+            placeholders = ",".join("?" for _ in alert_ids)
             found_alerts = {
                 row["alert_id"]
                 for row in connection.execute(
                     f"SELECT alert_id FROM alerts WHERE alert_id IN ({placeholders})",
-                    tuple(payload.alert_ids),
+                    tuple(alert_ids),
                 ).fetchall()
             }
-            missing_alerts = sorted(set(payload.alert_ids) - found_alerts)
+            missing_alerts = sorted(set(alert_ids) - found_alerts)
             if missing_alerts:
                 return error_response(
                     404,
@@ -203,16 +332,16 @@ def create_incident(payload: IncidentCreate) -> IncidentDetail | JSONResponse:
                     {"alert_ids": missing_alerts},
                 )
 
-        if payload.event_ids:
-            placeholders = ",".join("?" for _ in payload.event_ids)
+        if event_ids:
+            placeholders = ",".join("?" for _ in event_ids)
             found_events = {
                 row["event_id"]
                 for row in connection.execute(
                     f"SELECT event_id FROM security_events WHERE event_id IN ({placeholders})",
-                    tuple(payload.event_ids),
+                    tuple(event_ids),
                 ).fetchall()
             }
-            missing_events = sorted(set(payload.event_ids) - found_events)
+            missing_events = sorted(set(event_ids) - found_events)
             if missing_events:
                 return error_response(
                     404,
@@ -226,8 +355,9 @@ def create_incident(payload: IncidentCreate) -> IncidentDetail | JSONResponse:
         connection.execute(
             """
             INSERT INTO incidents (
-                incident_id, title, description, severity, status, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                incident_id, title, description, severity, status, created_at, updated_at,
+                host, assignee, linked_event_id, linked_alert_id, tactics_json, recommendation
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 incident_id,
@@ -237,15 +367,21 @@ def create_incident(payload: IncidentCreate) -> IncidentDetail | JSONResponse:
                 payload.status,
                 now,
                 now,
+                payload.host,
+                payload.assignee,
+                payload.linked_event_id,
+                payload.linked_alert_id,
+                json.dumps(payload.tactics),
+                payload.recommendation,
             ),
         )
         connection.executemany(
             "INSERT INTO incident_alerts (incident_id, alert_id) VALUES (?, ?)",
-            [(incident_id, alert_id) for alert_id in payload.alert_ids],
+            [(incident_id, alert_id) for alert_id in alert_ids],
         )
         connection.executemany(
-            "INSERT INTO incident_events (incident_id, event_id) VALUES (?, ?)",
-            [(incident_id, event_id) for event_id in payload.event_ids],
+            "INSERT INTO incident_events (incident_id, event_id, added_at) VALUES (?, ?, ?)",
+            [(incident_id, event_id, now) for event_id in event_ids],
         )
         connection.execute(
             """
@@ -255,6 +391,13 @@ def create_incident(payload: IncidentCreate) -> IncidentDetail | JSONResponse:
             """,
             (incident_id, payload.status, now, "incident created"),
         )
+        record_audit_log(
+            connection,
+            actor="local-api",
+            action="Create Incident",
+            target=f"incident:{incident_id}",
+            outcome="SUCCESS",
+        )
         detail = get_incident_detail(connection, incident_id)
 
     if detail is None:
@@ -262,7 +405,11 @@ def create_incident(payload: IncidentCreate) -> IncidentDetail | JSONResponse:
     return IncidentDetail(**detail)
 
 
-@app.get("/api/incidents/{incident_id}", response_model=IncidentDetail)
+@app.get(
+    "/api/incidents/{incident_id}",
+    response_model=IncidentDetail,
+    dependencies=[Depends(verify_optional_read_auth)],
+)
 def get_incident(incident_id: str) -> IncidentDetail | JSONResponse:
     with database_connection() as connection:
         detail = get_incident_detail(connection, incident_id)
@@ -276,13 +423,14 @@ def update_incident(
     incident_id: str,
     payload: IncidentUpdate,
     x_api_key: str | None = Header(default=None, alias="X-API-Key"),
+    user: AuthUserPublic | None = Depends(verify_optional_read_auth),
 ) -> IncidentDetail | JSONResponse:
     changes = payload.model_dump(exclude_unset=True)
     if not changes:
         return error_response(400, "no_changes", "At least one incident field must be provided.")
 
     if "status" in changes:
-        unauthorized = authorize_status_change(x_api_key)
+        unauthorized = authorize_status_change(x_api_key, user)
         if unauthorized is not None:
             return unauthorized
 
@@ -297,7 +445,15 @@ def update_incident(
         now = utc_now()
         set_columns = []
         values: list[Any] = []
-        for field in ("title", "description", "severity", "status"):
+        for field in (
+            "title",
+            "description",
+            "severity",
+            "status",
+            "assignee",
+            "investigation_status",
+            "recommendation",
+        ):
             if field in changes:
                 set_columns.append(f"{field} = ?")
                 values.append(changes[field])
@@ -325,6 +481,14 @@ def update_incident(
                 ),
             )
 
+        record_audit_log(
+            connection,
+            actor=user.username if user else "local-api",
+            action="Update Incident",
+            target=f"incident:{incident_id}",
+            outcome="SUCCESS",
+            details={"fields": sorted(changes)},
+        )
         detail = get_incident_detail(connection, incident_id)
 
     if detail is None:
@@ -332,7 +496,221 @@ def update_incident(
     return IncidentDetail(**detail)
 
 
-@app.get("/api/metrics")
+@app.post("/api/incidents/{incident_id}/notes", response_model=IncidentNoteModel, status_code=201)
+def add_incident_note(
+    incident_id: str,
+    payload: IncidentNoteCreate,
+    user: AuthUserPublic = Depends(require_analyst_or_admin),
+) -> IncidentNoteModel | JSONResponse:
+    note_id = f"NOTE-{uuid.uuid4().hex[:12].upper()}"
+    now = utc_now()
+    with database_connection() as connection:
+        exists = connection.execute(
+            "SELECT 1 FROM incidents WHERE incident_id = ?",
+            (incident_id,),
+        ).fetchone()
+        if exists is None:
+            return error_response(404, "incident_not_found", "No incident exists with this incident_id.")
+        connection.execute(
+            "INSERT INTO incident_notes (note_id, incident_id, author, content, created_at) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (note_id, incident_id, user.display_name, payload.content, now),
+        )
+        record_audit_log(
+            connection,
+            actor=user.username,
+            action="Add Incident Note",
+            target=f"incident:{incident_id}",
+            outcome="SUCCESS",
+        )
+    return IncidentNoteModel(id=note_id, content=payload.content, author=user.display_name, timestamp=now)
+
+
+@app.patch("/api/alerts/{alert_id}", response_model=Alert)
+def update_alert_status(
+    alert_id: str,
+    payload: AlertUpdate,
+    user: AuthUserPublic = Depends(require_analyst_or_admin),
+) -> Alert | JSONResponse:
+    with database_connection() as connection:
+        row = connection.execute(
+            """
+            SELECT alert_id, event_id, title, severity, description, status, created_at,
+                   host, source_tool, event_type, raw_reference, anomaly_score, model_version,
+                   investigation_status, ai_explanation, recommended_steps_json, detection_rules_json
+            FROM alerts WHERE alert_id = ?
+            """,
+            (alert_id,),
+        ).fetchone()
+        if row is None:
+            return error_response(404, "alert_not_found", "No alert exists with this alert_id.")
+        now = utc_now()
+        connection.execute(
+            "UPDATE alerts SET status = ?, updated_at = ? WHERE alert_id = ?",
+            (payload.status, now, alert_id),
+        )
+        record_audit_log(
+            connection,
+            actor=user.username,
+            action="Update Alert Status",
+            target=f"alert:{alert_id}",
+            outcome="SUCCESS",
+            details={"status": payload.status},
+        )
+        alert = dict(row)
+        alert["status"] = payload.status
+        alert["is_simulated"] = alert["description"].upper().startswith("SYNTHETIC")
+        alert["recommended_steps"] = json.loads(alert.pop("recommended_steps_json") or "[]") or None
+        alert["detection_rules"] = json.loads(alert.pop("detection_rules_json") or "[]") or None
+    return Alert(**alert)
+
+
+def _soar_action_from_row(row: sqlite3.Row) -> SoarAction:
+    return SoarAction(**dict(row))
+
+
+@app.get("/api/soar/queue", response_model=list[SoarAction])
+def list_soar_queue(
+    _: AuthUserPublic = Depends(require_analyst_or_admin),
+) -> list[SoarAction]:
+    with database_connection() as connection:
+        rows = connection.execute(
+            "SELECT action_id, action, target, source_ref, incident_id, alert_id, risk, "
+            "execution_mode, status, requested_by, reviewed_by, review_note, created_at, updated_at "
+            "FROM soar_actions ORDER BY created_at DESC, action_id"
+        ).fetchall()
+    return [_soar_action_from_row(row) for row in rows]
+
+
+@app.post("/api/soar/proposals", response_model=SoarAction, status_code=201)
+def create_soar_proposal(
+    payload: SoarProposalCreate,
+    user: AuthUserPublic = Depends(require_analyst_or_admin),
+) -> SoarAction | JSONResponse:
+    action_id = f"SOAR-{uuid.uuid4().hex[:12].upper()}"
+    now = utc_now()
+    with database_connection() as connection:
+        if payload.incident_id and connection.execute(
+            "SELECT 1 FROM incidents WHERE incident_id = ?",
+            (payload.incident_id,),
+        ).fetchone() is None:
+            return error_response(404, "incident_not_found", "No incident exists with this incident_id.")
+        if payload.alert_id and connection.execute(
+            "SELECT 1 FROM alerts WHERE alert_id = ?",
+            (payload.alert_id,),
+        ).fetchone() is None:
+            return error_response(404, "alert_not_found", "No alert exists with this alert_id.")
+        connection.execute(
+            """
+            INSERT INTO soar_actions (
+                action_id, action, target, source_ref, incident_id, alert_id, risk,
+                execution_mode, status, requested_by, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, 'dry_run', 'PENDING', ?, ?, ?)
+            """,
+            (
+                action_id,
+                payload.action,
+                payload.target,
+                payload.source_ref,
+                payload.incident_id,
+                payload.alert_id,
+                payload.risk,
+                user.username,
+                now,
+                now,
+            ),
+        )
+        record_audit_log(
+            connection,
+            actor=user.username,
+            action="Queue SOAR Proposal",
+            target=f"soar:{action_id}",
+            outcome="QUEUED",
+            details={"risk": payload.risk, "execution_mode": "dry_run"},
+        )
+        row = connection.execute("SELECT * FROM soar_actions WHERE action_id = ?", (action_id,)).fetchone()
+    return _soar_action_from_row(row)
+
+
+def _decide_soar_action(
+    action_id: str,
+    payload: SoarDecision,
+    reviewer: AuthUserPublic,
+    approved: bool,
+) -> SoarAction | JSONResponse:
+    now = utc_now()
+    status_value = "APPROVED_DRY_RUN" if approved else "REJECTED"
+    with database_connection() as connection:
+        existing = connection.execute(
+            "SELECT status FROM soar_actions WHERE action_id = ?",
+            (action_id,),
+        ).fetchone()
+        if existing is None:
+            return error_response(404, "soar_action_not_found", "No SOAR proposal exists with this action_id.")
+        if existing["status"] != "PENDING":
+            return error_response(409, "soar_action_already_reviewed", "Only pending proposals can be reviewed.")
+        connection.execute(
+            "UPDATE soar_actions SET status = ?, reviewed_by = ?, review_note = ?, updated_at = ? "
+            "WHERE action_id = ?",
+            (status_value, reviewer.username, payload.note, now, action_id),
+        )
+        record_audit_log(
+            connection,
+            actor=reviewer.username,
+            action="Approve SOAR Dry-Run" if approved else "Reject SOAR Proposal",
+            target=f"soar:{action_id}",
+            outcome="SUCCESS",
+            details={"status": status_value, "execution_mode": "dry_run"},
+        )
+        row = connection.execute("SELECT * FROM soar_actions WHERE action_id = ?", (action_id,)).fetchone()
+    return _soar_action_from_row(row)
+
+
+@app.post("/api/soar/{action_id}/approve", response_model=SoarAction)
+def approve_soar_action(
+    action_id: str,
+    payload: SoarDecision,
+    user: AuthUserPublic = Depends(require_admin),
+) -> SoarAction | JSONResponse:
+    return _decide_soar_action(action_id, payload, user, approved=True)
+
+
+@app.post("/api/soar/{action_id}/reject", response_model=SoarAction)
+def reject_soar_action(
+    action_id: str,
+    payload: SoarDecision,
+    user: AuthUserPublic = Depends(require_admin),
+) -> SoarAction | JSONResponse:
+    return _decide_soar_action(action_id, payload, user, approved=False)
+
+
+@app.get("/api/audit", response_model=list[AuditLogEntry])
+def list_audit_logs(
+    limit: int = Query(default=100, ge=1, le=500),
+    _: AuthUserPublic = Depends(require_analyst_or_admin),
+) -> list[AuditLogEntry]:
+    with database_connection() as connection:
+        rows = connection.execute(
+            "SELECT audit_id, timestamp, actor, action, target, outcome, details_json, entry_hash "
+            "FROM audit_logs ORDER BY timestamp DESC, audit_id DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
+    return [
+        AuditLogEntry(
+            audit_id=row["audit_id"],
+            timestamp=row["timestamp"],
+            actor=row["actor"],
+            action=row["action"],
+            target=row["target"],
+            outcome=row["outcome"],
+            entry_hash=row["entry_hash"],
+            details=json.loads(row["details_json"]) if row["details_json"] else None,
+        )
+        for row in rows
+    ]
+
+
+@app.get("/api/metrics", dependencies=[Depends(verify_optional_read_auth)])
 def get_metrics() -> dict[str, int]:
     with database_connection() as connection:
         total_events = connection.execute("SELECT COUNT(*) FROM security_events").fetchone()[0]
@@ -364,105 +742,184 @@ def get_metrics() -> dict[str, int]:
     }
 
 
-@app.post("/api/events/ingest", response_model=SecurityEvent, status_code=201)
-def ingest_event(event: SecurityEvent) -> SecurityEvent | JSONResponse:
+def persist_telemetry(
+    telemetry: NormalizedTelemetry,
+) -> tuple[SecurityEvent, Alert | None, int | None, str | None]:
+    event = telemetry.to_security_event()
     event_data = event.model_dump(mode="json")
-    try:
-        with database_connection() as connection:
+    detection = evaluate_detection(telemetry)
+    alert_id: str | None = None
+    alert_model: Alert | None = None
+    anomaly_score: int | None = None
+
+    with database_connection() as connection:
+        connection.execute(
+            """
+            INSERT INTO security_events (
+                event_id, timestamp, host, source_tool, event_type,
+                severity, description, raw_reference
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            tuple(event_data[field] for field in SecurityEvent.model_fields),
+        )
+        ml_result = anomaly_manager.score_telemetry(
+            telemetry,
+            rule_weight=detection.rule_weight,
+            connection=connection,
+        )
+        anomaly_score = ml_result.score
+
+        if detection.should_generate_alert:
+            alert_id = f"ALT-{uuid.uuid4().hex[:12].upper()}"
+            alert_title = (
+                detection.matched_rules[0]["title"]
+                if detection.matched_rules
+                else telemetry.event_type
+            )
+            recommendation_json = json.dumps(detection.recommendations)
+            rules_json = json.dumps([rule["rule_id"] for rule in detection.matched_rules])
             connection.execute(
                 """
-                INSERT INTO security_events (
-                    event_id, timestamp, host, source_tool, event_type,
-                    severity, description, raw_reference
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO alerts (
+                    alert_id, event_id, title, severity, description, status, created_at,
+                    host, source_tool, event_type, raw_reference, anomaly_score, model_version,
+                    investigation_status, recommended_steps_json, detection_rules_json
+                ) VALUES (?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                tuple(event_data[field] for field in SecurityEvent.model_fields),
+                (
+                    alert_id,
+                    event.event_id,
+                    alert_title,
+                    detection.effective_severity,
+                    telemetry.description,
+                    event_data["timestamp"],
+                    telemetry.host,
+                    telemetry.source_tool,
+                    telemetry.event_type,
+                    telemetry.raw_reference,
+                    anomaly_score,
+                    ml_result.model_version,
+                    "DETECTED",
+                    recommendation_json,
+                    rules_json,
+                ),
             )
+            alert_model = Alert(
+                alert_id=alert_id,
+                event_id=event.event_id,
+                title=alert_title,
+                severity=detection.effective_severity,
+                description=telemetry.description,
+                status="open",
+                created_at=event.timestamp,
+                is_simulated=telemetry.description.upper().startswith("SYNTHETIC"),
+                host=telemetry.host,
+                source_tool=telemetry.source_tool,
+                event_type=telemetry.event_type,
+                raw_reference=telemetry.raw_reference,
+                anomaly_score=anomaly_score,
+                model_version=ml_result.model_version,
+                investigation_status="DETECTED",
+                recommended_steps=detection.recommendations,
+                detection_rules=[rule["rule_id"] for rule in detection.matched_rules],
+            )
+
+        correlation = correlate_event(connection, telemetry, detection, ml_result)
+        incident_id = link_or_create_correlated_incident(
+            connection,
+            telemetry,
+            detection,
+            ml_result,
+            correlation,
+            alert_id,
+        )
+        record_audit_log(
+            connection,
+            actor="ingestion-api",
+            action="Ingest Security Event",
+            target=f"event:{event.event_id}",
+            outcome="FLAGGED" if alert_id else "SUCCESS",
+            details={
+                "source_tool": telemetry.source_tool,
+                "severity": detection.effective_severity,
+                "alert_created": alert_id is not None,
+            },
+        )
+    return event, alert_model, anomaly_score, incident_id
+
+
+@app.post(
+    "/api/events/ingest",
+    response_model=SecurityEvent,
+    status_code=201,
+    dependencies=[Depends(rate_limit_ingest), Depends(verify_ingest_credentials)],
+)
+def ingest_event(event: SecurityEvent) -> SecurityEvent | JSONResponse:
+    try:
+        telemetry = normalize_security_event(event)
+        stored_event, _, _, _ = persist_telemetry(telemetry)
     except sqlite3.IntegrityError as exc:
         if "UNIQUE constraint failed: security_events.event_id" in str(exc):
             return error_response(409, "duplicate_event", "An event with this event_id already exists.")
         raise
-    return event
+    return stored_event
 
 
-def wazuh_severity(level: int) -> str:
-    if level >= 12:
-        return "critical"
-    if level >= 8:
-        return "high"
-    if level >= 4:
-        return "medium"
-    return "low"
+
 
 
 @app.post(
     "/api/events/ingest/wazuh",
     response_model=WazuhIngestionResult,
     status_code=201,
+    dependencies=[Depends(rate_limit_ingest), Depends(verify_ingest_credentials)],
 )
 def ingest_wazuh_alert(alert: WazuhAlertInput) -> WazuhIngestionResult | JSONResponse:
-    event_id = f"WAZUH-{alert.id}"
-    group = next((value.strip() for value in alert.rule.groups if value.strip()), "")
-    event_type = group.replace("_", " ").title() if group else f"Wazuh rule {alert.rule.id}"
-    event = SecurityEvent(
-        event_id=event_id,
-        timestamp=alert.timestamp,
-        host=alert.agent.name,
-        source_tool="Wazuh",
-        event_type=event_type,
-        severity=wazuh_severity(alert.rule.level),
-        description=alert.rule.description,
-        raw_reference=f"wazuh:alert:{alert.id}",
-    )
-    event_data = event.model_dump(mode="json")
-    created_at = event_data["timestamp"]
-    alert_data = {
-        "alert_id": f"WAZUH-ALERT-{alert.id}",
-        "event_id": event_id,
-        "title": alert.rule.description[:200],
-        "severity": event.severity,
-        "description": alert.rule.description,
-        "status": "open",
-        "created_at": created_at,
-        "is_simulated": False,
-    }
-
     try:
-        with database_connection() as connection:
-            connection.execute(
-                """
-                INSERT INTO security_events (
-                    event_id, timestamp, host, source_tool, event_type,
-                    severity, description, raw_reference
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                tuple(event_data[field] for field in SecurityEvent.model_fields),
-            )
-            connection.execute(
-                """
-                INSERT INTO alerts (
-                    alert_id, event_id, title, severity, description, status, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    alert_data["alert_id"],
-                    alert_data["event_id"],
-                    alert_data["title"],
-                    alert_data["severity"],
-                    alert_data["description"],
-                    alert_data["status"],
-                    alert_data["created_at"],
-                ),
-            )
+        telemetry = normalize_wazuh_alert(alert)
+        event, created_alert, anomaly_score, incident_id = persist_telemetry(telemetry)
     except sqlite3.IntegrityError as exc:
         if "UNIQUE constraint failed" in str(exc):
             return error_response(409, "duplicate_event", "This Wazuh alert has already been ingested.")
         raise
 
-    return WazuhIngestionResult(event=event, alert=Alert(**alert_data))
+    return WazuhIngestionResult(
+        event=event,
+        alert=created_alert,
+        correlated_incident_id=incident_id,
+        anomaly_score=anomaly_score,
+    )
 
 
-@app.post("/api/events/{event_id}/analyze", response_model=EventAnalysis)
+@app.post(
+    "/api/events/ingest/telemetry",
+    status_code=201,
+    response_model=None,
+    dependencies=[Depends(rate_limit_ingest), Depends(verify_ingest_credentials)],
+)
+def ingest_telemetry(payload: dict[str, Any] = Body(...)) -> dict[str, Any] | JSONResponse:
+    try:
+        telemetry = normalize_generic_source_payload(payload)
+        event, alert, anomaly_score, incident_id = persist_telemetry(telemetry)
+    except NormalizationError as exc:
+        return error_response(422, "invalid_telemetry", str(exc))
+    except sqlite3.IntegrityError as exc:
+        if "UNIQUE constraint failed: security_events.event_id" in str(exc):
+            return error_response(409, "duplicate_event", "An event with this event_id already exists.")
+        raise
+    return {
+        "event": event,
+        "alert": alert,
+        "anomaly_score": anomaly_score,
+        "correlated_incident_id": incident_id,
+    }
+
+
+@app.post(
+    "/api/events/{event_id}/analyze",
+    response_model=EventAnalysis,
+    dependencies=[Depends(verify_optional_read_auth)],
+)
 def analyze_event(event_id: str) -> EventAnalysis | JSONResponse:
     with database_connection() as connection:
         row = connection.execute(
@@ -478,14 +935,20 @@ def analyze_event(event_id: str) -> EventAnalysis | JSONResponse:
             return error_response(404, "event_not_found", "No event exists with this event_id.")
 
         event = SecurityEvent(**dict(row))
-        analysis = event_investigator.investigate(event)
+        if isinstance(event_investigator, HybridThreatInvestigator):
+            report = event_investigator.investigate_structured(event, connection=connection)
+            analysis = report.to_event_analysis()
+        else:
+            analysis = event_investigator.investigate(event)
         analysis_data = analysis.model_dump(mode="json")
         connection.execute(
             """
             INSERT INTO event_analyses (
                 event_id, input_event_reference, score, severity, model_version,
-                explanation, recommendations_json, analyzed_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                explanation, recommendations_json, analyzed_at, is_ai_generated,
+                ai_provider, provider_status, correlated_event_ids_json,
+                detection_rules_json, mitre_phases_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(event_id) DO UPDATE SET
                 input_event_reference = excluded.input_event_reference,
                 score = excluded.score,
@@ -493,7 +956,13 @@ def analyze_event(event_id: str) -> EventAnalysis | JSONResponse:
                 model_version = excluded.model_version,
                 explanation = excluded.explanation,
                 recommendations_json = excluded.recommendations_json,
-                analyzed_at = excluded.analyzed_at
+                analyzed_at = excluded.analyzed_at,
+                is_ai_generated = excluded.is_ai_generated,
+                ai_provider = excluded.ai_provider,
+                provider_status = excluded.provider_status,
+                correlated_event_ids_json = excluded.correlated_event_ids_json,
+                detection_rules_json = excluded.detection_rules_json,
+                mitre_phases_json = excluded.mitre_phases_json
             """,
             (
                 analysis_data["event_id"],
@@ -504,18 +973,30 @@ def analyze_event(event_id: str) -> EventAnalysis | JSONResponse:
                 analysis_data["explanation"],
                 json.dumps(analysis_data["recommendations"]),
                 analysis_data["analyzed_at"],
+                int(analysis_data["is_ai_generated"]),
+                analysis_data["ai_provider"],
+                analysis_data["provider_status"],
+                json.dumps(analysis_data["correlated_event_ids"]),
+                json.dumps(analysis_data["detection_rules"]),
+                json.dumps(analysis_data["mitre_phases"]),
             ),
         )
     return analysis
 
 
-@app.get("/api/events/{event_id}/analysis", response_model=EventAnalysis)
+@app.get(
+    "/api/events/{event_id}/analysis",
+    response_model=EventAnalysis,
+    dependencies=[Depends(verify_optional_read_auth)],
+)
 def get_event_analysis(event_id: str) -> EventAnalysis | JSONResponse:
     with database_connection() as connection:
         row = connection.execute(
             """
             SELECT event_id, input_event_reference, score, severity, model_version,
-                   explanation, recommendations_json, analyzed_at
+                   explanation, recommendations_json, analyzed_at, is_ai_generated,
+                   ai_provider, provider_status, correlated_event_ids_json,
+                   detection_rules_json, mitre_phases_json
             FROM event_analyses
             WHERE event_id = ?
             """,
@@ -533,4 +1014,27 @@ def get_event_analysis(event_id: str) -> EventAnalysis | JSONResponse:
         explanation=row["explanation"],
         recommendations=json.loads(row["recommendations_json"]),
         analyzed_at=row["analyzed_at"],
+        is_ai_generated=bool(row["is_ai_generated"]),
+        ai_provider=row["ai_provider"] or "local-evidence-synthesis",
+        provider_status=row["provider_status"] or "unconfigured",
+        correlated_event_ids=json.loads(row["correlated_event_ids_json"] or "[]"),
+        detection_rules=json.loads(row["detection_rules_json"] or "[]"),
+        mitre_phases=json.loads(row["mitre_phases_json"] or "[]"),
     )
+
+
+@app.get("/api/ml/status", dependencies=[Depends(verify_optional_read_auth)])
+def get_ml_status() -> dict[str, Any]:
+    return {"ml": anomaly_manager.get_status(), "ai": ai_provider_status()}
+
+
+@app.post("/api/ml/train")
+def train_ml_model(
+    payload: MlTrainRequest = Body(default=MlTrainRequest()),
+    _: AuthUserPublic = Depends(require_admin),
+) -> dict[str, Any]:
+    with database_connection() as connection:
+        return anomaly_manager.train_from_database(
+            connection,
+            include_synthetic_baseline=payload.include_synthetic_baseline,
+        )

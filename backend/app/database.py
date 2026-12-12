@@ -152,12 +152,6 @@ CREATE TABLE IF NOT EXISTS incident_alerts (
     PRIMARY KEY (incident_id, alert_id)
 );
 
-CREATE TABLE IF NOT EXISTS incident_events (
-    incident_id TEXT NOT NULL REFERENCES incidents(incident_id) ON DELETE CASCADE,
-    event_id TEXT NOT NULL REFERENCES security_events(event_id) ON DELETE CASCADE,
-    PRIMARY KEY (incident_id, event_id)
-);
-
 CREATE TABLE IF NOT EXISTS incident_history (
     history_id INTEGER PRIMARY KEY AUTOINCREMENT,
     incident_id TEXT NOT NULL REFERENCES incidents(incident_id) ON DELETE CASCADE,
@@ -169,6 +163,7 @@ CREATE TABLE IF NOT EXISTS incident_history (
 """
 
 ADDITIVE_MIGRATIONS: list[tuple[str, str, str]] = [
+    ("incident_events", "added_at", "TEXT"),
     ("alerts", "host", "TEXT"),
     ("alerts", "source_tool", "TEXT"),
     ("alerts", "event_type", "TEXT"),

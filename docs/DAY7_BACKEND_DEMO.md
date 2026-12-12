@@ -34,20 +34,29 @@ All timestamps supplied to ingestion must include a timezone; the backend normal
 | Method and path | Contract |
 | --- | --- |
 | `GET /health` | Service and SQLite health. |
-| `POST /api/events/ingest` | Store one normalized event; `201`, duplicate ID `409`, invalid payload `422`. Does not automatically create an alert. |
-| `POST /api/events/ingest/wazuh` | Accept one Wazuh alert object; atomically store normalized event and linked open alert; duplicate `409`, invalid payload `422`. This is an HTTP adapter, not an automatic Wazuh collector. |
+| `POST /api/events/ingest` | Store one normalized event and run detection, provisional/trained anomaly scoring, and correlation; `201`, duplicate ID `409`, invalid payload `422`. |
+| `POST /api/events/ingest/wazuh` | Normalize one Wazuh alert and run the same pipeline. A linked alert is stored only when detection fires. This is an HTTP adapter, not a Wazuh collector. |
+| `POST /api/events/ingest/telemetry` | Normalize a Sysmon, Suricata, or canonical event JSON object, then run detection, scoring, and correlation. |
 | `GET /api/alerts?limit=50&offset=0` | Plain JSON array (frontend-compatible); `limit` range 1–100, offset non-negative. `X-Total-Count`, `X-Limit`, and `X-Offset` carry page metadata. |
 | `GET /api/incidents` | Plain array of stored incidents. |
-| `POST /api/incidents` | Create an incident and optionally link existing `alert_ids` and `event_ids`; invalid or missing associations are rejected. |
-| `GET /api/incidents/{incident_id}` | Incident details, linked alert/event IDs, and status history. |
-| `PATCH /api/incidents/{incident_id}` | Update title, description, severity, and/or status. Status updates require `X-API-Key` matching the backend's `TRAILGUARD_API_KEY`; missing server configuration disables status updates with `503`, missing/incorrect key returns `401`. |
-| `POST /api/events/{event_id}/analyze` | Persist a local rule-based severity-priority score and explanation; not an ML score or attack confirmation. |
+| `POST /api/incidents` | Create an incident and optionally link existing `alert_ids`/`event_ids` or frontend-compatible singular link IDs; missing associations are rejected. |
+| `GET /api/incidents/{incident_id}` | Incident details, linked IDs, signal details, timeline, notes, and status history. |
+| `POST /api/incidents/{incident_id}/notes` | Add an analyst note; analyst/admin bearer token required. |
+| `PATCH /api/incidents/{incident_id}` | Update incident fields and status history. A valid analyst/admin token authorizes status changes; otherwise the configured `X-API-Key` compatibility check applies. |
+| `PATCH /api/alerts/{alert_id}` | Update alert triage status; analyst/admin bearer token required. |
+| `GET /api/soar/queue`, `POST /api/soar/proposals` | Read or queue dry-run response proposals; analyst/admin token required. |
+| `POST /api/soar/{action_id}/approve` or `/reject` | Admin-only review. Approval remains a dry-run state and does not execute the action. |
+| `GET /api/audit` | Read audit history; analyst/admin bearer token required. |
+| `POST /api/events/{event_id}/analyze` | Persist a hybrid local investigation with deterministic rules, anomaly score, correlation, and optional Gemini provider metadata. |
 | `GET /api/events/{event_id}/analysis` | Retrieve the stored analysis. |
+| `GET /api/ml/status` | Report model training state and optional AI provider configuration. |
+| `POST /api/ml/train` | Train the local model from stored events; admin bearer authentication required. Accepts `include_synthetic_baseline` to explicitly enable/disable demo bootstrap samples. |
+| `/api/auth/*` | Bootstrap/login/status/current-user and admin user management. |
 | `GET /api/metrics` | Dashboard event, alert, and incident counts. |
 
 Errors use a structured object shaped as `{"status":"error","error":{"code":"...","message":"..."}}`; validation errors may include `details`.
 
-The browser CORS policy allows `GET`, `POST`, and `PATCH`; request headers `Content-Type` and `X-API-Key`; and exposes the alert pagination headers. Allowed origins are the Render frontend and local Vite ports 3000/5173 on `localhost` or `127.0.0.1`.
+The browser CORS policy allows `GET`, `POST`, and `PATCH`; request headers `Authorization`, `Content-Type`, `X-API-Key`, and ingestion-token headers; and exposes the alert pagination headers. Allowed origins are the Render frontend and local Vite ports 3000/5173 on `localhost` or `127.0.0.1`.
 
 ## Local frontend integration
 
@@ -63,13 +72,13 @@ Restart Vite after changing the value:
 npm run dev
 ```
 
-Open the displayed local frontend URL (normally `http://localhost:3000`) and use its backend health probe/refresh. The backend CORS allowlist includes the configured frontend origin `https://trailguard-frontend.onrender.com` and local Vite origins on ports 3000/5173. For authenticated incident status changes, configure a long, random `TRAILGUARD_API_KEY` in the backend process environment and send it as `X-API-Key`; never put the key in frontend code or a `VITE_` variable.
+Open the displayed local frontend URL (normally `http://localhost:3000`) and use its backend health probe/refresh. The backend CORS allowlist includes the configured frontend origin `https://trailguard-frontend.onrender.com` and local Vite origins on ports 3000/5173. Bootstrap/login at `/api/auth` for protected analyst operations. For incident status changes without a bearer token, a long, random `TRAILGUARD_API_KEY` can be used as `X-API-Key`; never put the key in frontend code or a `VITE_` variable.
 
 ## Hosted frontend limitation and safe demo
 
-The public Vercel/Render frontend cannot reach `localhost` on a developer's computer. This repository does not configure or deploy a public HTTPS backend, and the API's event-ingestion and read endpoints do not currently require authentication. Do not bind the backend to a public interface or expose it to the internet as-is. Until a protected HTTPS backend is deployed and approved, demonstrate with the frontend and API on the same controlled local machine/network; otherwise leave `VITE_API_BASE_URL` unset so the UI stays in its clearly labelled demo mode.
+The public Vercel/Render frontend cannot reach `localhost` on a developer's computer. No Render service has been created or deployed. Local development keeps public reads and optional ingestion-token protection by default; the Render blueprint enables authenticated reads, disables public admin bootstrap, and fails closed on ingestion until `WAZUH_INGEST_TOKEN` is configured. Do not expose the API before setting initial admin credentials and the ingest token in Render's secret settings. Review Render's current service/disk charges before deployment. Until a protected HTTPS backend is deployed and approved, demonstrate with the frontend and API on the same controlled local machine/network; otherwise leave `VITE_API_BASE_URL` unset so the UI stays in its clearly labelled demo mode.
 
-No live Wazuh, Sysmon, or Suricata collector is started by the API. Wazuh-shaped and other sample requests are fixtures unless a separate trusted integration explicitly forwards verified sensor data.
+No live Wazuh, Sysmon, or Suricata collector is started by the API. Wazuh-shaped and other sample requests are fixtures unless a separate trusted integration explicitly forwards verified sensor data. Ingestion uses deterministic rules and a provisional cold-start score until there is sufficient real or labeled training data; these scores are triage aids, not proof of malicious activity. Gemini is not used unless a server-side `GEMINI_API_KEY` is configured. Incident correlation may create/update an incident for high-confidence escalation conditions, but the API performs no blocking or containment.
 
 ## Backend test command
 
