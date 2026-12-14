@@ -636,7 +636,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
         <button
           type="button"
           onClick={() =>
-            onOpenAuth && authSupported && systemStatus.connectionState === 'connected'
+            onOpenAuth && authSupported
               ? onOpenAuth()
               : onNavigate('settings')
           }

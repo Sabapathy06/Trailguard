@@ -229,6 +229,8 @@ interface LogManagementProps {
   dataOrigin: DataOrigin;
   isLoading?: boolean;
   apiError?: string | null;
+  authSupported?: boolean;
+  onOpenAuth?: () => void;
   onRetry?: () => void;
 }
 
@@ -237,8 +239,13 @@ export const LogManagementView: React.FC<LogManagementProps> = ({
   dataOrigin,
   isLoading = false,
   apiError = null,
+  authSupported = false,
+  onOpenAuth,
   onRetry,
 }) => {
+  const isAuthError = Boolean(
+    apiError && /\b401\b|auth_required|invalid_token|unauthorized/i.test(apiError)
+  );
   const [query, setQuery] = useState('');
   const filtered = alerts.filter((a) => {
     const q = query.trim().toLowerCase();
@@ -292,23 +299,34 @@ export const LogManagementView: React.FC<LogManagementProps> = ({
         </div>
       </div>
 
-      {apiError && dataOrigin === 'backend' && (
+      {apiError && (dataOrigin === 'backend' || isAuthError) && (
         <div
           role="alert"
-          className="p-3 rounded-lg bg-severity-critical/10 border border-severity-critical/30 flex items-center justify-between gap-3"
+          className="p-3 rounded-lg bg-severity-critical/10 border border-severity-critical/30 flex flex-wrap items-center justify-between gap-3"
         >
           <span className="font-mono text-[11px] text-severity-critical">
             Failed to load telemetry logs: {apiError}
           </span>
-          {onRetry && (
-            <button
-              type="button"
-              onClick={onRetry}
-              className="px-2.5 py-1 rounded bg-primary text-on-primary font-mono text-[11px] font-semibold"
-            >
-              Retry
-            </button>
-          )}
+          <div className="flex items-center gap-2 shrink-0">
+            {isAuthError && authSupported && onOpenAuth && (
+              <button
+                type="button"
+                onClick={onOpenAuth}
+                className="px-2.5 py-1 rounded bg-primary text-on-primary font-mono text-[11px] font-semibold"
+              >
+                Sign In
+              </button>
+            )}
+            {onRetry && (
+              <button
+                type="button"
+                onClick={onRetry}
+                className="px-2.5 py-1 rounded bg-surface-container text-text-primary hover:bg-surface-hover font-mono text-[11px] font-semibold"
+              >
+                Retry
+              </button>
+            )}
+          </div>
         </div>
       )}
 
@@ -883,7 +901,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 : 'bg-surface-container text-text-secondary'
             }`}
           >
-            {autoRefresh ? 'ENABLED' : 'PAUSED'}
+            {autoRefresh ? 'ACTIVE (10s)' : 'PAUSED'}
           </button>
         </div>
 
@@ -951,7 +969,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             {onOpenAuth && (
               <button
                 type="button"
-                disabled={systemStatus.connectionState !== 'connected' || !authSupported}
+                disabled={!authSupported}
                 onClick={onOpenAuth}
                 className="px-3 py-1.5 rounded-lg bg-surface-container-low border border-border-subtle hover:bg-surface-hover font-mono text-[11px] font-semibold text-primary transition-colors disabled:opacity-50"
               >

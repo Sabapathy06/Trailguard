@@ -9,6 +9,8 @@ services:
     envVars:
       - key: PYTHON_VERSION
         value: 3.11.9
+      - key: DATABASE_URL
+        sync: false
       - key: TRAILGUARD_DB_PATH
         value: /tmp/trailguard.db
       - key: TRAILGUARD_MODEL_DIR

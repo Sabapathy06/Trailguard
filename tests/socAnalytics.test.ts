@@ -22,14 +22,18 @@ import {
   bootstrapAdmin,
   checkHealth,
   clearAuthSession,
+  COLD_START_API_TIMEOUT_MS,
   createIncidentApi,
   createSoarProposalApi,
+  DEFAULT_API_TIMEOUT_MS,
   fetchAlerts,
+  fetchAllAlerts,
   fetchAuditLogsApi,
   fetchAuthStatus,
   fetchIncidents,
   fetchMetrics,
   fetchSoarQueueApi,
+  getApiBaseUrl,
   getAuthSession,
   ingestEvent,
   ingestLiveEventAndRefresh,
@@ -38,10 +42,12 @@ import {
   normalizeIncidentFromApi,
   normalizeMetricsFromApi,
   normalizeThreatAnalysisFromApi,
+  setAuthSession,
   setRuntimeApiBaseUrl,
   trainMlModelApi,
   updateAlertStatusApi,
   updateIncidentApi,
+  verifyAuthSession,
 } from '../src/services/trailguardApi';
 
 test('filterAlertsByTimeRange filters alerts by 1h, 24h, and 7d correctly', () => {
@@ -1815,3 +1821,173 @@ test('Final Capability Honesty: connected API without /api/auth, /api/soar, or /
   }
 });
 
+test('fetchAllAlerts paginates past 50-alert cap, respects maxAlerts/offset, and reports hasMore accurately', async () => {
+  const allRows = Array.from({ length: 135 }, (_, idx) => ({
+    alert_id: `ALT-${String(idx + 1).padStart(3, '0')}`,
+    event_id: `EVT-${String(idx + 1).padStart(3, '0')}`,
+    title: `Alert #${idx + 1}`,
+    severity: idx % 2 === 0 ? 'high' : 'medium',
+    description: `Telemetry record ${idx + 1}`,
+    status: 'open',
+    created_at: '2026-12-14T10:00:00Z',
+    host: 'DominusVictus',
+    source_tool: 'Wazuh',
+  }));
+
+  const seenRequests: string[] = [];
+  const server = http.createServer((req, res) => {
+    const parsed = new URL(req.url ?? '/', 'http://127.0.0.1');
+    seenRequests.push(`${parsed.pathname}${parsed.search}`);
+    res.setHeader('Content-Type', 'application/json');
+    if (parsed.pathname === '/api/alerts') {
+      const limit = Number(parsed.searchParams.get('limit') ?? '50');
+      const offset = Number(parsed.searchParams.get('offset') ?? '0');
+      res.setHeader('X-Total-Count', String(allRows.length));
+      res.writeHead(200);
+      res.end(JSON.stringify(allRows.slice(offset, offset + limit)));
+      return;
+    }
+    res.writeHead(404);
+    res.end(JSON.stringify({ detail: 'Not found' }));
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const addr = server.address();
+  assert.ok(addr && typeof addr !== 'string');
+  setRuntimeApiBaseUrl(`http://127.0.0.1:${addr.port}`);
+
+  try {
+    // Full paginated fetch across 2 pages (100 + 35)
+    const fullRes = await fetchAllAlerts({ pageSize: 100, maxAlerts: 500 });
+    assert.equal(fullRes.dataOrigin, 'backend');
+    assert.equal(fullRes.data.length, 135);
+    assert.equal(fullRes.totalCount, 135);
+    assert.equal(fullRes.hasMore, false);
+    assert.deepEqual(seenRequests, [
+      '/api/alerts?limit=100&offset=0',
+      '/api/alerts?limit=100&offset=100',
+    ]);
+
+    // Capped fetch sets hasMore=true and resumes cleanly with offset
+    seenRequests.length = 0;
+    const cappedRes = await fetchAllAlerts({ pageSize: 50, maxAlerts: 100 });
+    assert.equal(cappedRes.data.length, 100);
+    assert.equal(cappedRes.totalCount, 135);
+    assert.equal(cappedRes.hasMore, true);
+    assert.equal(cappedRes.data[0]?.event_id, 'EVT-001');
+    assert.equal(cappedRes.data[99]?.event_id, 'EVT-100');
+
+    const olderRes = await fetchAllAlerts({ pageSize: 50, offset: 100, maxAlerts: 100 });
+    assert.equal(olderRes.data.length, 35);
+    assert.equal(olderRes.data[0]?.event_id, 'EVT-101');
+    assert.equal(olderRes.data[34]?.event_id, 'EVT-135');
+    assert.equal(olderRes.hasMore, false);
+  } finally {
+    setRuntimeApiBaseUrl('');
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test('verifyAuthSession validates with /api/auth/me, clears on 401, preserves on transient 503, and timeout constants match Render cold-start thresholds', async () => {
+  assert.equal(DEFAULT_API_TIMEOUT_MS, 15_000);
+  assert.equal(COLD_START_API_TIMEOUT_MS, 25_000);
+
+  // Mock Web Storage globals to test sessionStorage & localStorage persistence
+  const sessionStore = new Map<string, string>();
+  const localStore = new Map<string, string>();
+  const prevSessionStorage = (globalThis as Record<string, unknown>).sessionStorage;
+  const prevLocalStorage = (globalThis as Record<string, unknown>).localStorage;
+  (globalThis as Record<string, unknown>).sessionStorage = {
+    getItem: (k: string) => sessionStore.get(k) ?? null,
+    setItem: (k: string, v: string) => sessionStore.set(k, v),
+    removeItem: (k: string) => sessionStore.delete(k),
+  };
+  (globalThis as Record<string, unknown>).localStorage = {
+    getItem: (k: string) => localStore.get(k) ?? null,
+    setItem: (k: string, v: string) => localStore.set(k, v),
+    removeItem: (k: string) => localStore.delete(k),
+  };
+
+  let authMode: 'valid' | 'transient_503' | 'expired_401' = 'valid';
+  const server = http.createServer((req, res) => {
+    res.setHeader('Content-Type', 'application/json');
+    if (req.url === '/api/auth/me' && req.method === 'GET') {
+      if (authMode === 'valid') {
+        assert.equal(req.headers.authorization, 'Bearer tok-valid-1');
+        res.writeHead(200);
+        res.end(
+          JSON.stringify({
+            user_id: 'USR-1',
+            username: 'pavan-soc',
+            role: 'admin',
+            display_name: 'Pavan Admin',
+          })
+        );
+        return;
+      }
+      if (authMode === 'transient_503') {
+        res.writeHead(503);
+        res.end(JSON.stringify({ detail: 'Waking up' }));
+        return;
+      }
+      res.writeHead(401);
+      res.end(
+        JSON.stringify({
+          status: 'error',
+          error: { code: 'invalid_token', message: 'Token expired' },
+        })
+      );
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const addr = server.address();
+  assert.ok(addr && typeof addr !== 'string');
+  const testUrl = `http://127.0.0.1:${addr.port}`;
+
+  try {
+    setRuntimeApiBaseUrl(testUrl);
+    assert.equal(localStore.get('trailguard.api_base_url'), testUrl);
+    assert.equal(getApiBaseUrl(), testUrl);
+
+    setAuthSession({
+      token: 'tok-valid-1',
+      user: {
+        user_id: 'USR-1',
+        username: 'pavan-soc',
+        role: 'analyst',
+        display_name: 'Old Name',
+      },
+    });
+    assert.ok(sessionStore.has('trailguard.auth_session'));
+
+    // 1. Valid /api/auth/me refreshes user metadata
+    const validRes = await verifyAuthSession();
+    assert.equal(validRes.dataOrigin, 'backend');
+    assert.equal(validRes.data?.role, 'admin');
+    assert.equal(getAuthSession()?.user.display_name, 'Pavan Admin');
+
+    // 2. Transient 503 preserves active session
+    authMode = 'transient_503';
+    const transientRes = await verifyAuthSession();
+    assert.equal(transientRes.statusCode, 503);
+    assert.equal(getAuthSession()?.token, 'tok-valid-1');
+    assert.ok(sessionStore.has('trailguard.auth_session'));
+
+    // 3. Explicit 401 clears session from memory and sessionStorage
+    authMode = 'expired_401';
+    const expiredRes = await verifyAuthSession();
+    assert.equal(expiredRes.statusCode, 401);
+    assert.equal(getAuthSession(), null);
+    assert.equal(sessionStore.has('trailguard.auth_session'), false);
+  } finally {
+    clearAuthSession();
+    setRuntimeApiBaseUrl('');
+    (globalThis as Record<string, unknown>).sessionStorage = prevSessionStorage;
+    (globalThis as Record<string, unknown>).localStorage = prevLocalStorage;
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});

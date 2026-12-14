@@ -32,27 +32,103 @@ export interface ApiResult<T> {
   connectionState: BackendConnectionState;
   statusCode?: number;
   totalCount?: number;
+  hasMore?: boolean;
   error?: string;
 }
+
+const AUTH_SESSION_STORAGE_KEY = 'trailguard.auth_session';
+const API_BASE_URL_STORAGE_KEY = 'trailguard.api_base_url';
+
+export const DEFAULT_API_TIMEOUT_MS = 15_000;
+export const COLD_START_API_TIMEOUT_MS = 25_000;
 
 let runtimeApiBaseUrlOverride: string | null = null;
 let inMemoryAuthSession: AuthSession | null = null;
 
+function readStorage(storageKind: 'session' | 'local', key: string): string | null {
+  try {
+    const store =
+      storageKind === 'session'
+        ? typeof sessionStorage !== 'undefined'
+          ? sessionStorage
+          : null
+        : typeof localStorage !== 'undefined'
+          ? localStorage
+          : null;
+    return store ? store.getItem(key) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeStorage(storageKind: 'session' | 'local', key: string, value: string | null): void {
+  try {
+    const store =
+      storageKind === 'session'
+        ? typeof sessionStorage !== 'undefined'
+          ? sessionStorage
+          : null
+        : typeof localStorage !== 'undefined'
+          ? localStorage
+          : null;
+    if (!store) return;
+    if (value === null) {
+      store.removeItem(key);
+    } else {
+      store.setItem(key, value);
+    }
+  } catch {
+    // Ignore unavailable or quota-restricted Web Storage
+  }
+}
+
+function parseStoredAuthSession(raw: string | null): AuthSession | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as Partial<AuthSession>;
+    if (
+      parsed &&
+      typeof parsed.token === 'string' &&
+      parsed.token.trim().length > 0 &&
+      parsed.user &&
+      typeof parsed.user.username === 'string' &&
+      typeof parsed.user.role === 'string'
+    ) {
+      return parsed as AuthSession;
+    }
+  } catch {
+    // Ignore malformed JSON in sessionStorage
+  }
+  return null;
+}
+
 export function getAuthSession(): AuthSession | null {
+  if (inMemoryAuthSession) {
+    return inMemoryAuthSession;
+  }
+  const restored = parseStoredAuthSession(readStorage('session', AUTH_SESSION_STORAGE_KEY));
+  if (restored) {
+    inMemoryAuthSession = restored;
+  }
   return inMemoryAuthSession;
 }
 
 export function setAuthSession(session: AuthSession | null): void {
   inMemoryAuthSession = session;
+  writeStorage('session', AUTH_SESSION_STORAGE_KEY, session ? JSON.stringify(session) : null);
 }
 
 export function clearAuthSession(): void {
-  inMemoryAuthSession = null;
+  setAuthSession(null);
 }
 
 export function getApiBaseUrl(): string {
   if (runtimeApiBaseUrlOverride !== null) {
     return runtimeApiBaseUrlOverride.replace(/\/+$/, '');
+  }
+  const saved = readStorage('local', API_BASE_URL_STORAGE_KEY);
+  if (saved && saved.trim()) {
+    return saved.trim().replace(/\/+$/, '');
   }
   const envBase =
     typeof import.meta !== 'undefined' && import.meta.env?.VITE_API_BASE_URL
@@ -62,7 +138,9 @@ export function getApiBaseUrl(): string {
 }
 
 export function setRuntimeApiBaseUrl(url: string): void {
-  runtimeApiBaseUrlOverride = url.trim();
+  const trimmed = url.trim().replace(/\/+$/, '');
+  runtimeApiBaseUrlOverride = trimmed;
+  writeStorage('local', API_BASE_URL_STORAGE_KEY, trimmed ? trimmed : null);
 }
 
 function extractFastApiError(
@@ -91,7 +169,7 @@ function extractFastApiError(
 async function fetchJsonWithTimeout<T>(
   path: string,
   options: RequestInit = {},
-  timeoutMs = 2500
+  timeoutMs = DEFAULT_API_TIMEOUT_MS
 ): Promise<
   | { ok: true; data: T; latencyMs: number; status: number; headers: Headers }
   | { ok: false; error: string; errorCode?: string; status?: number }
@@ -113,8 +191,9 @@ async function fetchJsonWithTimeout<T>(
   if (options.body !== undefined) {
     headers['Content-Type'] = 'application/json';
   }
-  if (inMemoryAuthSession?.token) {
-    headers.Authorization = `Bearer ${inMemoryAuthSession.token}`;
+  const activeSession = getAuthSession();
+  if (activeSession?.token) {
+    headers.Authorization = `Bearer ${activeSession.token}`;
   }
 
   try {
@@ -149,7 +228,7 @@ async function fetchJsonWithTimeout<T>(
     const message =
       err instanceof Error
         ? isAbort
-          ? 'Backend request timed out after 2.5s.'
+          ? `Backend request timed out after ${timeoutMs % 1000 === 0 ? timeoutMs / 1000 : (timeoutMs / 1000).toFixed(1)}s.`
           : err.message
         : 'Unable to reach FastAPI backend.';
     return { ok: false, errorCode: isAbort ? 'TIMEOUT' : 'NETWORK_ERROR', error: message };
@@ -198,7 +277,7 @@ export async function checkHealth(): Promise<SystemStatus> {
     ml?: SystemStatus['ml'];
     ai?: SystemStatus['ai'];
     auth?: SystemStatus['auth'];
-  }>('/health');
+  }>('/health', {}, COLD_START_API_TIMEOUT_MS);
 
   if (!res.ok || res.data?.status === 'error') {
     const errDetail = res.ok ? 'Backend reported health error status' : res.error;
@@ -232,7 +311,8 @@ export async function checkHealth(): Promise<SystemStatus> {
   const mlInfo = res.data?.ml;
   const aiInfo = res.data?.ai;
   const authInfo = res.data?.auth;
-  const hasSession = Boolean(inMemoryAuthSession?.token);
+  const currentSession = getAuthSession();
+  const hasSession = Boolean(currentSession?.token);
 
   const mlDetail = mlInfo
     ? `${mlInfo.model_version}${mlInfo.is_provisional ? ' (provisional baseline)' : ` (${mlInfo.training_samples} samples)`} · AI: ${aiInfo?.configured ? aiInfo.model : 'local synthesis (GEMINI_API_KEY unset)'}`
@@ -270,7 +350,7 @@ export async function checkHealth(): Promise<SystemStatus> {
         name: 'Incident & Operations API',
         status: dbStatus === 'connected' ? 'connected' : 'unavailable',
         detail: hasSession
-          ? `Signed in (${inMemoryAuthSession?.user.username} · ${inMemoryAuthSession?.user.role})`
+          ? `Signed in (${currentSession?.user.username} · ${currentSession?.user.role})`
           : 'GET /api/incidents active · Sign in for write triage',
       },
       {
@@ -1011,10 +1091,10 @@ function deduplicateByKey<T>(items: T[], getKey: (item: T) => string): T[] {
   return out;
 }
 
-export async function fetchAlerts(options?: {
+async function fetchAlertsPage(options?: {
   limit?: number;
   offset?: number;
-}): Promise<ApiResult<Alert[]>> {
+}): Promise<ApiResult<Alert[]> & { hasHeaderTotal?: boolean }> {
   const params = new URLSearchParams();
   if (options?.limit !== undefined) {
     params.set('limit', String(options.limit));
@@ -1029,7 +1109,7 @@ export async function fetchAlerts(options?: {
     return {
       data: [],
       dataOrigin: 'none',
-      connectionState: 'disconnected',
+      connectionState: res.status !== undefined ? 'connected' : 'disconnected',
       statusCode: res.status,
       error: res.error,
     };
@@ -1039,12 +1119,99 @@ export async function fetchAlerts(options?: {
   const uniqueAlerts = deduplicateByKey(normalized, (a) => a.event_id);
   const rawTotalHeader = res.headers.get('X-Total-Count');
   const parsedTotal = rawTotalHeader !== null ? Number(rawTotalHeader) : NaN;
+  const hasHeaderTotal = Number.isFinite(parsedTotal) && parsedTotal >= 0;
   return {
     data: uniqueAlerts,
     dataOrigin: 'backend',
     connectionState: 'connected',
     statusCode: res.status,
-    totalCount: Number.isFinite(parsedTotal) && parsedTotal >= 0 ? parsedTotal : uniqueAlerts.length,
+    totalCount: hasHeaderTotal ? parsedTotal : uniqueAlerts.length,
+    hasHeaderTotal,
+  };
+}
+
+export async function fetchAlerts(options?: {
+  limit?: number;
+  offset?: number;
+}): Promise<ApiResult<Alert[]>> {
+  const page = await fetchAlertsPage(options);
+  const { hasHeaderTotal: _unused, ...result } = page;
+  return result;
+}
+
+export async function fetchAllAlerts(options?: {
+  pageSize?: number;
+  maxAlerts?: number;
+  offset?: number;
+}): Promise<ApiResult<Alert[]>> {
+  const pageSize = Math.min(100, Math.max(1, Math.floor(options?.pageSize ?? 100)));
+  const maxAlerts = Math.max(1, Math.floor(options?.maxAlerts ?? 500));
+  const startOffset = Math.max(0, Math.floor(options?.offset ?? 0));
+
+  let offset = startOffset;
+  let collected: Alert[] = [];
+  let knownTotal: number | undefined;
+  let hasExactTotal = false;
+  let lastStatusCode: number | undefined;
+
+  while (collected.length < maxAlerts) {
+    const requestedLimit = Math.min(pageSize, maxAlerts - collected.length);
+    const page = await fetchAlertsPage({ limit: requestedLimit, offset });
+    if (page.dataOrigin !== 'backend') {
+      if (collected.length === 0) {
+        return {
+          data: [],
+          dataOrigin: 'none',
+          connectionState: page.connectionState,
+          statusCode: page.statusCode,
+          error: page.error,
+        };
+      }
+      return {
+        data: collected,
+        dataOrigin: 'backend',
+        connectionState: 'connected',
+        statusCode: page.statusCode ?? lastStatusCode,
+        totalCount: knownTotal ?? collected.length,
+        hasMore: hasExactTotal ? startOffset + collected.length < (knownTotal ?? 0) : true,
+        error: page.error,
+      };
+    }
+
+    lastStatusCode = page.statusCode;
+    if (page.hasHeaderTotal && page.totalCount !== undefined) {
+      knownTotal = page.totalCount;
+      hasExactTotal = true;
+    }
+
+    if (page.data.length === 0) {
+      break;
+    }
+
+    collected = deduplicateByKey([...collected, ...page.data], (a) => a.event_id);
+    offset += page.data.length;
+
+    if (page.data.length < requestedLimit) {
+      break;
+    }
+    if (hasExactTotal && knownTotal !== undefined && offset >= knownTotal) {
+      break;
+    }
+  }
+
+  const finalAlerts = collected.slice(0, maxAlerts);
+  const totalCount = hasExactTotal && knownTotal !== undefined ? knownTotal : startOffset + finalAlerts.length;
+  const hasMore = hasExactTotal && knownTotal !== undefined
+    ? startOffset + finalAlerts.length < knownTotal
+    : finalAlerts.length >= maxAlerts;
+
+  return {
+    data: finalAlerts,
+    dataOrigin: 'backend',
+    connectionState: 'connected',
+    statusCode: lastStatusCode ?? 200,
+    totalCount,
+    hasMore,
   };
 }
 
@@ -1668,7 +1835,11 @@ export async function analyzeEvent(
 // ---------------------------------------------------------------------------
 
 export async function fetchAuthStatus(): Promise<ApiResult<AuthStatus | null>> {
-  const res = await fetchJsonWithTimeout<AuthStatus>('/api/auth/status');
+  const res = await fetchJsonWithTimeout<AuthStatus>(
+    '/api/auth/status',
+    {},
+    COLD_START_API_TIMEOUT_MS
+  );
   if (!res.ok) {
     return {
       data: null,
@@ -1678,6 +1849,37 @@ export async function fetchAuthStatus(): Promise<ApiResult<AuthStatus | null>> {
       error: res.error,
     };
   }
+  return {
+    data: res.data,
+    dataOrigin: 'backend',
+    connectionState: 'connected',
+    statusCode: res.status,
+  };
+}
+
+export async function verifyAuthSession(): Promise<ApiResult<AuthUser | null>> {
+  const session = getAuthSession();
+  if (!session?.token) {
+    return {
+      data: null,
+      dataOrigin: 'none',
+      connectionState: 'disconnected',
+    };
+  }
+  const res = await fetchJsonWithTimeout<AuthUser>('/api/auth/me');
+  if (!res.ok) {
+    if (res.status === 401) {
+      clearAuthSession();
+    }
+    return {
+      data: null,
+      dataOrigin: res.status !== undefined ? 'backend' : 'none',
+      connectionState: res.status !== undefined ? 'connected' : 'disconnected',
+      statusCode: res.status,
+      error: res.error,
+    };
+  }
+  setAuthSession({ token: session.token, user: res.data });
   return {
     data: res.data,
     dataOrigin: 'backend',
@@ -2063,7 +2265,7 @@ export async function trainMlModelApi(): Promise<
       method: 'POST',
       body: JSON.stringify({ include_synthetic_baseline: false }),
     },
-    8000
+    COLD_START_API_TIMEOUT_MS
   );
   if (!res.ok) {
     return {

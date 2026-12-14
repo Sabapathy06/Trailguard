@@ -120,6 +120,7 @@ def initialize_auth_bootstrap(connection: sqlite3.Connection) -> None:
             """
             INSERT INTO users (user_id, username, password_hash, role, display_name, created_at, is_active)
             VALUES (?, ?, ?, 'admin', 'SOC Administrator', ?, 1)
+            ON CONFLICT (username) DO NOTHING
             """,
             (f"USR-{uuid.uuid4().hex[:8].upper()}", admin_user.lower(), hash_password(admin_pw), now_iso),
         )

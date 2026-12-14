@@ -21,6 +21,9 @@ interface AlertsViewProps {
   systemStatus: SystemStatus;
   dataOrigin: DataOrigin;
   totalCount?: number | null;
+  hasMoreAlerts?: boolean;
+  loadingOlderAlerts?: boolean;
+  onLoadOlderAlerts?: () => void;
   isLoading: boolean;
   apiError: string | null;
   initialSeverityFilter: Severity | 'all';
@@ -41,6 +44,9 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
   systemStatus,
   dataOrigin,
   totalCount = null,
+  hasMoreAlerts = false,
+  loadingOlderAlerts = false,
+  onLoadOlderAlerts,
   isLoading,
   apiError,
   initialSeverityFilter,
@@ -196,6 +202,9 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
   }, [alerts]);
 
   const isBackendConnected = systemStatus.connectionState === 'connected';
+  const isAuthError = Boolean(
+    apiError && /\b401\b|auth_required|invalid_token|unauthorized/i.test(apiError)
+  );
 
   return (
     <div className="flex flex-col w-full px-6 pb-8 max-w-[1720px] mx-auto">
@@ -300,6 +309,16 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
           </div>
         </div>
         <div className="flex items-center gap-2 shrink-0">
+          {isAuthError && authSupported && onOpenAuth && (
+            <button
+              type="button"
+              onClick={onOpenAuth}
+              className="flex items-center gap-1 px-2.5 py-1 rounded bg-primary text-on-primary font-mono text-[11px] font-semibold hover:bg-secondary transition-colors"
+            >
+              <span className="material-symbols-outlined text-[14px]">login</span>
+              <span>Sign In</span>
+            </button>
+          )}
           {onRetry && (apiError || dataOrigin !== 'backend') && (
             <button
               type="button"
@@ -320,7 +339,7 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
           >
             <span>Polling:</span>
             <span className={`font-semibold ${autoRefresh ? 'text-primary' : 'text-text-muted'}`}>
-              {autoRefresh ? 'ACTIVE' : 'PAUSED'}
+              {autoRefresh ? 'ACTIVE (10s)' : 'PAUSED'}
             </span>
           </button>
         </div>
@@ -328,7 +347,7 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
 
       {/* KPI Metric Cluster (Calculated from live alerts state) */}
       {(() => {
-        const kpiUnavailable = isLoading || (Boolean(apiError) && isBackendConnected);
+        const kpiUnavailable = (isLoading || (Boolean(apiError) && isBackendConnected)) && alerts.length === 0;
         return (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mt-3">
             <div className="bg-surface-card border border-border-subtle/70 p-3.5 rounded-lg flex flex-col justify-between shadow-sm">
@@ -710,7 +729,7 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
               aria-busy={isLoading ? 'true' : undefined}
               className="divide-y divide-border-subtle/40"
             >
-              {isLoading ? (
+              {isLoading && alerts.length === 0 ? (
                 [0, 1, 2, 3].map((idx) => (
                   <tr key={idx} className="animate-pulse">
                     <td colSpan={8} className="py-4 px-4">
@@ -718,7 +737,7 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
                     </td>
                   </tr>
                 ))
-              ) : apiError && (isBackendConnected || alerts.length === 0) ? (
+              ) : apiError && alerts.length === 0 ? (
                 <tr>
                   <td colSpan={8} className="py-12 px-6 text-center">
                     <div role="alert" className="flex flex-col items-center gap-2">
@@ -732,11 +751,21 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
                         {apiError}
                       </p>
                       <div className="flex items-center gap-2 mt-2">
+                        {isAuthError && authSupported && onOpenAuth && (
+                          <button
+                            type="button"
+                            onClick={onOpenAuth}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-primary text-on-primary font-mono text-[11px] font-semibold hover:bg-secondary transition-colors"
+                          >
+                            <span className="material-symbols-outlined text-[14px]">login</span>
+                            <span>Sign In</span>
+                          </button>
+                        )}
                         {onRetry && (
                           <button
                             type="button"
                             onClick={onRetry}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-primary text-on-primary font-mono text-[11px] font-semibold hover:bg-secondary transition-colors"
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-surface-container text-text-primary hover:bg-surface-hover font-mono text-[11px] font-semibold transition-colors"
                           >
                             <span className="material-symbols-outlined text-[14px]">refresh</span>
                             <span>Retry Alerts</span>
@@ -1295,7 +1324,7 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
 
         {/* Pagination & View Controls */}
         <div className="px-4 py-2.5 bg-surface-container-low flex flex-col sm:flex-row items-center justify-between gap-3 select-none">
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3">
             <span className="font-mono text-[11px] text-text-secondary tabular-nums">
               Showing{' '}
               <span className="text-text-primary font-bold">
@@ -1303,6 +1332,9 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
                 {Math.min(safePage * pageSize, filteredAlerts.length)}
               </span>{' '}
               of <span className="text-text-primary font-bold">{filteredAlerts.length}</span> alerts
+              {totalCount !== null && dataOrigin === 'backend' && totalCount > alerts.length
+                ? ` (${totalCount.toLocaleString()} total in backend)`
+                : ''}
             </span>
             <div className="flex items-center gap-1.5">
               <span className="font-mono text-[11px] text-text-muted">Per page:</span>
@@ -1318,8 +1350,30 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
                 <option value={5}>5</option>
                 <option value={10}>10</option>
                 <option value={25}>25</option>
+                <option value={50}>50</option>
+                <option value={100}>100</option>
               </select>
             </div>
+            {(hasMoreAlerts || (totalCount !== null && dataOrigin === 'backend' && totalCount > alerts.length)) &&
+              onLoadOlderAlerts && (
+                <button
+                  type="button"
+                  disabled={loadingOlderAlerts}
+                  onClick={onLoadOlderAlerts}
+                  className="px-2.5 py-1 rounded bg-surface-card border border-border-subtle text-primary hover:bg-surface-hover font-mono text-[11px] font-semibold flex items-center gap-1 disabled:opacity-60"
+                >
+                  <span className={`material-symbols-outlined text-[14px] ${loadingOlderAlerts ? 'animate-spin' : ''}`}>
+                    {loadingOlderAlerts ? 'sync' : 'history'}
+                  </span>
+                  <span>
+                    {loadingOlderAlerts
+                      ? 'Loading Older Alerts...'
+                      : totalCount !== null && totalCount > alerts.length
+                        ? `Load Older Alerts (${(totalCount - alerts.length).toLocaleString()} more)`
+                        : 'Load Older Alerts'}
+                  </span>
+                </button>
+              )}
           </div>
 
           <div className="flex items-center gap-1.5">
@@ -1333,20 +1387,32 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
               <span>Prev</span>
             </button>
             <div className="flex items-center gap-1 font-mono text-[11px] px-1">
-              {Array.from({ length: totalPages }, (_, i) => i + 1).map((pageNum) => (
-                <button
-                  key={pageNum}
-                  type="button"
-                  onClick={() => setCurrentPage(pageNum)}
-                  className={`w-6 h-6 rounded flex items-center justify-center ${
-                    pageNum === safePage
-                      ? 'bg-primary text-on-primary font-bold'
-                      : 'bg-surface-container text-text-secondary hover:text-text-primary'
-                  }`}
-                >
-                  {pageNum}
-                </button>
-              ))}
+              {(() => {
+                const pages: number[] = [];
+                const start = Math.max(1, safePage - 2);
+                const end = Math.min(totalPages, safePage + 2);
+                if (start > 1) pages.push(1);
+                for (let p = start; p <= end; p += 1) pages.push(p);
+                if (end < totalPages) pages.push(totalPages);
+                return pages.map((pageNum, idx) => (
+                  <React.Fragment key={pageNum}>
+                    {idx > 0 && pageNum - pages[idx - 1] > 1 && (
+                      <span className="px-1 text-text-muted">…</span>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setCurrentPage(pageNum)}
+                      className={`min-w-6 h-6 px-1.5 rounded flex items-center justify-center ${
+                        pageNum === safePage
+                          ? 'bg-primary text-on-primary font-bold'
+                          : 'bg-surface-container text-text-secondary hover:text-text-primary'
+                      }`}
+                    >
+                      {pageNum}
+                    </button>
+                  </React.Fragment>
+                ));
+              })()}
             </div>
             <button
               type="button"

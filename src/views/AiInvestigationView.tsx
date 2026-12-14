@@ -47,6 +47,9 @@ export const AiInvestigationView: React.FC<AiInvestigationViewProps> = ({
   const [analyzing, setAnalyzing] = useState(false);
   const [rerunning, setRerunning] = useState(false);
   const isBackendConnected = systemStatus.connectionState === 'connected';
+  const isAuthError = Boolean(
+    apiError && /\b401\b|auth_required|invalid_token|unauthorized/i.test(apiError)
+  );
   const lastAlertsRef = useRef<AlertEvent[]>(alerts);
 
   useEffect(() => {
@@ -233,6 +236,16 @@ export const AiInvestigationView: React.FC<AiInvestigationViewProps> = ({
                 : 'Select an alert from Security Alerts or refresh telemetry to open an investigation dossier.'}
           </p>
           <div className="flex flex-wrap items-center justify-center gap-2 mt-2">
+            {isAuthError && authSupported && onOpenAuth && (
+              <button
+                type="button"
+                onClick={onOpenAuth}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-primary text-on-primary font-mono text-[11px] font-semibold hover:bg-secondary transition-colors"
+              >
+                <span className="material-symbols-outlined text-[15px]">login</span>
+                <span>Sign In</span>
+              </button>
+            )}
             {onRetry && (
               <button
                 type="button"
@@ -545,6 +558,16 @@ export const AiInvestigationView: React.FC<AiInvestigationViewProps> = ({
                 refresh
               </span>
               <span>{rerunning ? 'Retrying...' : 'Retry Analysis'}</span>
+            </button>
+          )}
+          {isAuthError && authSupported && onOpenAuth && (
+            <button
+              type="button"
+              onClick={onOpenAuth}
+              className="flex items-center gap-1 px-2.5 py-1.5 rounded bg-primary text-on-primary font-mono text-[11px] font-semibold hover:bg-secondary transition-colors"
+            >
+              <span className="material-symbols-outlined text-[14px]">login</span>
+              <span>Sign In</span>
             </button>
           )}
           {onRetry && (apiError || !isBackendConnected) && (

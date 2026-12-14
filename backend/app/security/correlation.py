@@ -359,8 +359,9 @@ def link_or_create_correlated_incident(
 
     connection.execute(
         """
-        INSERT OR IGNORE INTO incident_events (incident_id, event_id, alert_id, added_at)
+        INSERT INTO incident_events (incident_id, event_id, alert_id, added_at)
         VALUES (?, ?, ?, ?)
+        ON CONFLICT (incident_id, event_id) DO NOTHING
         """,
         (incident_id, telemetry.event_id, alert_id, now_iso),
     )

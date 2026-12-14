@@ -118,6 +118,9 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
 
   const isBackendConnected = systemStatus.connectionState === 'connected';
   const isReadOnlyBackend = !canMutateBackend;
+  const isAuthError = Boolean(
+    apiError && /\b401\b|auth_required|invalid_token|unauthorized/i.test(apiError)
+  );
 
   const counts = {
     all: incidents.length,
@@ -225,14 +228,26 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
               Live /api/incidents request failed: {apiError}
             </span>
           </div>
-          <button
-            type="button"
-            onClick={onRefreshIncidents}
-            className="flex items-center gap-1 px-2.5 py-1 rounded bg-primary text-on-primary font-mono text-[11px] font-semibold hover:bg-secondary transition-colors self-start sm:self-auto shrink-0"
-          >
-            <span className="material-symbols-outlined text-[14px]">refresh</span>
-            <span>Retry</span>
-          </button>
+          <div className="flex items-center gap-2 self-start sm:self-auto shrink-0">
+            {isAuthError && authSupported && onOpenAuth && (
+              <button
+                type="button"
+                onClick={onOpenAuth}
+                className="flex items-center gap-1 px-2.5 py-1 rounded bg-primary text-on-primary font-mono text-[11px] font-semibold hover:bg-secondary transition-colors"
+              >
+                <span className="material-symbols-outlined text-[14px]">login</span>
+                <span>Sign In</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onRefreshIncidents}
+              className="flex items-center gap-1 px-2.5 py-1 rounded bg-primary text-on-primary font-mono text-[11px] font-semibold hover:bg-secondary transition-colors"
+            >
+              <span className="material-symbols-outlined text-[14px]">refresh</span>
+              <span>Retry</span>
+            </button>
+          </div>
         </div>
       ) : !isBackendConnected ? (
         <div className="mb-4 p-3 rounded-lg bg-surface-card border border-severity-medium/25 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
@@ -246,14 +261,26 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
                 : 'FastAPI backend disconnected — no live incident records are displayed.'}
             </span>
           </div>
-          <button
-            type="button"
-            onClick={onRefreshIncidents}
-            className="flex items-center gap-1 px-2.5 py-1 rounded bg-primary text-on-primary font-mono text-[11px] font-semibold hover:bg-secondary transition-colors self-start sm:self-auto shrink-0"
-          >
-            <span className="material-symbols-outlined text-[14px]">refresh</span>
-            <span>Retry</span>
-          </button>
+          <div className="flex items-center gap-2 self-start sm:self-auto shrink-0">
+            {isAuthError && authSupported && onOpenAuth && (
+              <button
+                type="button"
+                onClick={onOpenAuth}
+                className="flex items-center gap-1 px-2.5 py-1 rounded bg-primary text-on-primary font-mono text-[11px] font-semibold hover:bg-secondary transition-colors"
+              >
+                <span className="material-symbols-outlined text-[14px]">login</span>
+                <span>Sign In</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onRefreshIncidents}
+              className="flex items-center gap-1 px-2.5 py-1 rounded bg-primary text-on-primary font-mono text-[11px] font-semibold hover:bg-secondary transition-colors"
+            >
+              <span className="material-symbols-outlined text-[14px]">refresh</span>
+              <span>Retry</span>
+            </button>
+          </div>
         </div>
       ) : null}
 
