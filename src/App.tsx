@@ -11,7 +11,7 @@ import {
   clearAuthSession,
   createIncidentApi,
   createSoarProposalApi,
-  fetchAlerts,
+  fetchAllAlerts,
   fetchAuditLogsApi,
   fetchAuthStatus,
   fetchIncidents,
@@ -25,6 +25,7 @@ import {
   trainMlModelApi,
   updateAlertStatusApi,
   updateIncidentApi,
+  verifyAuthSession,
 } from './services/trailguardApi';
 import {
   AlertEvent,
@@ -147,10 +148,36 @@ export default function App() {
 
   const [authSession, setAuthSession] = useState<AuthSession | null>(() => getAuthSession());
   const [authStatus, setAuthStatus] = useState<AuthStatus | null>(null);
-  const [authSupported, setAuthSupported] = useState<boolean>(false);
+  const [authSupported, setAuthSupported] = useState<boolean>(true);
   const [soarSupported, setSoarSupported] = useState<boolean>(false);
   const [authModalOpen, setAuthModalOpen] = useState<boolean>(false);
   const [mlTraining, setMlTraining] = useState<boolean>(false);
+  const [hasMoreAlerts, setHasMoreAlerts] = useState<boolean>(false);
+  const [loadingOlderAlerts, setLoadingOlderAlerts] = useState<boolean>(false);
+
+  const syncInFlightRef = useRef<boolean>(false);
+  const alertsLimitRef = useRef<number>(500);
+  const lastSyncedApiUrlRef = useRef<string>(getApiBaseUrl());
+  const dashboardTimeRangeRef = useRef<TimeRangeFilter>(dashboardTimeRange);
+  const alertsRef = useRef<AlertEvent[]>(alerts);
+  const incidentsRef = useRef<Incident[]>(incidents);
+  const backendMetricsRef = useRef<DashboardMetrics | null>(backendMetrics);
+
+  useEffect(() => {
+    dashboardTimeRangeRef.current = dashboardTimeRange;
+  }, [dashboardTimeRange]);
+
+  useEffect(() => {
+    alertsRef.current = alerts;
+  }, [alerts]);
+
+  useEffect(() => {
+    incidentsRef.current = incidents;
+  }, [incidents]);
+
+  useEffect(() => {
+    backendMetricsRef.current = backendMetrics;
+  }, [backendMetrics]);
 
   const [toasts, setToasts] = useState<ToastNotice[]>([]);
 
@@ -172,34 +199,88 @@ export default function App() {
   );
 
   const synchronizeFromBackend = useCallback(
-    async (showNotification = false, rangeOverride: TimeRangeFilter = '7d') => {
-      setIsLoading(true);
+    async (
+      showNotification = false,
+      rangeOverride: TimeRangeFilter = dashboardTimeRangeRef.current,
+      options?: { background?: boolean }
+    ) => {
+      const isBackground = Boolean(options?.background);
+      if (isBackground && syncInFlightRef.current) {
+        return;
+      }
+      syncInFlightRef.current = true;
+      if (!isBackground) {
+        setIsLoading(true);
+      }
+
+      const activeUrl = getApiBaseUrl();
+      const urlChanged = activeUrl !== lastSyncedApiUrlRef.current;
+      if (urlChanged) {
+        lastSyncedApiUrlRef.current = activeUrl;
+        alertsLimitRef.current = 500;
+      }
+
+      const isTransientFailure = (statusCode?: number) =>
+        statusCode === undefined || statusCode >= 500;
+      const isAuthFailure = (statusCode?: number) => statusCode === 401 || statusCode === 403;
+
       try {
-        const [health, alertsRes, incidentsRes, authStatusRes, soarRes] = await Promise.all([
+        const storedSession = getAuthSession();
+        const [health, alertsRes, incidentsRes, authStatusRes, soarRes, meRes] = await Promise.all([
           checkHealth(),
-          fetchAlerts(),
+          fetchAllAlerts({ pageSize: 100, maxAlerts: alertsLimitRef.current }),
           fetchIncidents(),
           fetchAuthStatus(),
           fetchSoarQueueApi(),
+          storedSession ? verifyAuthSession() : Promise.resolve(null),
         ]);
+
+        if (meRes?.statusCode === 401) {
+          setAuthSession(null);
+          if (storedSession) {
+            pushToast('Session expired or invalidated on server — please sign in again.', 'warning');
+          }
+        } else if (meRes?.dataOrigin === 'backend' && meRes.data && storedSession) {
+          setAuthSession({ token: storedSession.token, user: meRes.data });
+        } else {
+          setAuthSession(getAuthSession());
+        }
 
         const currentSession = getAuthSession();
         const auditRes =
           health.connectionState === 'connected' && currentSession
             ? await fetchAuditLogsApi()
             : null;
+        if (auditRes?.statusCode === 401) {
+          clearAuthSession();
+          setAuthSession(null);
+        }
 
-        const nextAuthSupported =
-          health.connectionState === 'connected' && authStatusRes.dataOrigin === 'backend';
+        const authExplicitlyUnsupported =
+          authStatusRes.statusCode === 404 || authStatusRes.statusCode === 405;
+        const nextAuthSupported = !authExplicitlyUnsupported;
         const nextSoarSupported =
-          health.connectionState === 'connected' && soarRes.dataOrigin === 'backend';
+          health.connectionState === 'connected' &&
+          (soarRes.dataOrigin === 'backend' ||
+            soarRes.statusCode === 401 ||
+            soarRes.statusCode === 403);
 
-        setAuthStatus(nextAuthSupported ? authStatusRes.data : null);
+        if (authStatusRes.dataOrigin === 'backend') {
+          setAuthStatus(authStatusRes.data);
+        } else if (authExplicitlyUnsupported || urlChanged || !activeUrl) {
+          setAuthStatus(null);
+        }
         setAuthSupported(nextAuthSupported);
         setSoarSupported(nextSoarSupported);
 
-        const effectiveAlerts = alertsRes.dataOrigin === 'backend' ? alertsRes.data : [];
-        const effectiveIncidents = incidentsRes.dataOrigin === 'backend' ? incidentsRes.data : [];
+        const preservedAlerts =
+          !urlChanged && activeUrl ? alertsRef.current : [];
+        const preservedIncidents =
+          !urlChanged && activeUrl ? incidentsRef.current : [];
+        const effectiveAlerts =
+          alertsRes.dataOrigin === 'backend' ? alertsRes.data : preservedAlerts;
+        const effectiveIncidents =
+          incidentsRes.dataOrigin === 'backend' ? incidentsRes.data : preservedIncidents;
         const metricsRes = await fetchMetrics(effectiveAlerts, effectiveIncidents, rangeOverride);
 
         const fullSyncSucceeded =
@@ -219,7 +300,8 @@ export default function App() {
 
         const nextEndpoints = buildSystemEndpointStatuses({
           health,
-          alertsOk: health.connectionState === 'connected' ? alertsRes.dataOrigin === 'backend' : null,
+          alertsOk:
+            health.connectionState === 'connected' ? alertsRes.dataOrigin === 'backend' : null,
           alertsError: alertsRes.error,
           incidentsOk:
             health.connectionState === 'connected' ? incidentsRes.dataOrigin === 'backend' : null,
@@ -238,17 +320,32 @@ export default function App() {
           lastSuccessfulSync: nextSyncStamp,
           endpoints: nextEndpoints,
         });
-        setBackendMetrics(metricsRes.dataOrigin === 'backend' ? metricsRes.data : null);
+        if (metricsRes.dataOrigin === 'backend') {
+          setBackendMetrics(metricsRes.data);
+        } else if (urlChanged || !activeUrl || !isTransientFailure(metricsRes.statusCode)) {
+          setBackendMetrics(null);
+        }
+
+        const canKeepLoadedAlerts =
+          !urlChanged &&
+          Boolean(activeUrl) &&
+          alertsRef.current.length > 0 &&
+          isTransientFailure(alertsRes.statusCode);
+        const canKeepLoadedIncidents =
+          !urlChanged &&
+          Boolean(activeUrl) &&
+          incidentsRef.current.length > 0 &&
+          isTransientFailure(incidentsRes.statusCode);
 
         if (health.connectionState === 'connected') {
           if (soarRes.dataOrigin === 'backend') {
             setResponseQueue(soarRes.data);
-          } else {
+          } else if (urlChanged || !activeUrl || isAuthFailure(soarRes.statusCode)) {
             setResponseQueue([]);
           }
           if (auditRes && auditRes.dataOrigin === 'backend') {
             setAuditLog(auditRes.data);
-          } else {
+          } else if (!currentSession || urlChanged || !activeUrl || isAuthFailure(auditRes?.statusCode)) {
             setAuditLog([]);
           }
 
@@ -256,17 +353,24 @@ export default function App() {
             setAlerts(alertsRes.data);
             setAlertsOrigin('backend');
             setAlertsTotalCount(alertsRes.totalCount ?? alertsRes.data.length);
-            setAlertsError(null);
+            setHasMoreAlerts(Boolean(alertsRes.hasMore));
+            setAlertsError(alertsRes.error ?? null);
             setSelectedInvestigationId((prev) =>
               alertsRes.data.some((a) => a.event_id === prev)
                 ? prev
                 : (alertsRes.data[0]?.event_id ?? '')
             );
+          } else if (canKeepLoadedAlerts) {
+            setAlertsOrigin('backend');
+            setAlertsError(
+              alertsRes.error ?? 'Transient error refreshing /api/alerts; displaying last loaded alerts.'
+            );
           } else {
-            // Backend /health is connected, but /api/alerts failed: do not mix sample alerts into live mode
+            // Backend /health is connected, but /api/alerts failed (first load or 401/403): do not mix sample alerts
             setAlerts([]);
             setAlertsOrigin('backend');
             setAlertsTotalCount(0);
+            setHasMoreAlerts(false);
             setAlertsError(alertsRes.error ?? 'Unable to load alerts from /api/alerts.');
             setSelectedInvestigationId('');
           }
@@ -280,38 +384,55 @@ export default function App() {
                 ? prev
                 : (incidentsRes.data[0]?.id ?? '')
             );
+          } else if (canKeepLoadedIncidents) {
+            setIncidentsOrigin('backend');
+            setIncidentsError(
+              incidentsRes.error ?? 'Transient error refreshing /api/incidents; displaying last loaded incidents.'
+            );
           } else {
-            // Backend /health is connected, but /api/incidents failed: do not mix sample dossiers into live mode
+            // Backend /health is connected, but /api/incidents failed: do not mix sample dossiers
             setIncidents([]);
             setIncidentsOrigin('backend');
             setIncidentsError(incidentsRes.error ?? 'Unable to load incidents from /api/incidents.');
             setSelectedIncidentId('');
           }
         } else {
-          setAlerts([]);
-          setAlertsOrigin('none');
-          setAlertsTotalCount(null);
-          setAlertsError(
-            getApiBaseUrl() ? (alertsRes.error ?? health.message) : null
-          );
-          setIncidents([]);
-          setIncidentsOrigin('none');
-          setIncidentsError(
-            getApiBaseUrl() ? (incidentsRes.error ?? health.message) : null
-          );
-          setResponseQueue([]);
-          setAuditLog([]);
-          setSelectedIncidentId('');
-          setSelectedInvestigationId('');
+          if (canKeepLoadedAlerts) {
+            setAlertsOrigin('backend');
+            setAlertsError(alertsRes.error ?? health.message);
+          } else {
+            setAlerts([]);
+            setAlertsOrigin('none');
+            setAlertsTotalCount(null);
+            setHasMoreAlerts(false);
+            setAlertsError(activeUrl ? (alertsRes.error ?? health.message) : null);
+            setSelectedInvestigationId('');
+          }
+
+          if (canKeepLoadedIncidents) {
+            setIncidentsOrigin('backend');
+            setIncidentsError(incidentsRes.error ?? health.message);
+          } else {
+            setIncidents([]);
+            setIncidentsOrigin('none');
+            setIncidentsError(activeUrl ? (incidentsRes.error ?? health.message) : null);
+            setSelectedIncidentId('');
+          }
+
+          if (urlChanged || !activeUrl || (alertsRef.current.length === 0 && incidentsRef.current.length === 0)) {
+            setResponseQueue([]);
+            setAuditLog([]);
+          }
         }
 
-        const resolvedOrigin: DataOrigin =
-          health.connectionState === 'connected' &&
-          (alertsRes.dataOrigin === 'backend' ||
-            incidentsRes.dataOrigin === 'backend' ||
-            metricsRes.dataOrigin === 'backend')
-            ? 'backend'
-            : 'none';
+        const hasLiveData =
+          (health.connectionState === 'connected' &&
+            (alertsRes.dataOrigin === 'backend' ||
+              incidentsRes.dataOrigin === 'backend' ||
+              metricsRes.dataOrigin === 'backend')) ||
+          canKeepLoadedAlerts ||
+          canKeepLoadedIncidents;
+        const resolvedOrigin: DataOrigin = hasLiveData ? 'backend' : 'none';
         setDataOrigin(resolvedOrigin);
 
         const errorMessages = [alertsRes.error, incidentsRes.error, metricsRes.error].filter(
@@ -326,7 +447,7 @@ export default function App() {
             pushToast(`Backend connected with partial errors: ${errorMessages[0]}`, 'warning');
           } else {
             pushToast(
-              `Backend ${health.connectionState}; no live data is loaded.`,
+              `Backend ${health.connectionState}; ${canKeepLoadedAlerts ? 'showing previously loaded telemetry.' : 'no live data is loaded.'}`,
               health.connectionState === 'unavailable' ? 'warning' : 'info'
             );
           }
@@ -334,27 +455,92 @@ export default function App() {
       } catch (err) {
         const message = err instanceof Error ? err.message : 'Unexpected backend sync failure.';
         setApiError(message);
-        setAlertsError(getApiBaseUrl() ? message : null);
-        setAlerts([]);
-        setAlertsOrigin('none');
-        setAlertsTotalCount(null);
-        setIncidents([]);
-        setIncidentsOrigin('none');
-        setIncidentsError(getApiBaseUrl() ? message : null);
-        setDataOrigin('none');
+        setAlertsError(activeUrl ? message : null);
+        setIncidentsError(activeUrl ? message : null);
+        if (urlChanged || !activeUrl || alertsRef.current.length === 0) {
+          setAlerts([]);
+          setAlertsOrigin('none');
+          setAlertsTotalCount(null);
+          setHasMoreAlerts(false);
+        }
+        if (urlChanged || !activeUrl || incidentsRef.current.length === 0) {
+          setIncidents([]);
+          setIncidentsOrigin('none');
+        }
+        if (urlChanged || !activeUrl || (alertsRef.current.length === 0 && incidentsRef.current.length === 0)) {
+          setDataOrigin('none');
+        }
         if (showNotification) {
           pushToast(`Sync error (${message}); live data was not refreshed.`, 'warning');
         }
       } finally {
-        setIsLoading(false);
+        syncInFlightRef.current = false;
+        if (!isBackground) {
+          setIsLoading(false);
+        }
       }
     },
     [pushToast]
   );
 
   useEffect(() => {
-    void synchronizeFromBackend(false, '7d');
+    void synchronizeFromBackend(false, dashboardTimeRangeRef.current);
   }, [synchronizeFromBackend]);
+
+  useEffect(() => {
+    if (!autoRefresh) return;
+    const pollIfVisible = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+        return;
+      }
+      void synchronizeFromBackend(false, dashboardTimeRangeRef.current, { background: true });
+    };
+    const intervalId = window.setInterval(pollIfVisible, 10_000);
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        pollIfVisible();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [autoRefresh, synchronizeFromBackend]);
+
+  const handleLoadOlderAlerts = useCallback(async () => {
+    if (loadingOlderAlerts) return;
+    setLoadingOlderAlerts(true);
+    try {
+      const currentCount = alertsRef.current.length;
+      const olderRes = await fetchAllAlerts({
+        pageSize: 100,
+        offset: currentCount,
+        maxAlerts: 500,
+      });
+      if (olderRes.dataOrigin === 'backend') {
+        alertsLimitRef.current = Math.max(alertsLimitRef.current, currentCount + olderRes.data.length);
+        setAlerts((prev) => {
+          const seen = new Set(prev.map((a) => a.event_id));
+          const additions = olderRes.data.filter((a) => !seen.has(a.event_id));
+          return [...prev, ...additions];
+        });
+        if (olderRes.totalCount !== undefined) {
+          setAlertsTotalCount(olderRes.totalCount);
+        }
+        setHasMoreAlerts(Boolean(olderRes.hasMore));
+        if (olderRes.data.length === 0) {
+          pushToast('All stored backend alerts are already loaded.', 'info');
+        } else {
+          pushToast(`Loaded ${olderRes.data.length} older alert(s).`, 'primary');
+        }
+      } else if (olderRes.error) {
+        pushToast(olderRes.error, 'warning');
+      }
+    } finally {
+      setLoadingOlderAlerts(false);
+    }
+  }, [loadingOlderAlerts, pushToast]);
 
   const dashboardMetrics = useMemo(() => {
     if (
@@ -414,7 +600,7 @@ export default function App() {
         return;
       }
       await Promise.all([
-        fetchAlerts().then((r) => {
+        fetchAllAlerts({ pageSize: 100, maxAlerts: alertsLimitRef.current }).then((r) => {
           if (r.dataOrigin === 'backend') setAlerts(r.data);
         }),
         refreshLiveAuditAndSoar(),
@@ -441,7 +627,7 @@ export default function App() {
         return;
       }
       await Promise.all([
-        fetchAlerts().then((r) => {
+        fetchAllAlerts({ pageSize: 100, maxAlerts: alertsLimitRef.current }).then((r) => {
           if (r.dataOrigin === 'backend') setAlerts(r.data);
         }),
         refreshLiveAuditAndSoar(),
@@ -572,7 +758,7 @@ export default function App() {
           return;
         }
         await Promise.all([
-          fetchAlerts().then((r) => {
+          fetchAllAlerts({ pageSize: 100, maxAlerts: alertsLimitRef.current }).then((r) => {
             if (r.dataOrigin === 'backend') setAlerts(r.data);
           }),
           refreshLiveAuditAndSoar(),
@@ -584,7 +770,7 @@ export default function App() {
           return;
         }
         await Promise.all([
-          fetchAlerts().then((r) => {
+          fetchAllAlerts({ pageSize: 100, maxAlerts: alertsLimitRef.current }).then((r) => {
             if (r.dataOrigin === 'backend') setAlerts(r.data);
           }),
           refreshLiveAuditAndSoar(),
@@ -737,6 +923,8 @@ export default function App() {
                 setSelectedIncidentId(incId);
                 setActiveSection('incidents');
               }}
+              authSupported={authSupported}
+              onOpenAuth={() => setAuthModalOpen(true)}
               onInspectAlert={(alertId) => {
                 setSelectedInvestigationId(alertId);
                 setActiveSection('ai-investigation');
@@ -750,6 +938,9 @@ export default function App() {
               systemStatus={systemStatus}
               dataOrigin={alertsOrigin}
               totalCount={alertsTotalCount}
+              hasMoreAlerts={hasMoreAlerts}
+              loadingOlderAlerts={loadingOlderAlerts}
+              onLoadOlderAlerts={() => void handleLoadOlderAlerts()}
               isLoading={isLoading}
               apiError={alertsError}
               initialSeverityFilter={alertSeverityFilter}
@@ -912,6 +1103,8 @@ export default function App() {
               dataOrigin={alertsOrigin}
               isLoading={isLoading}
               apiError={alertsError}
+              authSupported={authSupported}
+              onOpenAuth={() => setAuthModalOpen(true)}
               onRetry={() => void synchronizeFromBackend(true, dashboardTimeRange)}
             />
           )}

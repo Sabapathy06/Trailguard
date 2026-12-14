@@ -22,7 +22,13 @@ from .auth import (
     verify_ingest_credentials,
     verify_optional_read_auth,
 )
-from .database import database_connection, initialize_database
+from .database import (
+    DB_INTEGRITY_ERRORS,
+    database_backend_name,
+    database_connection,
+    initialize_database,
+    is_unique_violation,
+)
 from .ml.anomaly import anomaly_manager
 from .models import (
     AuditLogEntry,
@@ -132,7 +138,11 @@ async def validation_error_handler(_: Request, exc: RequestValidationError) -> J
 def health() -> dict[str, str]:
     with database_connection() as connection:
         connection.execute("SELECT 1")
-    return {"status": "ok", "database": "connected"}
+    return {
+        "status": "ok",
+        "database": "connected",
+        "database_backend": database_backend_name(),
+    }
 
 
 @app.get(
@@ -858,8 +868,8 @@ def ingest_event(event: SecurityEvent) -> SecurityEvent | JSONResponse:
     try:
         telemetry = normalize_security_event(event)
         stored_event, _, _, _ = persist_telemetry(telemetry)
-    except sqlite3.IntegrityError as exc:
-        if "UNIQUE constraint failed: security_events.event_id" in str(exc):
+    except DB_INTEGRITY_ERRORS as exc:
+        if is_unique_violation(exc):
             return error_response(409, "duplicate_event", "An event with this event_id already exists.")
         raise
     return stored_event
@@ -878,8 +888,8 @@ def ingest_wazuh_alert(alert: WazuhAlertInput) -> WazuhIngestionResult | JSONRes
     try:
         telemetry = normalize_wazuh_alert(alert)
         event, created_alert, anomaly_score, incident_id = persist_telemetry(telemetry)
-    except sqlite3.IntegrityError as exc:
-        if "UNIQUE constraint failed" in str(exc):
+    except DB_INTEGRITY_ERRORS as exc:
+        if is_unique_violation(exc):
             return error_response(409, "duplicate_event", "This Wazuh alert has already been ingested.")
         raise
 
@@ -903,8 +913,8 @@ def ingest_telemetry(payload: dict[str, Any] = Body(...)) -> dict[str, Any] | JS
         event, alert, anomaly_score, incident_id = persist_telemetry(telemetry)
     except NormalizationError as exc:
         return error_response(422, "invalid_telemetry", str(exc))
-    except sqlite3.IntegrityError as exc:
-        if "UNIQUE constraint failed: security_events.event_id" in str(exc):
+    except DB_INTEGRITY_ERRORS as exc:
+        if is_unique_violation(exc):
             return error_response(409, "duplicate_event", "An event with this event_id already exists.")
         raise
     return {

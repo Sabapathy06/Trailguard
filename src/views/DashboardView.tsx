@@ -31,6 +31,8 @@ interface DashboardViewProps {
   onNavigate: (section: NavSection) => void;
   onFilterAlertsBySeverity: (severity: Severity | 'all') => void;
   onSelectIncident: (incidentId: string) => void;
+  authSupported?: boolean;
+  onOpenAuth?: () => void;
   onInspectAlert: (alertId: string) => void;
 }
 
@@ -60,6 +62,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onNavigate,
   onFilterAlertsBySeverity,
   onSelectIncident,
+  authSupported = false,
+  onOpenAuth,
   onInspectAlert,
 }) => {
   const effectiveAlertsOrigin = alertsOrigin ?? metrics.dataOrigin;
@@ -74,6 +78,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
   const openIncidents = incidents.filter((i) => i.status !== 'resolved');
   const isBackendConnected = systemStatus.connectionState === 'connected';
+  const isAuthError = Boolean(
+    apiError && /\b401\b|auth_required|invalid_token|unauthorized/i.test(apiError)
+  );
 
   const pipelineStages = useMemo(() => {
     const ingestConnected = isBackendConnected;
@@ -349,6 +356,15 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </div>
           </div>
           <div className="flex items-center gap-2 shrink-0">
+            {isAuthError && authSupported && onOpenAuth && (
+              <button
+                type="button"
+                onClick={onOpenAuth}
+                className="px-3 py-1 rounded bg-primary text-on-primary font-mono text-[11px] font-semibold hover:bg-secondary transition-colors"
+              >
+                Sign In
+              </button>
+            )}
             <button
               type="button"
               onClick={onDismissBanner}
@@ -368,7 +384,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       )}
 
       {/* Metric Cards Grid (4 Columns) — Calculated strictly from DashboardMetrics */}
-      {isLoading ? (
+      {isLoading && alerts.length === 0 && incidents.length === 0 && metrics.total_alerts === 0 ? (
         <div
           aria-busy="true"
           aria-label="Loading dashboard metrics"

@@ -1,10 +1,26 @@
 import os
 import sqlite3
+import time
+from collections.abc import Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Iterator
+from typing import Any
+from urllib.parse import parse_qs, urlparse
+
+try:
+    import psycopg
+    from psycopg import errors as psycopg_errors
+except ImportError:  # pragma: no cover - optional when psycopg is not installed locally
+    psycopg = None  # type: ignore[assignment]
+    psycopg_errors = None  # type: ignore[assignment]
 
 DEFAULT_DATABASE_PATH = Path(__file__).resolve().parents[1] / "data" / "trailguard.db"
+
+DB_INTEGRITY_ERRORS: tuple[type[BaseException], ...] = (
+    (sqlite3.IntegrityError, psycopg_errors.IntegrityError)
+    if psycopg_errors is not None
+    else (sqlite3.IntegrityError,)
+)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS security_events (
@@ -162,6 +178,46 @@ CREATE TABLE IF NOT EXISTS incident_history (
 );
 """
 
+SCHEMA_INDEXES: tuple[tuple[str, tuple[str, ...], str], ...] = (
+    (
+        "security_events",
+        ("timestamp",),
+        "CREATE INDEX IF NOT EXISTS idx_security_events_timestamp ON security_events (timestamp DESC)",
+    ),
+    (
+        "security_events",
+        ("host", "timestamp"),
+        "CREATE INDEX IF NOT EXISTS idx_security_events_host_timestamp ON security_events (host, timestamp DESC)",
+    ),
+    (
+        "alerts",
+        ("created_at",),
+        "CREATE INDEX IF NOT EXISTS idx_alerts_created_at ON alerts (created_at DESC)",
+    ),
+    (
+        "alerts",
+        ("severity",),
+        "CREATE INDEX IF NOT EXISTS idx_alerts_severity ON alerts (severity)",
+    ),
+    (
+        "incidents",
+        ("created_at",),
+        "CREATE INDEX IF NOT EXISTS idx_incidents_created_at ON incidents (created_at DESC)",
+    ),
+    (
+        "incidents",
+        ("host", "status"),
+        "CREATE INDEX IF NOT EXISTS idx_incidents_host_status ON incidents (host, status)",
+    ),
+    (
+        "audit_logs",
+        ("timestamp", "audit_id"),
+        "CREATE INDEX IF NOT EXISTS idx_audit_logs_timestamp ON audit_logs (timestamp DESC, audit_id DESC)",
+    ),
+)
+
+POSTGRES_SCHEMA = SCHEMA.replace("INTEGER PRIMARY KEY AUTOINCREMENT", "SERIAL PRIMARY KEY")
+
 ADDITIVE_MIGRATIONS: list[tuple[str, str, str]] = [
     ("incident_events", "added_at", "TEXT"),
     ("alerts", "host", "TEXT"),
@@ -192,19 +248,398 @@ ADDITIVE_MIGRATIONS: list[tuple[str, str, str]] = [
 ]
 
 
+class CompatRow:
+    """sqlite3.Row-compatible mapping/sequence wrapper for PostgreSQL rows."""
+
+    def __init__(self, columns: Sequence[str], values: Sequence[Any]) -> None:
+        self._columns = list(columns)
+        self._values = list(values)
+        self._index = {col: idx for idx, col in enumerate(self._columns)}
+
+    def keys(self) -> list[str]:
+        return list(self._columns)
+
+    def __getitem__(self, key: str | int | slice) -> Any:
+        if isinstance(key, (int, slice)):
+            return self._values[key]
+        if key in self._index:
+            return self._values[self._index[key]]
+        lowered = key.lower()
+        for col, idx in self._index.items():
+            if col.lower() == lowered:
+                return self._values[idx]
+        raise KeyError(key)
+
+    def __iter__(self) -> Iterator[Any]:
+        return iter(self._values)
+
+    def __len__(self) -> int:
+        return len(self._values)
+
+    def __contains__(self, key: object) -> bool:
+        if isinstance(key, str):
+            lowered = key.lower()
+            return key in self._index or any(c.lower() == lowered for c in self._columns)
+        return key in self._values
+
+    def get(self, key: str, default: Any = None) -> Any:
+        try:
+            return self[key]
+        except KeyError:
+            return default
+
+    def __eq__(self, other: object) -> bool:
+        if isinstance(other, CompatRow):
+            return self._columns == other._columns and self._values == other._values
+        return NotImplemented
+
+    def __repr__(self) -> str:
+        return f"CompatRow({dict(self)!r})"
+
+
+def translate_sql_for_postgres(sql: str, *, escape_percent: bool = True) -> str:
+    """Translate SQLite `?` placeholders to psycopg `%s` while escaping literal `%` safely."""
+    out: list[str] = []
+    n = len(sql)
+    i = 0
+    while i < n:
+        ch = sql[i]
+
+        # Single-line SQL comment
+        if ch == "-" and i + 1 < n and sql[i + 1] == "-":
+            end = sql.find("\n", i)
+            if end == -1:
+                out.append(sql[i:])
+                break
+            out.append(sql[i : end + 1])
+            i = end + 1
+            continue
+
+        # Block SQL comment
+        if ch == "/" and i + 1 < n and sql[i + 1] == "*":
+            end = sql.find("*/", i + 2)
+            if end == -1:
+                out.append(sql[i:])
+                break
+            out.append(sql[i : end + 2])
+            i = end + 2
+            continue
+
+        # Single-quoted string literal (preserve `?`, escape `%` when parameterized)
+        if ch == "'":
+            out.append(ch)
+            i += 1
+            while i < n:
+                c = sql[i]
+                if c == "'" and i + 1 < n and sql[i + 1] == "'":
+                    out.append("''")
+                    i += 2
+                    continue
+                if c == "'":
+                    out.append(c)
+                    i += 1
+                    break
+                if escape_percent and c == "%":
+                    out.append("%%")
+                else:
+                    out.append(c)
+                i += 1
+            continue
+
+        # Double-quoted identifier
+        if ch == '"':
+            out.append(ch)
+            i += 1
+            while i < n:
+                c = sql[i]
+                out.append(c)
+                if c == '"' and i + 1 < n and sql[i + 1] == '"':
+                    out.append('"')
+                    i += 2
+                    continue
+                i += 1
+                if c == '"':
+                    break
+            continue
+
+        if ch == "?":
+            out.append("%s")
+        elif escape_percent and ch == "%":
+            out.append("%%")
+        else:
+            out.append(ch)
+        i += 1
+
+    return "".join(out)
+
+
+def _split_sql_statements(script: str) -> list[str]:
+    statements: list[str] = []
+    buf: list[str] = []
+    n = len(script)
+    i = 0
+    while i < n:
+        ch = script[i]
+        if ch == "-" and i + 1 < n and script[i + 1] == "-":
+            end = script.find("\n", i)
+            if end == -1:
+                buf.append(script[i:])
+                break
+            buf.append(script[i : end + 1])
+            i = end + 1
+            continue
+        if ch == "/" and i + 1 < n and script[i + 1] == "*":
+            end = script.find("*/", i + 2)
+            if end == -1:
+                buf.append(script[i:])
+                break
+            buf.append(script[i : end + 2])
+            i = end + 2
+            continue
+        if ch == "'":
+            buf.append(ch)
+            i += 1
+            while i < n:
+                c = script[i]
+                buf.append(c)
+                if c == "'" and i + 1 < n and script[i + 1] == "'":
+                    buf.append("'")
+                    i += 2
+                    continue
+                i += 1
+                if c == "'":
+                    break
+            continue
+        if ch == '"':
+            buf.append(ch)
+            i += 1
+            while i < n:
+                c = script[i]
+                buf.append(c)
+                if c == '"' and i + 1 < n and script[i + 1] == '"':
+                    buf.append('"')
+                    i += 2
+                    continue
+                i += 1
+                if c == '"':
+                    break
+            continue
+        if ch == ";":
+            stmt = "".join(buf).strip()
+            if stmt:
+                statements.append(stmt)
+            buf.clear()
+        else:
+            buf.append(ch)
+        i += 1
+    tail = "".join(buf).strip()
+    if tail:
+        statements.append(tail)
+    return statements
+
+
+class PostgresCursorAdapter:
+    """Cursor wrapper yielding CompatRow objects like sqlite3.Cursor."""
+
+    def __init__(self, cursor: Any) -> None:
+        self._cursor = cursor
+        description = getattr(cursor, "description", None) or ()
+        self._columns = [
+            str(getattr(desc, "name", desc[0] if isinstance(desc, (tuple, list)) else desc))
+            for desc in description
+        ]
+
+    @property
+    def description(self) -> Any:
+        return getattr(self._cursor, "description", None)
+
+    @property
+    def rowcount(self) -> int:
+        return int(getattr(self._cursor, "rowcount", -1))
+
+    def _wrap(self, row: Any) -> CompatRow | None:
+        if row is None:
+            return None
+        if isinstance(row, CompatRow):
+            return row
+        return CompatRow(self._columns, row)
+
+    def fetchone(self) -> CompatRow | None:
+        return self._wrap(self._cursor.fetchone())
+
+    def fetchall(self) -> list[CompatRow]:
+        rows = self._cursor.fetchall()
+        return [CompatRow(self._columns, row) if not isinstance(row, CompatRow) else row for row in rows]
+
+    def fetchmany(self, size: int | None = None) -> list[CompatRow]:
+        rows = self._cursor.fetchmany(size) if size is not None else self._cursor.fetchmany()
+        return [CompatRow(self._columns, row) if not isinstance(row, CompatRow) else row for row in rows]
+
+    def __iter__(self) -> Iterator[CompatRow]:
+        for row in self._cursor:
+            yield CompatRow(self._columns, row) if not isinstance(row, CompatRow) else row
+
+    def close(self) -> None:
+        close_fn = getattr(self._cursor, "close", None)
+        if callable(close_fn):
+            close_fn()
+
+
+class PostgresConnectionAdapter:
+    """sqlite3.Connection-compatible wrapper around a psycopg3 connection."""
+
+    backend = "postgresql"
+
+    def __init__(self, raw_connection: Any) -> None:
+        self._conn = raw_connection
+
+    def execute(
+        self,
+        sql: str,
+        parameters: Sequence[Any] | None = None,
+    ) -> PostgresCursorAdapter:
+        if parameters is not None:
+            translated = translate_sql_for_postgres(sql, escape_percent=True)
+            params = tuple(parameters) if not isinstance(parameters, (tuple, list)) else parameters
+            cursor = self._conn.execute(translated, params)
+        else:
+            translated = translate_sql_for_postgres(sql, escape_percent=False)
+            cursor = self._conn.execute(translated)
+        return PostgresCursorAdapter(cursor)
+
+    def executemany(
+        self,
+        sql: str,
+        seq_of_parameters: Iterable[Sequence[Any]],
+    ) -> PostgresCursorAdapter:
+        translated = translate_sql_for_postgres(sql, escape_percent=True)
+        cursor = self._conn.cursor()
+        cursor.executemany(translated, list(seq_of_parameters))
+        return PostgresCursorAdapter(cursor)
+
+    def executescript(self, script: str) -> None:
+        for statement in _split_sql_statements(script):
+            self.execute(statement)
+
+    def commit(self) -> None:
+        self._conn.commit()
+
+    def rollback(self) -> None:
+        self._conn.rollback()
+
+    def close(self) -> None:
+        self._conn.close()
+
+    def __enter__(self) -> "PostgresConnectionAdapter":
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        if exc_type is not None:
+            self.rollback()
+        else:
+            self.commit()
+
+
+def database_url() -> str:
+    return os.environ.get("DATABASE_URL", "").strip()
+
+
+def is_postgres_url(url: str | None = None) -> bool:
+    candidate = (database_url() if url is None else url).strip().lower()
+    return candidate.startswith("postgresql://") or candidate.startswith("postgres://")
+
+
+def database_backend_name() -> str:
+    return "postgresql" if is_postgres_url() else "sqlite"
+
+
 def database_path() -> Path:
     configured_path = os.environ.get("TRAILGUARD_DB_PATH")
     if configured_path:
         return Path(configured_path).expanduser()
 
-    database_url = os.environ.get("DATABASE_URL", "").strip()
-    if database_url.startswith("sqlite:///"):
-        raw = database_url[len("sqlite:///") :]
+    url = database_url()
+    if url.startswith("sqlite:///"):
+        raw = url[len("sqlite:///") :]
         return Path(raw).expanduser()
     return DEFAULT_DATABASE_PATH
 
 
-def connect_database() -> sqlite3.Connection:
+def is_unique_violation(exc: BaseException, constraint_hint: str | None = None) -> bool:
+    sqlstate = getattr(exc, "sqlstate", None) or getattr(exc, "pgcode", None)
+    if sqlstate == "23505" or type(exc).__name__ == "UniqueViolation":
+        if constraint_hint is None:
+            return True
+        diag = getattr(exc, "diag", None)
+        constraint_name = getattr(diag, "constraint_name", None) or ""
+        msg = str(exc).lower()
+        hint = constraint_hint.lower()
+        return hint in msg or hint in constraint_name.lower() or "pkey" in constraint_name.lower()
+
+    msg = str(exc)
+    if "UNIQUE constraint failed" in msg:
+        return constraint_hint is None or constraint_hint in msg
+    if "duplicate key value violates unique constraint" in msg.lower():
+        return constraint_hint is None or constraint_hint.lower() in msg.lower()
+    return False
+
+
+def _postgres_connect_kwargs(url: str) -> dict[str, Any]:
+    parsed = urlparse(url)
+    query_keys = {k.lower() for k in parse_qs(parsed.query)}
+    host = (parsed.hostname or "").strip().lower()
+    is_local = host in {"", "localhost", "127.0.0.1", "::1"} or host.startswith("/")
+    kwargs: dict[str, Any] = {
+        "connect_timeout": 15,
+        "prepare_threshold": None,
+    }
+    if not is_local and "sslmode" not in query_keys:
+        kwargs["sslmode"] = "require"
+    return kwargs
+
+
+def _connect_postgres(
+    url: str,
+    *,
+    max_attempts: int = 3,
+    retry_delay_seconds: float = 0.75,
+) -> PostgresConnectionAdapter:
+    if psycopg is None:
+        raise RuntimeError(
+            "PostgreSQL DATABASE_URL is configured, but psycopg is not installed."
+        )
+    conn_url = (
+        f"postgresql://{url[len('postgres://'):]}"
+        if url.lower().startswith("postgres://")
+        else url
+    )
+    kwargs = _postgres_connect_kwargs(conn_url)
+    retryable: tuple[type[BaseException], ...] = (OSError,)
+    operational_err = getattr(psycopg, "OperationalError", None)
+    if isinstance(operational_err, type) and issubclass(operational_err, BaseException):
+        retryable = (operational_err, OSError)
+
+    last_exc: BaseException | None = None
+    for attempt in range(1, max_attempts + 1):
+        try:
+            raw_conn = psycopg.connect(conn_url, **kwargs)
+            return PostgresConnectionAdapter(raw_conn)
+        except retryable as exc:
+            last_exc = exc
+            if attempt >= max_attempts:
+                raise
+            time.sleep(retry_delay_seconds * attempt)
+    assert last_exc is not None  # pragma: no cover
+    raise last_exc
+
+
+def connect_database() -> sqlite3.Connection | PostgresConnectionAdapter:
+    # Check DATABASE_URL (PostgreSQL / Neon) before TRAILGUARD_DB_PATH so hosted Postgres
+    # overrides fallback ephemeral SQLite paths such as /tmp/trailguard.db.
+    url = database_url()
+    if is_postgres_url(url):
+        return _connect_postgres(url)
+
     path = database_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     connection = sqlite3.connect(path, timeout=10)
@@ -214,7 +649,7 @@ def connect_database() -> sqlite3.Connection:
 
 
 @contextmanager
-def database_connection() -> Iterator[sqlite3.Connection]:
+def database_connection() -> Iterator[sqlite3.Connection | PostgresConnectionAdapter]:
     connection = connect_database()
     try:
         yield connection
@@ -226,25 +661,47 @@ def database_connection() -> Iterator[sqlite3.Connection]:
         connection.close()
 
 
-def _apply_additive_migrations(connection: sqlite3.Connection) -> None:
+def _get_table_columns(connection: Any, table: str) -> set[str]:
+    if getattr(connection, "backend", "sqlite") == "postgresql":
+        rows = connection.execute(
+            """
+            SELECT column_name
+            FROM information_schema.columns
+            WHERE table_schema = current_schema() AND table_name = ?
+            """,
+            (table,),
+        ).fetchall()
+        return {str(r["column_name"]) for r in rows}
+
+    rows = connection.execute(f"PRAGMA table_info({table})").fetchall()
+    return {str(r["name"]) for r in rows}
+
+
+def _apply_additive_migrations(connection: Any) -> None:
+    is_pg = getattr(connection, "backend", "sqlite") == "postgresql"
     existing_by_table: dict[str, set[str]] = {}
     for table, column, col_def in ADDITIVE_MIGRATIONS:
         if table not in existing_by_table:
-            rows = connection.execute(f"PRAGMA table_info({table})").fetchall()
-            existing_by_table[table] = {str(r["name"]) for r in rows}
+            existing_by_table[table] = _get_table_columns(connection, table)
         if column not in existing_by_table[table]:
-            connection.execute(f"ALTER TABLE {table} ADD COLUMN {column} {col_def}")
+            if is_pg:
+                connection.execute(
+                    f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {column} {col_def}"
+                )
+            else:
+                connection.execute(f"ALTER TABLE {table} ADD COLUMN {column} {col_def}")
             existing_by_table[table].add(column)
 
 
 def initialize_database() -> None:
     with database_connection() as connection:
-        connection.executescript(SCHEMA)
+        is_pg = getattr(connection, "backend", "sqlite") == "postgresql"
+        connection.executescript(POSTGRES_SCHEMA if is_pg else SCHEMA)
         _apply_additive_migrations(connection)
-        event_columns = {
-            str(row["name"])
-            for row in connection.execute("PRAGMA table_info(security_events)").fetchall()
-        }
+        for table, columns, statement in SCHEMA_INDEXES:
+            if is_pg or set(columns).issubset(_get_table_columns(connection, table)):
+                connection.execute(statement)
+        event_columns = _get_table_columns(connection, "security_events")
         if not {"description", "raw_reference"}.issubset(event_columns):
             return
         synthetic_event_ids = [

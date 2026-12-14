@@ -120,7 +120,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               </span>
             </div>
             <p className="text-[12px] text-text-secondary">
-              Bearer token is kept strictly in browser memory and never stored in localStorage.
+              Bearer token is stored only in browser sessionStorage for this tab session (never localStorage) and validated with /api/auth/me.
             </p>
             <div className="flex justify-end gap-2">
               <button
@@ -149,8 +149,17 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 role="status"
                 className="p-2.5 rounded-lg bg-severity-medium/10 border border-severity-medium/30 text-[11px] text-severity-medium"
               >
-                Sign-in is unavailable because the backend is disconnected or does not provide
-                authentication. Connect a compatible backend in Settings, then try again.
+                Authentication endpoints returned 404/405 on this backend deployment. Connect a
+                compatible FastAPI backend in Settings, then try again.
+              </div>
+            )}
+            {authSupported && !authStatus && (
+              <div
+                role="status"
+                className="p-2.5 rounded-lg bg-surface-container-low border border-border-subtle text-[11px] text-text-secondary"
+              >
+                Backend status is still waking up or syncing; submitting credentials will contact
+                /api/auth/login directly.
               </div>
             )}
             <p className="text-[12px] text-text-secondary leading-relaxed">
