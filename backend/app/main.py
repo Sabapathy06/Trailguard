@@ -10,9 +10,10 @@ from typing import Any, AsyncIterator
 from fastapi import Body, Depends, FastAPI, Header, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 
 from .analysis import EventInvestigator, RuleBasedInvestigator
+from .realtime import realtime_hub
 from .auth import (
     auth_router,
     rate_limit_ingest,
@@ -65,6 +66,11 @@ from .security.normalizer import (
     normalize_generic_source_payload,
     normalize_security_event,
     normalize_wazuh_alert,
+)
+from .security.active_response import (
+    execute_active_response,
+    get_active_response_status,
+    rollback_active_response,
 )
 from .security.response_tiers import execute_tier1_and_stage_tier2
 from .security.scenarios import build_scenario_events, list_scenarios
@@ -584,7 +590,12 @@ def update_alert_status(
 
 
 def _soar_action_from_row(row: sqlite3.Row) -> SoarAction:
-    return SoarAction(**dict(row))
+    data = dict(row)
+    rollback_raw = data.pop("rollback_payload_json", None)
+    data["can_rollback"] = bool(
+        data.get("status") == "EXECUTED" and rollback_raw and not data.get("rolled_back_at")
+    )
+    return SoarAction(**data)
 
 
 @app.get("/api/soar/queue", response_model=list[SoarAction])
@@ -657,31 +668,115 @@ def _decide_soar_action(
     approved: bool,
 ) -> SoarAction | JSONResponse:
     now = utc_now()
-    status_value = "APPROVED_DRY_RUN" if approved else "REJECTED"
     with database_connection() as connection:
         existing = connection.execute(
-            "SELECT status FROM soar_actions WHERE action_id = ?",
+            "SELECT * FROM soar_actions WHERE action_id = ?",
             (action_id,),
         ).fetchone()
         if existing is None:
             return error_response(404, "soar_action_not_found", "No SOAR proposal exists with this action_id.")
         if existing["status"] != "PENDING":
             return error_response(409, "soar_action_already_reviewed", "Only pending proposals can be reviewed.")
+
+        host_hint: str | None = None
+        if existing["incident_id"]:
+            inc_row = connection.execute(
+                "SELECT host FROM incidents WHERE incident_id = ?",
+                (existing["incident_id"],),
+            ).fetchone()
+            if inc_row and inc_row["host"]:
+                host_hint = str(inc_row["host"])
+        if not host_hint and existing["alert_id"]:
+            al_row = connection.execute(
+                "SELECT host FROM alerts WHERE alert_id = ?",
+                (existing["alert_id"],),
+            ).fetchone()
+            if al_row and al_row["host"]:
+                host_hint = str(al_row["host"])
+
+        if not approved:
+            status_value = "REJECTED"
+            execution_mode = "dry_run"
+            action_kind = None
+            execution_detail = "Proposal dismissed by reviewer without executing containment."
+            rollback_json = None
+        else:
+            ar = execute_active_response(
+                action_id=action_id,
+                action_text=str(existing["action"]),
+                target=str(existing["target"]),
+                host_hint=host_hint,
+                force_live=bool(payload.execute_live),
+            )
+            action_kind = ar.action_kind
+            execution_detail = ar.detail
+            if not ar.ok:
+                record_audit_log(
+                    connection,
+                    actor=reviewer.username,
+                    action="Active Response Blocked/Failed",
+                    target=f"soar:{action_id}",
+                    outcome="FLAGGED",
+                    details={"execution_mode": ar.execution_mode, "detail": ar.detail},
+                )
+                return error_response(
+                    409 if ar.execution_mode == "blocked_by_safety" else 502,
+                    "active_response_blocked" if ar.execution_mode == "blocked_by_safety" else "active_response_failed",
+                    ar.detail,
+                )
+            if ar.execution_mode == "wazuh_live":
+                status_value = "EXECUTED"
+                execution_mode = "wazuh_live"
+                rollback_json = json.dumps(ar.rollback_payload) if ar.rollback_payload else None
+            else:
+                status_value = "APPROVED_DRY_RUN"
+                execution_mode = "dry_run"
+                rollback_json = None
+
         connection.execute(
-            "UPDATE soar_actions SET status = ?, reviewed_by = ?, review_note = ?, updated_at = ? "
-            "WHERE action_id = ?",
-            (status_value, reviewer.username, payload.note, now, action_id),
+            """
+            UPDATE soar_actions
+            SET status = ?, execution_mode = ?, reviewed_by = ?, review_note = ?,
+                action_kind = ?, execution_detail = ?, rollback_payload_json = ?, updated_at = ?
+            WHERE action_id = ?
+            """,
+            (
+                status_value,
+                execution_mode,
+                reviewer.username,
+                payload.note,
+                action_kind,
+                execution_detail,
+                rollback_json,
+                now,
+                action_id,
+            ),
         )
         record_audit_log(
             connection,
             actor=reviewer.username,
-            action="Approve SOAR Dry-Run" if approved else "Reject SOAR Proposal",
+            action=(
+                "Execute Live Containment"
+                if status_value == "EXECUTED"
+                else ("Approve SOAR Dry-Run" if approved else "Reject SOAR Proposal")
+            ),
             target=f"soar:{action_id}",
             outcome="SUCCESS",
-            details={"status": status_value, "execution_mode": "dry_run"},
+            details={
+                "status": status_value,
+                "execution_mode": execution_mode,
+                "action_kind": action_kind,
+                "detail": execution_detail,
+            },
         )
         row = connection.execute("SELECT * FROM soar_actions WHERE action_id = ?", (action_id,)).fetchone()
+    realtime_hub.publish("soar_updated", {"action_id": action_id, "status": status_value})
     return _soar_action_from_row(row)
+
+
+@app.get("/api/soar/config", dependencies=[Depends(verify_optional_read_auth)])
+def get_soar_config() -> dict[str, Any]:
+    return get_active_response_status()
 
 
 @app.post("/api/soar/{action_id}/approve", response_model=SoarAction)
@@ -700,6 +795,62 @@ def reject_soar_action(
     user: AuthUserPublic = Depends(require_admin),
 ) -> SoarAction | JSONResponse:
     return _decide_soar_action(action_id, payload, user, approved=False)
+
+
+@app.post("/api/soar/{action_id}/rollback", response_model=SoarAction)
+def rollback_soar_action(
+    action_id: str,
+    payload: SoarDecision = Body(default=SoarDecision()),
+    user: AuthUserPublic = Depends(require_admin),
+) -> SoarAction | JSONResponse:
+    now = utc_now()
+    with database_connection() as connection:
+        existing = connection.execute(
+            "SELECT * FROM soar_actions WHERE action_id = ?",
+            (action_id,),
+        ).fetchone()
+        if existing is None:
+            return error_response(404, "soar_action_not_found", "No SOAR proposal exists with this action_id.")
+        if existing["status"] != "EXECUTED":
+            return error_response(409, "soar_action_not_executed", "Only live executed actions can be rolled back.")
+        if existing["rolled_back_at"]:
+            return error_response(409, "soar_action_already_rolled_back", "This action has already been rolled back.")
+
+        ar = rollback_active_response(
+            action_id=action_id,
+            rollback_payload_json=existing["rollback_payload_json"],
+        )
+        if not ar.ok:
+            record_audit_log(
+                connection,
+                actor=user.username,
+                action="Rollback Active Response Failed",
+                target=f"soar:{action_id}",
+                outcome="FLAGGED",
+                details={"detail": ar.detail},
+            )
+            return error_response(502, "active_response_rollback_failed", ar.detail)
+
+        note = payload.note or "Rolled back via TrailGuard SOC Console"
+        connection.execute(
+            """
+            UPDATE soar_actions
+            SET rolled_back_at = ?, rolled_back_by = ?, execution_detail = ?, review_note = ?, updated_at = ?
+            WHERE action_id = ?
+            """,
+            (now, user.username, ar.detail, note, now, action_id),
+        )
+        record_audit_log(
+            connection,
+            actor=user.username,
+            action="Rollback Live Containment",
+            target=f"soar:{action_id}",
+            outcome="SUCCESS",
+            details={"execution_mode": ar.execution_mode, "detail": ar.detail},
+        )
+        row = connection.execute("SELECT * FROM soar_actions WHERE action_id = ?", (action_id,)).fetchone()
+    realtime_hub.publish("soar_updated", {"action_id": action_id, "rolled_back": True})
+    return _soar_action_from_row(row)
 
 
 @app.get("/api/audit", response_model=list[AuditLogEntry])
@@ -877,6 +1028,17 @@ def persist_telemetry(
                 "tier2_staged": tier_result["tier2_staged_count"],
             },
         )
+    realtime_hub.publish(
+        "telemetry_ingested",
+        {
+            "event_id": event.event_id,
+            "host": telemetry.host,
+            "severity": detection.effective_severity,
+            "alert_created": alert_id is not None,
+            "incident_id": incident_id,
+            "timestamp": event_data["timestamp"],
+        },
+    )
     return event, alert_model, anomaly_score, incident_id
 
 
@@ -1218,4 +1380,19 @@ def execute_benchmark(
                 "adversarial_all_passed": report["adversarial_robustness"]["all_checks_passed"],
             },
         )
+    realtime_hub.publish("benchmark_completed", {"run_id": report["run_id"]})
     return report
+
+
+@app.get("/api/stream", dependencies=[Depends(verify_optional_read_auth)])
+async def stream_live_events() -> StreamingResponse:
+    """Push real-time metadata events via Server-Sent Events (SSE) using Bearer auth headers."""
+    return StreamingResponse(
+        realtime_hub.stream(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache, no-transform",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )

@@ -445,6 +445,20 @@ export interface SoarTierSummary {
 /** Alias preserved for backward compatibility */
 export type InvestigationDossier = ThreatAnalysis;
 
+export interface SoarActiveResponseConfig {
+  mode: 'dry_run' | 'live';
+  wazuh_api_configured: boolean;
+  default_agent_id_set: boolean;
+  verify_ssl: boolean;
+  supported_actions: string[];
+  allowlist_counts: {
+    ips: number;
+    users: number;
+    hosts: number;
+  };
+  allow_private_ip_block: boolean;
+}
+
 export interface ResponseQueueItem {
   id: string;
   action: string;
@@ -455,6 +469,11 @@ export interface ResponseQueueItem {
   risk: 'HIGH' | 'MEDIUM' | 'LOW';
   status: 'PENDING BACKEND SOAR' | 'APPROVED DRY-RUN' | 'EXECUTED' | 'REJECTED';
   executionMode?: string;
+  actionKind?: string | null;
+  executionDetail?: string | null;
+  canRollback?: boolean;
+  rolledBackAt?: string | null;
+  rolledBackBy?: string | null;
   reviewedBy?: string | null;
   reviewNote?: string | null;
   dataOrigin?: DataOrigin;

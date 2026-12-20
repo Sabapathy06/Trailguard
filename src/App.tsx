@@ -21,7 +21,9 @@ import {
   getAuthSession,
   loginUser,
   rejectSoarActionApi,
+  rollbackSoarActionApi,
   setRuntimeApiBaseUrl,
+  subscribeToLiveEvents,
   trainMlModelApi,
   updateAlertStatusApi,
   updateIncidentApi,
@@ -489,24 +491,69 @@ export default function App() {
 
   useEffect(() => {
     if (!autoRefresh) return;
+    let sseConnected = false;
+    let pendingRefresh = false;
+    let flushTimer: number | null = null;
+
+    const triggerInstantSync = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+        return;
+      }
+      if (syncInFlightRef.current) {
+        pendingRefresh = true;
+        return;
+      }
+      if (flushTimer) return;
+      flushTimer = window.setTimeout(() => {
+        flushTimer = null;
+        pendingRefresh = false;
+        void synchronizeFromBackend(false, dashboardTimeRangeRef.current, { background: true }).finally(() => {
+          if (pendingRefresh && !syncInFlightRef.current) {
+            pendingRefresh = false;
+            void synchronizeFromBackend(false, dashboardTimeRangeRef.current, { background: true });
+          }
+        });
+      }, 150);
+    };
+
+    const unsubscribe = subscribeToLiveEvents(
+      () => triggerInstantSync(),
+      (connected) => {
+        sseConnected = connected;
+      }
+    );
+
     const pollIfVisible = () => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
         return;
       }
+      // When SSE is live, only run a gentle 30s reconciliation; otherwise fall back to 10s polling.
       void synchronizeFromBackend(false, dashboardTimeRangeRef.current, { background: true });
     };
-    const intervalId = window.setInterval(pollIfVisible, 10_000);
+
+    let lastPoll = Date.now();
+    const intervalId = window.setInterval(() => {
+      const targetInterval = sseConnected ? 30_000 : 10_000;
+      if (Date.now() - lastPoll >= targetInterval) {
+        lastPoll = Date.now();
+        pollIfVisible();
+      }
+    }, 5_000);
+
     const onVisibilityChange = () => {
       if (document.visibilityState === 'visible') {
+        lastPoll = Date.now();
         pollIfVisible();
       }
     };
     document.addEventListener('visibilitychange', onVisibilityChange);
     return () => {
+      unsubscribe();
+      if (flushTimer) window.clearTimeout(flushTimer);
       window.clearInterval(intervalId);
       document.removeEventListener('visibilitychange', onVisibilityChange);
     };
-  }, [autoRefresh, synchronizeFromBackend]);
+  }, [autoRefresh, synchronizeFromBackend, authSession?.token]);
 
   const handleLoadOlderAlerts = useCallback(async () => {
     if (loadingOlderAlerts) return;
@@ -1074,7 +1121,12 @@ export default function App() {
                   return;
                 }
                 await refreshLiveAuditAndSoar();
-                pushToast(`Recorded dry-run approval for ${id} in FastAPI /api/soar.`, 'primary');
+                pushToast(
+                  res.data?.status === 'EXECUTED'
+                    ? `Live containment executed for ${id} via Wazuh Active Response.`
+                    : `Recorded dry-run approval for ${id} in FastAPI /api/soar.`,
+                  'primary'
+                );
               }}
               onReject={async (id) => {
                 if (systemStatus.connectionState !== 'connected') {
@@ -1093,6 +1145,20 @@ export default function App() {
                 }
                 await refreshLiveAuditAndSoar();
                 pushToast(`SOAR proposal ${id} dismissed in FastAPI.`, 'info');
+              }}
+              onRollback={async (id) => {
+                if (systemStatus.connectionState !== 'connected' || !canMutateBackend) {
+                  pushToast('Admin session required to roll back containment actions.', 'warning');
+                  setAuthModalOpen(true);
+                  return;
+                }
+                const res = await rollbackSoarActionApi(id);
+                if (res.error) {
+                  pushToast(res.error, 'warning');
+                  return;
+                }
+                await refreshLiveAuditAndSoar();
+                pushToast(`Rolled back live containment ${id} via Wazuh Active Response.`, 'info');
               }}
             />
           )}

@@ -336,6 +336,7 @@ class SoarDecision(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     note: str | None = Field(default=None, max_length=500)
+    execute_live: bool = False
 
 
 class SoarAction(BaseModel):
@@ -351,6 +352,11 @@ class SoarAction(BaseModel):
     requested_by: str
     reviewed_by: str | None = None
     review_note: str | None = None
+    action_kind: str | None = None
+    execution_detail: str | None = None
+    can_rollback: bool = False
+    rolled_back_at: datetime | None = None
+    rolled_back_by: str | None = None
     created_at: datetime
     updated_at: datetime
 

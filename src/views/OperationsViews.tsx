@@ -7,12 +7,14 @@ import {
   DataOrigin,
   EndpointCapabilityStatus,
   ResponseQueueItem,
+  SoarActiveResponseConfig,
   SystemStatus,
 } from '../types/soc';
 import {
   buildSystemEndpointStatuses,
   formatDisplayTimestamp,
 } from '../utils/socAnalytics';
+import { fetchSoarConfigApi } from '../services/trailguardApi';
 import { ResilienceBenchmarkPanel } from '../components/ResilienceBenchmarkPanel';
 
 interface ResponseQueueProps {
@@ -24,6 +26,7 @@ interface ResponseQueueProps {
   onOpenAuth?: () => void;
   onApprove: (id: string) => void;
   onReject: (id: string) => void;
+  onRollback?: (id: string) => void;
 }
 
 export const ResponseQueueView: React.FC<ResponseQueueProps> = ({
@@ -35,9 +38,28 @@ export const ResponseQueueView: React.FC<ResponseQueueProps> = ({
   onOpenAuth,
   onApprove,
   onReject,
+  onRollback,
 }) => {
+  const [arConfig, setArConfig] = useState<SoarActiveResponseConfig | null>(null);
   const isBackendConnected = systemStatus.connectionState === 'connected';
   const soarExecutable = isBackendConnected && soarSupported && Boolean(canMutateBackend);
+  const isLiveMode = arConfig?.mode === 'live' && Boolean(arConfig?.wazuh_api_configured);
+
+  useEffect(() => {
+    if (!isBackendConnected || !soarSupported) {
+      setArConfig(null);
+      return;
+    }
+    let active = true;
+    void fetchSoarConfigApi().then((res) => {
+      if (active && res.data) {
+        setArConfig(res.data);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [isBackendConnected, soarSupported]);
 
   return (
     <div className="p-6 flex flex-col gap-5 max-w-[1720px] mx-auto w-full">
@@ -50,13 +72,15 @@ export const ResponseQueueView: React.FC<ResponseQueueProps> = ({
             Response Queue
           </h1>
           <p className="text-[14px] text-text-secondary">
-            Human-in-the-loop containment staging queue (non-destructive dry-run execution persisted in FastAPI /api/soar).
+            Human-in-the-loop containment queue with reversible Wazuh Active Response enforcement and safety allowlists.
           </p>
         </div>
         <span
           className={`px-2.5 py-1 rounded-full font-mono text-[11px] font-semibold uppercase self-start ${
             isBackendConnected && soarSupported && canMutateBackend
-              ? 'bg-status-operational/15 text-status-operational'
+              ? isLiveMode
+                ? 'bg-severity-high/15 text-severity-high'
+                : 'bg-status-operational/15 text-status-operational'
               : isBackendConnected && !soarSupported
                 ? 'bg-severity-critical/15 text-severity-critical'
                 : 'bg-severity-medium/15 text-severity-medium'
@@ -65,12 +89,33 @@ export const ResponseQueueView: React.FC<ResponseQueueProps> = ({
           {isBackendConnected
             ? !soarSupported
               ? 'SOAR Bridge: UNAVAILABLE (404)'
-              : canMutateBackend
-                ? 'SOAR Bridge: LIVE DRY-RUN ACTIVE'
-                : 'SOAR Bridge: SIGN IN REQUIRED'
+              : !canMutateBackend
+                ? 'SOAR Bridge: SIGN IN REQUIRED'
+                : isLiveMode
+                  ? 'Active Response: LIVE WAZUH'
+                  : 'SOAR Bridge: SAFE DRY-RUN'
             : 'SOAR Bridge: UNAVAILABLE'}
         </span>
       </div>
+
+      {isBackendConnected && soarSupported && arConfig && (
+        <div className="p-3.5 rounded-lg bg-surface-card border border-border-subtle/70 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px] font-mono">
+          <div className="text-text-secondary">
+            <span className="text-text-primary font-semibold">
+              Enforcement Mode: {isLiveMode ? 'LIVE (Wazuh Manager API)' : 'DRY-RUN (no host changes)'}
+            </span>
+            {' · '}
+            Wazuh API: {arConfig.wazuh_api_configured ? 'configured' : 'not configured'}
+            {' · '}
+            Safety allowlists: {arConfig.allowlist_counts.ips} IP / {arConfig.allowlist_counts.users} users / {arConfig.allowlist_counts.hosts} hosts
+            {' · '}
+            Private LAN IP block: {arConfig.allow_private_ip_block ? 'allowed' : 'blocked'}
+          </div>
+          <span className="text-text-muted shrink-0">
+            Admin approval + rollback enabled
+          </span>
+        </div>
+      )}
 
       {isBackendConnected && !soarSupported && (
         <div className="p-3.5 rounded-lg bg-surface-card border border-severity-critical/30 flex items-center gap-2.5">
@@ -134,7 +179,14 @@ export const ResponseQueueView: React.FC<ResponseQueueProps> = ({
                     <td className="py-3 px-4 font-mono text-[11px] text-primary font-semibold">
                       {item.id}
                     </td>
-                    <td className="py-3 px-4 text-text-primary font-medium">{item.action}</td>
+                    <td className="py-3 px-4">
+                      <div className="text-text-primary font-medium">{item.action}</div>
+                      {item.executionDetail && (
+                        <div className="font-mono text-[10px] text-text-muted mt-0.5 max-w-[360px] truncate" title={item.executionDetail}>
+                          {item.executionDetail}
+                        </div>
+                      )}
+                    </td>
                     <td className="py-3 px-4 font-mono text-[11px] text-text-secondary">
                       {item.target}
                     </td>
@@ -155,14 +207,16 @@ export const ResponseQueueView: React.FC<ResponseQueueProps> = ({
                     <td className="py-3 px-4 font-mono text-[11px]">
                       <span
                         className={
-                          item.status === 'EXECUTED' || item.status === 'APPROVED DRY-RUN'
-                            ? 'text-status-operational'
-                            : item.status === 'REJECTED'
-                              ? 'text-text-muted'
-                              : 'text-severity-high'
+                          item.rolledBackAt
+                            ? 'text-severity-medium'
+                            : item.status === 'EXECUTED' || item.status === 'APPROVED DRY-RUN'
+                              ? 'text-status-operational'
+                              : item.status === 'REJECTED'
+                                ? 'text-text-muted'
+                                : 'text-severity-high'
                         }
                       >
-                        {item.status}
+                        {item.rolledBackAt ? 'ROLLED BACK' : item.status}
                       </span>
                     </td>
                     <td className="py-3 px-4 text-right whitespace-nowrap">
@@ -173,8 +227,10 @@ export const ResponseQueueView: React.FC<ResponseQueueProps> = ({
                             disabled={!soarExecutable}
                             title={
                               !soarExecutable
-                                ? 'Sign in as Analyst or Admin to approve SOAR dry-run.'
-                                : 'Record dry-run approval in FastAPI SOAR queue'
+                                ? 'Sign in as Admin to approve containment actions.'
+                                : isLiveMode
+                                  ? 'Send reversible active-response command to Wazuh Manager'
+                                  : 'Record dry-run approval in FastAPI SOAR queue'
                             }
                             onClick={() => {
                               if (soarExecutable) onApprove(item.id);
@@ -185,7 +241,7 @@ export const ResponseQueueView: React.FC<ResponseQueueProps> = ({
                                 : 'bg-primary text-on-primary hover:bg-secondary'
                             }`}
                           >
-                            {soarExecutable ? 'Approve (Dry-Run)' : 'Unavailable'}
+                            {soarExecutable ? (isLiveMode ? 'Approve & Execute' : 'Approve (Dry-Run)') : 'Unavailable'}
                           </button>
                           <button
                             type="button"
@@ -207,10 +263,21 @@ export const ResponseQueueView: React.FC<ResponseQueueProps> = ({
                             Dismiss
                           </button>
                         </div>
+                      ) : item.canRollback && onRollback ? (
+                        <button
+                          type="button"
+                          disabled={!soarExecutable}
+                          onClick={() => {
+                            if (soarExecutable) onRollback(item.id);
+                          }}
+                          className="px-2.5 py-1 rounded font-mono text-[11px] font-semibold bg-severity-medium/15 text-severity-medium hover:bg-severity-medium/25 transition-colors disabled:opacity-50"
+                        >
+                          Rollback / Undo
+                        </button>
                       ) : (
                         <span className="font-mono text-[11px] text-text-muted">
-                          {item.reviewedBy ? `${item.reviewedBy} · ` : ''}
-                          {item.timestamp}
+                          {item.rolledBackBy ? `undo:${item.rolledBackBy} · ` : item.reviewedBy ? `${item.reviewedBy} · ` : ''}
+                          {item.rolledBackAt || item.timestamp}
                         </span>
                       )}
                     </td>
