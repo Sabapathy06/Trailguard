@@ -1116,6 +1116,10 @@ export default function App() {
               lastSuccessfulSync={lastSuccessfulSync}
               endpointStatuses={endpointStatuses}
               onRefreshHealth={() => void synchronizeFromBackend(true, dashboardTimeRange)}
+              canMutate={canMutateBackend}
+              onToast={(msg, tone) =>
+                pushToast(msg, tone === 'success' ? 'primary' : tone === 'error' ? 'warning' : (tone ?? 'info'))
+              }
             />
           )}
           {activeSection === 'audit-trail' && (

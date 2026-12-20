@@ -1,10 +1,12 @@
 import {
   Alert,
+  AttackScenario,
   AuditEntry,
   AuthSession,
   AuthStatus,
   AuthUser,
   BackendConnectionState,
+  BenchmarkReport,
   DashboardMetrics,
   DataOrigin,
   Incident,
@@ -13,6 +15,7 @@ import {
   ResponseQueueItem,
   SecurityEvent,
   Severity,
+  SoarTierSummary,
   SystemStatus,
   ThreatAnalysis,
   TimelineStep,
@@ -1389,6 +1392,15 @@ export interface BackendThreatAnalysisPayload extends Partial<ThreatAnalysis> {
     detail?: string;
     color?: 'secondary' | 'high' | 'critical';
   }> | null;
+  evidence_claims?: Array<{
+    statement?: string;
+    evidence_ids?: string[];
+    rejected_evidence_ids?: string[];
+    verified?: boolean;
+  }> | null;
+  prompt_injection_detected?: boolean | null;
+  prompt_injection_signals?: string[] | null;
+  uncertain_flags?: string[] | null;
 }
 
 function parseNarrativeParagraphs(
@@ -1675,6 +1687,23 @@ export function normalizeThreatAnalysisFromApi(
     modelName: modelVersion ?? 'Unavailable',
     modelVersion,
     analysisConfidence,
+    evidenceClaims: Array.isArray(raw.evidence_claims)
+      ? raw.evidence_claims
+          .filter((c) => c && typeof c.statement === 'string')
+          .map((c) => ({
+            statement: String(c.statement ?? ''),
+            evidenceIds: Array.isArray(c.evidence_ids) ? c.evidence_ids.map(String) : [],
+            rejectedEvidenceIds: Array.isArray(c.rejected_evidence_ids)
+              ? c.rejected_evidence_ids.map(String)
+              : [],
+            verified: Boolean(c.verified),
+          }))
+      : [],
+    promptInjectionDetected: Boolean(raw.prompt_injection_detected),
+    promptInjectionSignals: Array.isArray(raw.prompt_injection_signals)
+      ? raw.prompt_injection_signals.map(String)
+      : [],
+    uncertainFlags: Array.isArray(raw.uncertain_flags) ? raw.uncertain_flags.map(String) : [],
     generatedAgo:
       (typeof raw.generatedAgo === 'string' && raw.generatedAgo.trim()) ||
       (typeof raw.analyzed_at === 'string' && raw.analyzed_at.trim()
@@ -2283,4 +2312,130 @@ export async function trainMlModelApi(): Promise<
     statusCode: res.status,
   };
 }
+
+export async function fetchLatestBenchmarkApi(): Promise<
+  ApiResult<{
+    available: boolean;
+    benchmark: BenchmarkReport | null;
+    ml_status?: Record<string, unknown> | null;
+  } | null>
+> {
+  const res = await fetchJsonWithTimeout<{
+    available: boolean;
+    benchmark: BenchmarkReport | null;
+    ml_status?: Record<string, unknown> | null;
+  }>('/api/benchmarks/latest');
+  if (!res.ok) {
+    return {
+      data: null,
+      dataOrigin: 'none',
+      connectionState: res.status !== undefined ? 'connected' : 'disconnected',
+      statusCode: res.status,
+      error: res.error,
+    };
+  }
+  return {
+    data: res.data,
+    dataOrigin: 'backend',
+    connectionState: 'connected',
+    statusCode: res.status,
+  };
+}
+
+export async function runBenchmarkApi(): Promise<ApiResult<BenchmarkReport | null>> {
+  const res = await fetchJsonWithTimeout<BenchmarkReport>(
+    '/api/benchmarks/run',
+    { method: 'POST', body: JSON.stringify({}) },
+    COLD_START_API_TIMEOUT_MS
+  );
+  if (!res.ok) {
+    return {
+      data: null,
+      dataOrigin: 'backend',
+      connectionState: res.status !== undefined ? 'connected' : 'disconnected',
+      statusCode: res.status,
+      error: res.error,
+    };
+  }
+  return {
+    data: res.data,
+    dataOrigin: 'backend',
+    connectionState: 'connected',
+    statusCode: res.status,
+  };
+}
+
+export async function fetchScenariosApi(): Promise<ApiResult<AttackScenario[]>> {
+  const res = await fetchJsonWithTimeout<{ scenarios: AttackScenario[] }>('/api/scenarios');
+  if (!res.ok) {
+    return {
+      data: [],
+      dataOrigin: 'none',
+      connectionState: res.status !== undefined ? 'connected' : 'disconnected',
+      statusCode: res.status,
+      error: res.error,
+    };
+  }
+  return {
+    data: Array.isArray(res.data?.scenarios) ? res.data.scenarios : [],
+    dataOrigin: 'backend',
+    connectionState: 'connected',
+    statusCode: res.status,
+  };
+}
+
+export async function runScenarioApi(scenarioId: string): Promise<
+  ApiResult<{
+    scenario_id: string;
+    events_ingested: number;
+    alerts_created: number;
+    incident_ids: string[];
+  } | null>
+> {
+  const res = await fetchJsonWithTimeout<{
+    scenario_id: string;
+    events_ingested: number;
+    alerts_created: number;
+    incident_ids: string[];
+  }>(
+    '/api/scenarios/run',
+    { method: 'POST', body: JSON.stringify({ scenario_id: scenarioId }) },
+    COLD_START_API_TIMEOUT_MS
+  );
+  if (!res.ok) {
+    return {
+      data: null,
+      dataOrigin: 'backend',
+      connectionState: res.status !== undefined ? 'connected' : 'disconnected',
+      statusCode: res.status,
+      error: res.error,
+    };
+  }
+  return {
+    data: res.data,
+    dataOrigin: 'backend',
+    connectionState: 'connected',
+    statusCode: res.status,
+  };
+}
+
+export async function fetchSoarTiersApi(): Promise<ApiResult<SoarTierSummary | null>> {
+  const res = await fetchJsonWithTimeout<SoarTierSummary>('/api/soar/tiers');
+  if (!res.ok) {
+    return {
+      data: null,
+      dataOrigin: 'none',
+      connectionState: res.status !== undefined ? 'connected' : 'disconnected',
+      statusCode: res.status,
+      error: res.error,
+    };
+  }
+  return {
+    data: res.data,
+    dataOrigin: 'backend',
+    connectionState: 'connected',
+    statusCode: res.status,
+  };
+}
+
 

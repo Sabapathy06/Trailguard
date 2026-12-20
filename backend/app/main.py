@@ -35,6 +35,7 @@ from .models import (
     Alert,
     AlertUpdate,
     EventAnalysis,
+    EvidenceClaim,
     Incident,
     IncidentCreate,
     IncidentDetail,
@@ -50,9 +51,14 @@ from .models import (
     WazuhIngestionResult,
     AuthUserPublic,
 )
+from .security.benchmark import get_latest_benchmark, run_comparison_benchmark
 from .security.correlation import correlate_event, link_or_create_correlated_incident
 from .security.detection_engine import evaluate_detection
-from .security.investigation import HybridThreatInvestigator, ai_provider_status
+from .security.investigation import (
+    HybridThreatInvestigator,
+    ai_provider_status,
+    detect_prompt_injection,
+)
 from .security.normalizer import (
     NormalizationError,
     NormalizedTelemetry,
@@ -60,6 +66,8 @@ from .security.normalizer import (
     normalize_security_event,
     normalize_wazuh_alert,
 )
+from .security.response_tiers import execute_tier1_and_stage_tier2
+from .security.scenarios import build_scenario_events, list_scenarios
 
 
 @asynccontextmanager
@@ -843,16 +851,30 @@ def persist_telemetry(
             correlation,
             alert_id,
         )
+        injection_signals = detect_prompt_injection(
+            [telemetry.description, telemetry.event_type, telemetry.raw_reference]
+        )
+        tier_result = execute_tier1_and_stage_tier2(
+            connection,
+            telemetry,
+            detection,
+            incident_id=incident_id,
+            alert_id=alert_id,
+            prompt_injection_detected=bool(injection_signals),
+        )
         record_audit_log(
             connection,
             actor="ingestion-api",
             action="Ingest Security Event",
             target=f"event:{event.event_id}",
-            outcome="FLAGGED" if alert_id else "SUCCESS",
+            outcome="FLAGGED" if (alert_id or injection_signals) else "SUCCESS",
             details={
                 "source_tool": telemetry.source_tool,
                 "severity": detection.effective_severity,
                 "alert_created": alert_id is not None,
+                "prompt_injection_detected": bool(injection_signals),
+                "tier1_auto_actions": tier_result["tier1_executed_count"],
+                "tier2_staged": tier_result["tier2_staged_count"],
             },
         )
     return event, alert_model, anomaly_score, incident_id
@@ -957,8 +979,10 @@ def analyze_event(event_id: str) -> EventAnalysis | JSONResponse:
                 event_id, input_event_reference, score, severity, model_version,
                 explanation, recommendations_json, analyzed_at, is_ai_generated,
                 ai_provider, provider_status, correlated_event_ids_json,
-                detection_rules_json, mitre_phases_json, analysis_confidence
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                detection_rules_json, mitre_phases_json, analysis_confidence,
+                evidence_claims_json, prompt_injection_detected,
+                prompt_injection_signals_json, uncertain_flags_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(event_id) DO UPDATE SET
                 input_event_reference = excluded.input_event_reference,
                 score = excluded.score,
@@ -973,7 +997,11 @@ def analyze_event(event_id: str) -> EventAnalysis | JSONResponse:
                 correlated_event_ids_json = excluded.correlated_event_ids_json,
                 detection_rules_json = excluded.detection_rules_json,
                 mitre_phases_json = excluded.mitre_phases_json,
-                analysis_confidence = excluded.analysis_confidence
+                analysis_confidence = excluded.analysis_confidence,
+                evidence_claims_json = excluded.evidence_claims_json,
+                prompt_injection_detected = excluded.prompt_injection_detected,
+                prompt_injection_signals_json = excluded.prompt_injection_signals_json,
+                uncertain_flags_json = excluded.uncertain_flags_json
             """,
             (
                 analysis_data["event_id"],
@@ -991,6 +1019,10 @@ def analyze_event(event_id: str) -> EventAnalysis | JSONResponse:
                 json.dumps(analysis_data["detection_rules"]),
                 json.dumps(analysis_data["mitre_phases"]),
                 analysis_data["analysis_confidence"],
+                json.dumps(analysis_data["evidence_claims"]),
+                int(bool(analysis_data["prompt_injection_detected"])),
+                json.dumps(analysis_data["prompt_injection_signals"]),
+                json.dumps(analysis_data["uncertain_flags"]),
             ),
         )
     return analysis
@@ -1008,7 +1040,9 @@ def get_event_analysis(event_id: str) -> EventAnalysis | JSONResponse:
             SELECT event_id, input_event_reference, score, severity, model_version,
                    explanation, recommendations_json, analyzed_at, is_ai_generated,
                    ai_provider, provider_status, correlated_event_ids_json,
-                   detection_rules_json, mitre_phases_json, analysis_confidence
+                   detection_rules_json, mitre_phases_json, analysis_confidence,
+                   evidence_claims_json, prompt_injection_detected,
+                   prompt_injection_signals_json, uncertain_flags_json
             FROM event_analyses
             WHERE event_id = ?
             """,
@@ -1017,6 +1051,7 @@ def get_event_analysis(event_id: str) -> EventAnalysis | JSONResponse:
     if row is None:
         return error_response(404, "analysis_not_found", "No analysis exists for this event_id.")
 
+    raw_claims = json.loads(row["evidence_claims_json"] or "[]")
     return EventAnalysis(
         event_id=row["event_id"],
         input_event_reference=row["input_event_reference"],
@@ -1033,6 +1068,10 @@ def get_event_analysis(event_id: str) -> EventAnalysis | JSONResponse:
         detection_rules=json.loads(row["detection_rules_json"] or "[]"),
         mitre_phases=json.loads(row["mitre_phases_json"] or "[]"),
         analysis_confidence=row["analysis_confidence"],
+        evidence_claims=[EvidenceClaim(**c) for c in raw_claims if isinstance(c, dict)],
+        prompt_injection_detected=bool(row["prompt_injection_detected"]),
+        prompt_injection_signals=json.loads(row["prompt_injection_signals_json"] or "[]"),
+        uncertain_flags=json.loads(row["uncertain_flags_json"] or "[]"),
     )
 
 
@@ -1051,3 +1090,132 @@ def train_ml_model(
             connection,
             include_synthetic_baseline=payload.include_synthetic_baseline,
         )
+
+
+@app.get("/api/soar/tiers", dependencies=[Depends(verify_optional_read_auth)])
+def get_soar_tiers() -> dict[str, Any]:
+    with database_connection() as connection:
+        auto_rows = connection.execute(
+            """
+            SELECT auto_id, event_id, incident_id, alert_id, tier, action_type,
+                   target, detail, status, executed_at
+            FROM auto_response_actions
+            ORDER BY executed_at DESC, auto_id DESC
+            LIMIT 50
+            """
+        ).fetchall()
+        watchlist_rows = connection.execute(
+            """
+            SELECT host, logging_level, watch_status, tags_json, reason, updated_at
+            FROM host_watchlists
+            ORDER BY updated_at DESC
+            LIMIT 50
+            """
+        ).fetchall()
+        tier2_pending = connection.execute(
+            "SELECT COUNT(*) FROM soar_actions WHERE status = 'PENDING'"
+        ).fetchone()[0]
+        tier1_total = connection.execute(
+            "SELECT COUNT(*) FROM auto_response_actions"
+        ).fetchone()[0]
+    return {
+        "tier1_total_executed": int(tier1_total),
+        "tier2_pending_approvals": int(tier2_pending),
+        "recent_tier1_actions": [dict(r) for r in auto_rows],
+        "host_watchlists": [
+            {
+                "host": r["host"],
+                "logging_level": r["logging_level"],
+                "watch_status": r["watch_status"],
+                "tags": json.loads(r["tags_json"] or "[]"),
+                "reason": r["reason"],
+                "updated_at": r["updated_at"],
+            }
+            for r in watchlist_rows
+        ],
+    }
+
+
+@app.get("/api/scenarios", dependencies=[Depends(verify_optional_read_auth)])
+def get_scenarios() -> dict[str, Any]:
+    return {"scenarios": list_scenarios()}
+
+
+@app.post("/api/scenarios/run")
+def run_scenario(
+    payload: dict[str, Any] = Body(...),
+    user: AuthUserPublic = Depends(require_analyst_or_admin),
+) -> dict[str, Any] | JSONResponse:
+    scenario_id = str(payload.get("scenario_id") or "").strip()
+    allowed = {item["id"] for item in list_scenarios()}
+    if scenario_id not in allowed:
+        return error_response(
+            422,
+            "invalid_scenario",
+            f"scenario_id must be one of: {', '.join(sorted(allowed))}",
+        )
+    raw_events = build_scenario_events(scenario_id)
+    ingested_ids: list[str] = []
+    alerts_created = 0
+    incident_ids: set[str] = set()
+    for item in raw_events:
+        clean_payload = {k: v for k, v in item.items() if not k.startswith("expected_")}
+        telemetry = normalize_generic_source_payload(clean_payload)
+        event, alert, _, inc_id = persist_telemetry(telemetry)
+        ingested_ids.append(event.event_id)
+        if alert is not None:
+            alerts_created += 1
+        if inc_id:
+            incident_ids.add(inc_id)
+    with database_connection() as connection:
+        record_audit_log(
+            connection,
+            actor=user.username,
+            action="Replay Attack Scenario",
+            target=f"scenario:{scenario_id}",
+            outcome="SUCCESS",
+            details={
+                "events_ingested": len(ingested_ids),
+                "alerts_created": alerts_created,
+                "incidents_touched": len(incident_ids),
+            },
+        )
+    return {
+        "scenario_id": scenario_id,
+        "events_ingested": len(ingested_ids),
+        "event_ids": ingested_ids,
+        "alerts_created": alerts_created,
+        "incident_ids": sorted(incident_ids),
+    }
+
+
+@app.get("/api/benchmarks/latest", dependencies=[Depends(verify_optional_read_auth)])
+def latest_benchmark() -> dict[str, Any]:
+    with database_connection() as connection:
+        latest = get_latest_benchmark(connection)
+    return {
+        "available": latest is not None,
+        "benchmark": latest,
+        "ml_status": anomaly_manager.get_status(),
+    }
+
+
+@app.post("/api/benchmarks/run")
+def execute_benchmark(
+    user: AuthUserPublic = Depends(require_analyst_or_admin),
+) -> dict[str, Any]:
+    with database_connection() as connection:
+        report = run_comparison_benchmark(connection=connection)
+        record_audit_log(
+            connection,
+            actor=user.username,
+            action="Run Comparison Benchmark",
+            target=f"benchmark:{report['run_id']}",
+            outcome="SUCCESS",
+            details={
+                "total_events": report["total_events"],
+                "alert_reduction_pct": report["trailguard_hybrid"]["alert_reduction_pct"],
+                "adversarial_all_passed": report["adversarial_robustness"]["all_checks_passed"],
+            },
+        )
+    return report

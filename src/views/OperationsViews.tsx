@@ -13,6 +13,7 @@ import {
   buildSystemEndpointStatuses,
   formatDisplayTimestamp,
 } from '../utils/socAnalytics';
+import { ResilienceBenchmarkPanel } from '../components/ResilienceBenchmarkPanel';
 
 interface ResponseQueueProps {
   queue: ResponseQueueItem[];
@@ -381,6 +382,8 @@ interface PerformanceViewProps {
   lastSuccessfulSync?: string | null;
   endpointStatuses?: EndpointCapabilityStatus[];
   onRefreshHealth: () => void;
+  canMutate?: boolean;
+  onToast?: (msg: string, tone?: 'success' | 'info' | 'warning' | 'error') => void;
 }
 
 export const PerformanceView: React.FC<PerformanceViewProps> = ({
@@ -390,6 +393,8 @@ export const PerformanceView: React.FC<PerformanceViewProps> = ({
   lastSuccessfulSync = null,
   endpointStatuses,
   onRefreshHealth,
+  canMutate = false,
+  onToast,
 }) => {
   const isConnected = systemStatus.connectionState === 'connected';
   const resolvedEndpoints =
@@ -611,6 +616,13 @@ export const PerformanceView: React.FC<PerformanceViewProps> = ({
           })}
         </div>
       </div>
+
+      {/* Benchmark Comparison, Adversarial Robustness, Scenario Replay & Tiered Response */}
+      <ResilienceBenchmarkPanel
+        systemStatus={systemStatus}
+        canMutate={canMutate}
+        onToast={onToast}
+      />
     </div>
   );
 };

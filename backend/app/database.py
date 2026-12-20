@@ -88,7 +88,11 @@ CREATE TABLE IF NOT EXISTS event_analyses (
     correlated_event_ids_json TEXT,
     detection_rules_json TEXT,
     mitre_phases_json TEXT,
-    analysis_confidence INTEGER
+    analysis_confidence INTEGER,
+    evidence_claims_json TEXT,
+    prompt_injection_detected INTEGER NOT NULL DEFAULT 0,
+    prompt_injection_signals_json TEXT,
+    uncertain_flags_json TEXT
 );
 
 CREATE TABLE IF NOT EXISTS incident_events (
@@ -177,6 +181,35 @@ CREATE TABLE IF NOT EXISTS incident_history (
     changed_at TEXT NOT NULL,
     change_reason TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS auto_response_actions (
+    auto_id TEXT PRIMARY KEY,
+    event_id TEXT NOT NULL,
+    incident_id TEXT,
+    alert_id TEXT,
+    tier TEXT NOT NULL DEFAULT 'TIER_1_AUTO',
+    action_type TEXT NOT NULL,
+    target TEXT NOT NULL,
+    detail TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'EXECUTED',
+    executed_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS host_watchlists (
+    host TEXT PRIMARY KEY,
+    logging_level TEXT NOT NULL DEFAULT 'NORMAL',
+    watch_status TEXT NOT NULL DEFAULT 'ACTIVE',
+    tags_json TEXT NOT NULL DEFAULT '[]',
+    reason TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS benchmark_runs (
+    run_id TEXT PRIMARY KEY,
+    created_at TEXT NOT NULL,
+    suite_name TEXT NOT NULL,
+    metrics_json TEXT NOT NULL
+);
 """
 
 SCHEMA_INDEXES: tuple[tuple[str, tuple[str, ...], str], ...] = (
@@ -247,6 +280,10 @@ ADDITIVE_MIGRATIONS: list[tuple[str, str, str]] = [
     ("event_analyses", "detection_rules_json", "TEXT"),
     ("event_analyses", "mitre_phases_json", "TEXT"),
     ("event_analyses", "analysis_confidence", "INTEGER"),
+    ("event_analyses", "evidence_claims_json", "TEXT"),
+    ("event_analyses", "prompt_injection_detected", "INTEGER NOT NULL DEFAULT 0"),
+    ("event_analyses", "prompt_injection_signals_json", "TEXT"),
+    ("event_analyses", "uncertain_flags_json", "TEXT"),
 ]
 
 
