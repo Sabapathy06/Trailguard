@@ -1070,7 +1070,7 @@ export const AiInvestigationView: React.FC<AiInvestigationViewProps> = ({
             )}
           </div>
 
-          {/* MITRE ATT&CK Alignment Card */}
+          {/* MITRE ATTACK Alignment Card */}
           <div className="rounded-xl bg-surface-card border border-border-subtle/70 p-5 shadow-sm flex flex-col gap-3">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
@@ -1078,7 +1078,7 @@ export const AiInvestigationView: React.FC<AiInvestigationViewProps> = ({
                   grid_view
                 </span>
                 <h2 className="text-[16px] font-semibold text-text-primary">
-                  MITRE ATT&CK Alignment
+                  MITRE ATTACK Alignment
                 </h2>
               </div>
               <span className="font-mono text-[11px] text-text-muted">v14.1</span>
