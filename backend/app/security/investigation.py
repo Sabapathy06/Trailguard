@@ -48,6 +48,7 @@ class ProviderGenerationResult:
     model: str
     explanation: str | None = None
     recommendations: list[str] = field(default_factory=list)
+    confidence: int | None = None
     error_reason: str | None = None
 
 
@@ -87,8 +88,9 @@ class GeminiProviderAdapter:
             "You are a Tier-2 SOC analyst. Analyze the JSON telemetry strictly based on the fields provided. "
             "Do not invent IPs, processes, or hashes not present in the input. State uncertainties explicitly. "
             "Respond with a valid JSON object containing keys: "
-            "\"explanation\" (concise 2-4 sentence technical triage assessment) and "
-            "\"recommendations\" (array of 2-4 concrete non-destructive analyst next steps).\n\n"
+            "\"explanation\" (concise 2-4 sentence technical triage assessment), "
+            "\"recommendations\" (array of 2-4 concrete non-destructive analyst next steps), and "
+            "\"confidence\" (integer 0-100 reflecting evidence completeness and assessment certainty strictly from the provided fields; lower when key telemetry fields are missing).\n\n"
             f"Telemetry:\n{json.dumps(context)}"
         )
 
@@ -132,12 +134,22 @@ class GeminiProviderAdapter:
                     model=self.model_name,
                     error_reason="Gemini API response omitted required explanation or recommendations JSON keys.",
                 )
+            raw_conf = parsed.get("confidence")
+            parsed_confidence: int | None = None
+            if (
+                isinstance(raw_conf, (int, float))
+                and not isinstance(raw_conf, bool)
+                and raw_conf == raw_conf
+                and raw_conf not in (float("inf"), float("-inf"))
+            ):
+                parsed_confidence = max(0, min(100, int(round(raw_conf))))
             return ProviderGenerationResult(
                 status="completed",
                 provider=f"gemini:{self.model_name}",
                 model=self.model_name,
                 explanation=explanation,
                 recommendations=recs,
+                confidence=parsed_confidence,
             )
         except (httpx.TimeoutException, httpx.HTTPError, json.JSONDecodeError, ValueError, TypeError) as exc:
             # Never include raw exception messages that could embed headers or request objects
@@ -169,6 +181,7 @@ class InvestigationReport:
     ai_provider: str
     provider_status: str       # "connected" | "unconfigured" | "provider_unavailable" | "provider_error"
     analyzed_at: datetime
+    analysis_confidence: int | None = None
 
     def to_event_analysis(self) -> EventAnalysis:
         """Convert to Pavan's FastAPI EventAnalysis contract cleanly without altering EventAnalysis schema."""
@@ -192,6 +205,7 @@ class InvestigationReport:
             correlated_event_ids=self.correlated_event_ids,
             detection_rules=self.detection_rules,
             mitre_phases=self.mitre_phases,
+            analysis_confidence=self.analysis_confidence,
         )
 
 
@@ -324,6 +338,7 @@ class HybridThreatInvestigator:
                     ai_provider=llm_out.provider,
                     provider_status="connected",
                     analyzed_at=now_utc,
+                    analysis_confidence=llm_out.confidence,
                 )
             provider_status = "provider_error"
             investigation_status = "provider_error"

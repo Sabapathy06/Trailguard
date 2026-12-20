@@ -957,8 +957,8 @@ def analyze_event(event_id: str) -> EventAnalysis | JSONResponse:
                 event_id, input_event_reference, score, severity, model_version,
                 explanation, recommendations_json, analyzed_at, is_ai_generated,
                 ai_provider, provider_status, correlated_event_ids_json,
-                detection_rules_json, mitre_phases_json
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                detection_rules_json, mitre_phases_json, analysis_confidence
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(event_id) DO UPDATE SET
                 input_event_reference = excluded.input_event_reference,
                 score = excluded.score,
@@ -972,7 +972,8 @@ def analyze_event(event_id: str) -> EventAnalysis | JSONResponse:
                 provider_status = excluded.provider_status,
                 correlated_event_ids_json = excluded.correlated_event_ids_json,
                 detection_rules_json = excluded.detection_rules_json,
-                mitre_phases_json = excluded.mitre_phases_json
+                mitre_phases_json = excluded.mitre_phases_json,
+                analysis_confidence = excluded.analysis_confidence
             """,
             (
                 analysis_data["event_id"],
@@ -989,6 +990,7 @@ def analyze_event(event_id: str) -> EventAnalysis | JSONResponse:
                 json.dumps(analysis_data["correlated_event_ids"]),
                 json.dumps(analysis_data["detection_rules"]),
                 json.dumps(analysis_data["mitre_phases"]),
+                analysis_data["analysis_confidence"],
             ),
         )
     return analysis
@@ -1006,7 +1008,7 @@ def get_event_analysis(event_id: str) -> EventAnalysis | JSONResponse:
             SELECT event_id, input_event_reference, score, severity, model_version,
                    explanation, recommendations_json, analyzed_at, is_ai_generated,
                    ai_provider, provider_status, correlated_event_ids_json,
-                   detection_rules_json, mitre_phases_json
+                   detection_rules_json, mitre_phases_json, analysis_confidence
             FROM event_analyses
             WHERE event_id = ?
             """,
@@ -1030,6 +1032,7 @@ def get_event_analysis(event_id: str) -> EventAnalysis | JSONResponse:
         correlated_event_ids=json.loads(row["correlated_event_ids_json"] or "[]"),
         detection_rules=json.loads(row["detection_rules_json"] or "[]"),
         mitre_phases=json.loads(row["mitre_phases_json"] or "[]"),
+        analysis_confidence=row["analysis_confidence"],
     )
 
 
