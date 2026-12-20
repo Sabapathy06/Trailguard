@@ -307,6 +307,7 @@ class EventAnalysis(BaseModel):
     correlated_event_ids: list[str] = Field(default_factory=list)
     detection_rules: list[str] = Field(default_factory=list)
     mitre_phases: list[dict[str, Any]] = Field(default_factory=list)
+    analysis_confidence: int | None = Field(default=None, ge=0, le=100)
 
 
 class SoarProposalCreate(BaseModel):

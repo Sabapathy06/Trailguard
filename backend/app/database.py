@@ -87,7 +87,8 @@ CREATE TABLE IF NOT EXISTS event_analyses (
     provider_status TEXT,
     correlated_event_ids_json TEXT,
     detection_rules_json TEXT,
-    mitre_phases_json TEXT
+    mitre_phases_json TEXT,
+    analysis_confidence INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS incident_events (
@@ -245,6 +246,7 @@ ADDITIVE_MIGRATIONS: list[tuple[str, str, str]] = [
     ("event_analyses", "correlated_event_ids_json", "TEXT"),
     ("event_analyses", "detection_rules_json", "TEXT"),
     ("event_analyses", "mitre_phases_json", "TEXT"),
+    ("event_analyses", "analysis_confidence", "INTEGER"),
 ]
 
 
