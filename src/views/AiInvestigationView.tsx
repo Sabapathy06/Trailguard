@@ -413,22 +413,25 @@ export const AiInvestigationView: React.FC<AiInvestigationViewProps> = ({
           <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-full bg-surface-card text-text-secondary border border-border-subtle/50">
             <span className="material-symbols-outlined text-[14px] text-secondary">insights</span>
             <span className="font-mono text-[11px]">
-              {!baseDossier.isAiGenerated &&
-              baseDossier.analysisConfidence === null &&
-              baseDossier.dataOrigin === 'backend' &&
-              baseDossier.analysisState === 'completed' ? (
+              {baseDossier.analysisConfidence !== null ? (
+                <>
+                  AI CONFIDENCE:{' '}
+                  <span className="text-secondary font-semibold tabular-nums">
+                    {baseDossier.analysisConfidence}%
+                  </span>
+                </>
+              ) : baseDossier.dataOrigin === 'backend' &&
+                baseDossier.analysisState === 'completed' ? (
                 <>
                   SYNTHESIS:{' '}
-                  <span className="text-secondary font-semibold">LOCAL HYBRID</span>
+                  <span className="text-secondary font-semibold">
+                    {baseDossier.isAiGenerated ? 'GEMINI · UNCALIBRATED' : 'LOCAL HYBRID'}
+                  </span>
                 </>
               ) : (
                 <>
                   AI CONFIDENCE:{' '}
-                  <span className="text-secondary font-semibold tabular-nums">
-                    {baseDossier.analysisConfidence !== null
-                      ? `${baseDossier.analysisConfidence}%`
-                      : 'Unavailable'}
-                  </span>
+                  <span className="text-secondary font-semibold tabular-nums">Unavailable</span>
                 </>
               )}
             </span>
