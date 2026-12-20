@@ -15,6 +15,7 @@ import {
   ResponseQueueItem,
   SecurityEvent,
   Severity,
+  SoarActiveResponseConfig,
   SoarTierSummary,
   SystemStatus,
   ThreatAnalysis,
@@ -311,11 +312,22 @@ export async function checkHealth(): Promise<SystemStatus> {
   const serviceName = res.data?.service_name || 'TrailGuard API';
   const lastUpdated = res.data?.last_updated || isoTimestamp;
   const dbStatus = res.data?.database || 'connected';
-  const mlInfo = res.data?.ml;
-  const aiInfo = res.data?.ai;
+  let mlInfo = res.data?.ml;
+  let aiInfo = res.data?.ai;
   const authInfo = res.data?.auth;
   const currentSession = getAuthSession();
   const hasSession = Boolean(currentSession?.token);
+
+  if (!mlInfo || !aiInfo) {
+    const mlRes = await fetchJsonWithTimeout<{
+      ml?: SystemStatus['ml'];
+      ai?: SystemStatus['ai'];
+    }>('/api/ml/status');
+    if (mlRes.ok) {
+      mlInfo = mlInfo ?? mlRes.data?.ml;
+      aiInfo = aiInfo ?? mlRes.data?.ai;
+    }
+  }
 
   const mlDetail = mlInfo
     ? `${mlInfo.model_version}${mlInfo.is_provisional ? ' (provisional baseline)' : ` (${mlInfo.training_samples} samples)`} · AI: ${aiInfo?.configured ? aiInfo.model : 'local synthesis (GEMINI_API_KEY unset)'}`
@@ -2111,6 +2123,11 @@ interface BackendSoarRow {
   reviewed_by?: string | null;
   review_note?: string | null;
   execution_mode?: string;
+  action_kind?: string | null;
+  execution_detail?: string | null;
+  can_rollback?: boolean;
+  rolled_back_at?: string | null;
+  rolled_back_by?: string | null;
   risk: 'HIGH' | 'MEDIUM' | 'LOW';
   status: 'PENDING' | 'APPROVED_DRY_RUN' | 'EXECUTED' | 'REJECTED';
   created_at: string;
@@ -2133,6 +2150,11 @@ function normalizeSoarItem(row: BackendSoarRow): ResponseQueueItem {
     risk: row.risk,
     status: statusMap[row.status] ?? 'PENDING BACKEND SOAR',
     executionMode: row.execution_mode ?? 'dry_run',
+    actionKind: row.action_kind ?? null,
+    executionDetail: row.execution_detail ?? null,
+    canRollback: Boolean(row.can_rollback),
+    rolledBackAt: row.rolled_back_at ? formatDisplayTimestamp(row.rolled_back_at) : null,
+    rolledBackBy: row.rolled_back_by ?? null,
     reviewedBy: row.reviewed_by ?? null,
     reviewNote: row.review_note ?? null,
     dataOrigin: 'backend',
@@ -2224,6 +2246,53 @@ export async function rejectSoarActionApi(
     {
       method: 'POST',
       body: JSON.stringify({ note: note ?? 'Rejected via TrailGuard SOC Console' }),
+    }
+  );
+  if (!res.ok) {
+    return {
+      data: null,
+      dataOrigin: 'backend',
+      connectionState: res.status !== undefined ? 'connected' : 'disconnected',
+      statusCode: res.status,
+      error: res.error,
+    };
+  }
+  return {
+    data: normalizeSoarItem(res.data),
+    dataOrigin: 'backend',
+    connectionState: 'connected',
+    statusCode: res.status,
+  };
+}
+
+export async function fetchSoarConfigApi(): Promise<ApiResult<SoarActiveResponseConfig | null>> {
+  const res = await fetchJsonWithTimeout<SoarActiveResponseConfig>('/api/soar/config');
+  if (!res.ok) {
+    return {
+      data: null,
+      dataOrigin: 'none',
+      connectionState: res.status !== undefined ? 'connected' : 'disconnected',
+      statusCode: res.status,
+      error: res.error,
+    };
+  }
+  return {
+    data: res.data,
+    dataOrigin: 'backend',
+    connectionState: 'connected',
+    statusCode: res.status,
+  };
+}
+
+export async function rollbackSoarActionApi(
+  actionId: string,
+  note?: string
+): Promise<ApiResult<ResponseQueueItem | null>> {
+  const res = await fetchJsonWithTimeout<BackendSoarRow>(
+    `/api/soar/${encodeURIComponent(actionId)}/rollback`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ note: note ?? 'Rolled back via TrailGuard SOC Console' }),
     }
   );
   if (!res.ok) {
@@ -2437,5 +2506,105 @@ export async function fetchSoarTiersApi(): Promise<ApiResult<SoarTierSummary | n
     statusCode: res.status,
   };
 }
+
+export interface LiveStreamMessage {
+  type: string;
+  data?: Record<string, unknown>;
+}
+
+/**
+ * Subscribe to FastAPI GET /api/stream (SSE) using fetch + Authorization Bearer header
+ * so session tokens are never leaked in query strings. Falls back gracefully if unsupported (404/401).
+ */
+export function subscribeToLiveEvents(
+  onEvent: (msg: LiveStreamMessage) => void,
+  onStatusChange?: (connected: boolean) => void
+): () => void {
+  const baseUrl = getApiBaseUrl();
+  if (!baseUrl) {
+    onStatusChange?.(false);
+    return () => {};
+  }
+
+  let closed = false;
+  let controller: AbortController | null = null;
+  let retryTimer: ReturnType<typeof setTimeout> | null = null;
+  let retryDelayMs = 2000;
+
+  const connect = async () => {
+    if (closed) return;
+    controller = new AbortController();
+    const headers: Record<string, string> = { Accept: 'text/event-stream' };
+    const session = getAuthSession();
+    if (session?.token) {
+      headers.Authorization = `Bearer ${session.token}`;
+    }
+
+    try {
+      const response = await fetch(`${baseUrl}/api/stream`, {
+        method: 'GET',
+        headers,
+        signal: controller.signal,
+        cache: 'no-store',
+      });
+      if (response.status === 404 || response.status === 401 || response.status === 403) {
+        // Endpoint unavailable or unauthenticated; let fallback polling handle updates cleanly.
+        onStatusChange?.(false);
+        return;
+      }
+      if (!response.ok || !response.body) {
+        throw new Error(`HTTP ${response.status}`);
+      }
+
+      onStatusChange?.(true);
+      retryDelayMs = 2000;
+
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+
+      while (!closed) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const chunks = buffer.split('\n\n');
+        buffer = chunks.pop() ?? '';
+        for (const chunk of chunks) {
+          for (const line of chunk.split('\n')) {
+            if (!line.startsWith('data:')) continue;
+            const jsonText = line.slice(5).trim();
+            if (!jsonText) continue;
+            try {
+              const parsed = JSON.parse(jsonText) as LiveStreamMessage;
+              if (parsed && typeof parsed.type === 'string') {
+                onEvent(parsed);
+              }
+            } catch {
+              // Ignore malformed heartbeat/data chunks safely
+            }
+          }
+        }
+      }
+    } catch {
+      if (closed) return;
+    }
+
+    onStatusChange?.(false);
+    if (!closed) {
+      retryTimer = setTimeout(() => void connect(), retryDelayMs);
+      retryDelayMs = Math.min(retryDelayMs * 2, 15000);
+    }
+  };
+
+  void connect();
+
+  return () => {
+    closed = true;
+    onStatusChange?.(false);
+    if (retryTimer) clearTimeout(retryTimer);
+    if (controller) controller.abort();
+  };
+}
+
 
 

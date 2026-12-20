@@ -134,6 +134,11 @@ CREATE TABLE IF NOT EXISTS soar_actions (
     requested_by TEXT NOT NULL,
     reviewed_by TEXT,
     review_note TEXT,
+    action_kind TEXT,
+    execution_detail TEXT,
+    rollback_payload_json TEXT,
+    rolled_back_at TEXT,
+    rolled_back_by TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -284,6 +289,11 @@ ADDITIVE_MIGRATIONS: list[tuple[str, str, str]] = [
     ("event_analyses", "prompt_injection_detected", "INTEGER NOT NULL DEFAULT 0"),
     ("event_analyses", "prompt_injection_signals_json", "TEXT"),
     ("event_analyses", "uncertain_flags_json", "TEXT"),
+    ("soar_actions", "action_kind", "TEXT"),
+    ("soar_actions", "execution_detail", "TEXT"),
+    ("soar_actions", "rollback_payload_json", "TEXT"),
+    ("soar_actions", "rolled_back_at", "TEXT"),
+    ("soar_actions", "rolled_back_by", "TEXT"),
 ]
 
 
