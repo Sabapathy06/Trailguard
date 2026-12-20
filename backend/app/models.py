@@ -292,6 +292,13 @@ class WazuhIngestionResult(BaseModel):
     anomaly_score: int | None = None
 
 
+class EvidenceClaim(BaseModel):
+    statement: str
+    evidence_ids: list[str] = Field(default_factory=list)
+    rejected_evidence_ids: list[str] = Field(default_factory=list)
+    verified: bool = False
+
+
 class EventAnalysis(BaseModel):
     event_id: str
     input_event_reference: str
@@ -308,6 +315,10 @@ class EventAnalysis(BaseModel):
     detection_rules: list[str] = Field(default_factory=list)
     mitre_phases: list[dict[str, Any]] = Field(default_factory=list)
     analysis_confidence: int | None = Field(default=None, ge=0, le=100)
+    evidence_claims: list[EvidenceClaim] = Field(default_factory=list)
+    prompt_injection_detected: bool = False
+    prompt_injection_signals: list[str] = Field(default_factory=list)
+    uncertain_flags: list[str] = Field(default_factory=list)
 
 
 class SoarProposalCreate(BaseModel):

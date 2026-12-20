@@ -834,6 +834,92 @@ export const AiInvestigationView: React.FC<AiInvestigationViewProps> = ({
                 </div>
               )}
 
+              {/* Prompt-Injection Quarantine Guard */}
+              {baseDossier.promptInjectionDetected && (
+                <div className="p-3 rounded-lg bg-severity-critical/10 border border-severity-critical/40 flex items-start gap-2.5">
+                  <span className="material-symbols-outlined text-severity-critical text-[18px] shrink-0 mt-0.5">
+                    shield_with_heart
+                  </span>
+                  <div className="flex flex-col gap-0.5">
+                    <span className="font-mono text-[11px] font-semibold text-severity-critical uppercase">
+                      Prompt-Injection Text Quarantined
+                    </span>
+                    <span className="text-[12px] text-text-secondary">
+                      Untrusted log text contained embedded instructions (
+                      {(baseDossier.promptInjectionSignals ?? []).join(', ') || 'override_signal'}
+                      ). Directives were blocked and never allowed to alter severity or actions.
+                    </span>
+                  </div>
+                </div>
+              )}
+
+              {/* Uncertainty / Missing-Data Flags */}
+              {baseDossier.uncertainFlags && baseDossier.uncertainFlags.length > 0 && (
+                <div className="flex flex-col gap-1.5">
+                  <span className="font-mono text-[10px] font-semibold text-text-muted uppercase">
+                    Uncertainty &amp; Missing-Data Flags
+                  </span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {baseDossier.uncertainFlags.map((flag) => (
+                      <span
+                        key={flag}
+                        className="px-2 py-0.5 rounded bg-severity-medium/15 text-severity-medium font-mono text-[10px] font-semibold"
+                      >
+                        {flag.replace(/_/g, ' ')}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Verified Per-Statement Evidence Claims */}
+              {baseDossier.evidenceClaims && baseDossier.evidenceClaims.length > 0 && (
+                <div className="flex flex-col gap-1.5">
+                  <span className="font-mono text-[10px] font-semibold text-text-muted uppercase">
+                    Evidence-Cited Claims
+                  </span>
+                  <div className="flex flex-col gap-2">
+                    {baseDossier.evidenceClaims.map((claim, idx) => (
+                      <div
+                        key={idx}
+                        className="p-2.5 rounded-lg bg-surface-container-low border border-border-subtle/40 flex flex-col gap-1.5"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <span className="text-[12px] text-text-primary">{claim.statement}</span>
+                          <span
+                            className={`px-1.5 py-0.5 rounded font-mono text-[10px] font-semibold shrink-0 ${
+                              claim.verified
+                                ? 'bg-status-operational/15 text-status-operational'
+                                : 'bg-severity-high/15 text-severity-high'
+                            }`}
+                          >
+                            {claim.verified ? 'VERIFIED' : 'CHECK CITATION'}
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap gap-1.5 font-mono text-[10px]">
+                          {claim.evidenceIds.map((eid) => (
+                            <span
+                              key={eid}
+                              className="px-1.5 py-0.5 rounded bg-surface-container text-secondary"
+                            >
+                              {eid}
+                            </span>
+                          ))}
+                          {claim.rejectedEvidenceIds.map((rid) => (
+                            <span
+                              key={rid}
+                              className="px-1.5 py-0.5 rounded bg-severity-critical/15 text-severity-critical line-through"
+                            >
+                              rejected: {rid}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               {/* Recommended Next Steps (rendered only when provided) */}
               <div className="flex flex-col gap-1.5">
                 <span className="font-mono text-[10px] font-semibold text-text-muted uppercase">

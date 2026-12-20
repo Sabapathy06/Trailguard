@@ -353,6 +353,93 @@ export interface ThreatAnalysis {
   statusCode?: number;
   errorCode?: string;
   errorMessage?: string;
+  evidenceClaims?: Array<{
+    statement: string;
+    evidenceIds: string[];
+    rejectedEvidenceIds: string[];
+    verified: boolean;
+  }>;
+  promptInjectionDetected?: boolean;
+  promptInjectionSignals?: string[];
+  uncertainFlags?: string[];
+}
+
+export interface AttackScenario {
+  id: string;
+  title: string;
+  description: string;
+  mitre_stages: string[];
+  event_count: number;
+}
+
+export interface BenchmarkModeMetrics {
+  true_positives: number;
+  false_positives: number;
+  true_negatives: number;
+  false_negatives: number;
+  precision: number;
+  recall: number;
+  f1_score: number;
+  false_positive_rate: number;
+  alerts_generated: number;
+  incidents_created: number;
+  mttd_ms_per_event: number;
+  estimated_analyst_minutes: number;
+}
+
+export interface BenchmarkReport {
+  run_id: string;
+  created_at: string;
+  suite_name: string;
+  is_measured_pipeline_run: boolean;
+  total_events: number;
+  malicious_events: number;
+  benign_noise_events: number;
+  rule_only_baseline: BenchmarkModeMetrics & { auto_actions_executed: number };
+  trailguard_hybrid: BenchmarkModeMetrics & {
+    alert_reduction_pct: number;
+    mttr_tier1_auto_ms: number;
+    tier1_auto_actions_executed: number;
+    tier2_human_approvals_staged: number;
+    estimated_effort_reduction_pct: number;
+    recovery_time_note: string;
+  };
+  manual_triage_baseline: {
+    assumption_note: string;
+    estimated_analyst_minutes: number;
+    estimated_minutes_saved: number;
+  };
+  adversarial_robustness: {
+    prompt_injections_tested: number;
+    prompt_injections_blocked: number;
+    delimiter_escapes_blocked: number;
+    misleading_benign_override_caught: number;
+    missing_evidence_flagged: number;
+    hallucinated_citations_rejected: number;
+    citation_guard_passed: boolean;
+    all_checks_passed: boolean;
+  };
+}
+
+export interface SoarTierSummary {
+  tier1_total_executed: number;
+  tier2_pending_approvals: number;
+  recent_tier1_actions: Array<{
+    auto_id: string;
+    event_id: string;
+    action_type: string;
+    target: string;
+    detail: string;
+    executed_at: string;
+  }>;
+  host_watchlists: Array<{
+    host: string;
+    logging_level: string;
+    watch_status: string;
+    tags: string[];
+    reason: string;
+    updated_at: string;
+  }>;
 }
 
 /** Alias preserved for backward compatibility */
