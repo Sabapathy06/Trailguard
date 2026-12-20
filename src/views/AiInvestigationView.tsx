@@ -1114,7 +1114,7 @@ export const AiInvestigationView: React.FC<AiInvestigationViewProps> = ({
               </div>
             ) : (
               <div className="p-3 rounded-lg bg-surface-container-low font-mono text-[11px] text-text-muted">
-                No MITRE ATT&CK techniques mapped by backend for this event.
+                No MITRE ATTACK techniques mapped by backend for this event.
               </div>
             )}
           </div>
