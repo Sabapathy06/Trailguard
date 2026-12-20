@@ -212,6 +212,40 @@ DETECTION_RULES: tuple[DetectionRule, ...] = (
             "Validate whether reconnaissance originated from an authorized vulnerability scanner.",
         ),
     ),
+    DetectionRule(
+        rule_id="RULE-TG-009",
+        title="External USB or Removable Device Connected",
+        mitre_id="T1092",
+        mitre_tactic="Command and Control",
+        mitre_technique="Communication Through Removable Media",
+        severity="high",
+        weight=0.72,
+        pattern=re.compile(
+            r"(\b60227\b|new external device was recognized|external (?:usb|storage )?device.{0,24}(?:recognized|connected|inserted))",
+            re.IGNORECASE,
+        ),
+        recommendations=(
+            "Verify the device manufacturer, model, and deviceId against authorized workstation peripherals.",
+            "Confirm with the host owner that plugging in the removable device was intentional.",
+        ),
+    ),
+    DetectionRule(
+        rule_id="RULE-TG-010",
+        title="External USB Storage Device Removed",
+        mitre_id="T1092",
+        mitre_tactic="Command and Control",
+        mitre_technique="Communication Through Removable Media",
+        severity="medium",
+        weight=0.58,
+        pattern=re.compile(
+            r"(\b100603\b|external (?:usb )?(?:storage )?device.{0,24}(?:removed|disconnected|unplugged))",
+            re.IGNORECASE,
+        ),
+        recommendations=(
+            "Correlate this removal with its preceding device insertion event and check for unexpected large file transfers.",
+            "Confirm with the host owner that removing the external storage device was authorized.",
+        ),
+    ),
 )
 
 SEVERITY_ORDER = {"low": 1, "medium": 2, "high": 3, "critical": 4}
