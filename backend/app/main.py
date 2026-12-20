@@ -1303,7 +1303,7 @@ def get_scenarios() -> dict[str, Any]:
     return {"scenarios": list_scenarios()}
 
 
-@app.post("/api/scenarios/run")
+@app.post("/api/scenarios/run", response_model=None)
 def run_scenario(
     payload: dict[str, Any] = Body(...),
     user: AuthUserPublic = Depends(require_analyst_or_admin),
