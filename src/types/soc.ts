@@ -498,6 +498,43 @@ export interface SoarActiveResponseConfig {
   allow_private_ip_block: boolean;
 }
 
+export interface AgentHealthStatus {
+  host: string;
+  agent_id: string | null;
+  overall_status: 'online' | 'degraded' | 'offline';
+  wazuh_status: string;
+  suricata_status: string;
+  forwarder_status: string;
+  wifi_ip: string | null;
+  os_version: string | null;
+  last_seen_at: string;
+  seconds_since_heartbeat: number;
+  expected_interval_seconds: number;
+  alerted_offline: boolean;
+}
+
+export interface FileCaptureRecord {
+  capture_id: string;
+  host: string;
+  file_name: string;
+  file_path: string;
+  extension: string;
+  size_bytes: number;
+  sha256: string;
+  magic_header: string | null;
+  detected_type: string;
+  entropy: number;
+  risk_score: number;
+  verdict: 'clean' | 'suspicious' | 'malicious';
+  findings: string[];
+  quarantined: boolean;
+  quarantine_path: string | null;
+  captured_by: string | null;
+  captured_at: string;
+  event_id: string | null;
+  alert_id: string | null;
+}
+
 export interface ResponseQueueItem {
   id: string;
   action: string;

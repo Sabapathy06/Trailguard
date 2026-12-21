@@ -26,7 +26,7 @@ def post_telemetry(api_url: str, token: str, payload: dict) -> tuple[int, str]:
         method="POST",
         headers={
             "Content-Type": "application/json",
-            "X-TrailGuard-Ingest-Token": token,
+            "X-Ingest-Token": token,
         },
     )
     with urllib.request.urlopen(req, timeout=15) as resp:

@@ -1,0 +1,27 @@
+<!--
+  TrailGuard Reversible Active Response command definitions for Wazuh Manager
+  Add these inside <ossec_config> in:
+    C:\wazuh-local\wazuh-docker\single-node\config\wazuh_cluster\wazuh_manager.conf
+  AND copy the matching .ps1 scripts to every Windows endpoint under:
+    C:\Program Files (x86)\ossec-agent\active-response\bin\
+  Then restart Wazuh Manager:
+    docker exec single-node-wazuh.manager-1 /var/ossec/bin/wazuh-control restart
+-->
+
+  <command>
+    <name>trailguard-block-ip</name>
+    <executable>trailguard-block-ip.ps1</executable>
+    <timeout_allowed>yes</timeout_allowed>
+  </command>
+
+  <command>
+    <name>trailguard-disable-user</name>
+    <executable>trailguard-disable-user.ps1</executable>
+    <timeout_allowed>yes</timeout_allowed>
+  </command>
+
+  <command>
+    <name>trailguard-isolate-host</name>
+    <executable>trailguard-isolate-host.ps1</executable>
+    <timeout_allowed>yes</timeout_allowed>
+  </command>

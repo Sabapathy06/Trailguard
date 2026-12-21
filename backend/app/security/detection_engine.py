@@ -246,6 +246,40 @@ DETECTION_RULES: tuple[DetectionRule, ...] = (
             "Confirm with the host owner that removing the external storage device was authorized.",
         ),
     ),
+    DetectionRule(
+        rule_id="RULE-TG-011",
+        title="Sensor or Log Tampering Detected",
+        mitre_id="T1562.001",
+        mitre_tactic="Defense Evasion",
+        mitre_technique="Impair Defenses: Disable or Modify Tools",
+        severity="critical",
+        weight=0.95,
+        pattern=re.compile(
+            r"(\b1102\b|\b10062[0-9]\b|audit log was cleared|wevtutil\s+cl|clear-eventlog|stop-service\s+.*wazuh|wazuhsvc.{0,24}(?:stopped|disabled|terminated|tampered)|sysmon(?:64)?.{0,24}(?:stopped|disabled|unloaded|deleted)|suricata.{0,24}(?:stopped|killed|terminated|tampered)|ossec\.conf.{0,24}(?:modified|deleted|tampered)|agent heartbeat lost|anti[- ]tamper)",
+            re.IGNORECASE,
+        ),
+        recommendations=(
+            "Verify immediately whether an authorized administrator restarted security monitoring or maintenance occurred.",
+            "Inspect endpoint process history, restore stopped Wazuh/Sysmon/Suricata services, and preserve intact log copies.",
+        ),
+    ),
+    DetectionRule(
+        rule_id="RULE-TG-012",
+        title="Restricted Folder File Added & Analyzed",
+        mitre_id="T1005",
+        mitre_tactic="Collection",
+        mitre_technique="Data from Local System",
+        severity="high",
+        weight=0.82,
+        pattern=re.compile(
+            r"(restricted[- ]?zone|restricted folder|file capture|disguised with extension|double extension disguise|quarantined|file_capture_analysis)",
+            re.IGNORECASE,
+        ),
+        recommendations=(
+            "Review the file SHA-256 hash, detected file type mismatch, and static risk findings before opening the file.",
+            "Confirm with the host owner whether placing this file inside the restricted folder was authorized.",
+        ),
+    ),
 )
 
 SEVERITY_ORDER = {"low": 1, "medium": 2, "high": 3, "critical": 4}

@@ -415,3 +415,99 @@ class MlTrainRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     include_synthetic_baseline: bool = False
+
+
+ComponentStatus = Literal["running", "stopped", "disabled", "tampered", "unknown", "not_installed"]
+
+
+class AgentHeartbeatRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    host: str = Field(min_length=1, max_length=128)
+    agent_id: str | None = Field(default=None, max_length=32)
+    wazuh_status: ComponentStatus = "unknown"
+    suricata_status: ComponentStatus = "unknown"
+    forwarder_status: ComponentStatus = "unknown"
+    wifi_ip: str | None = Field(default=None, max_length=64)
+    os_version: str | None = Field(default=None, max_length=128)
+    expected_interval_seconds: int = Field(default=60, ge=15, le=3600)
+    tamper_event: str | None = Field(default=None, max_length=500)
+
+    @field_validator("host")
+    @classmethod
+    def validate_host(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("host must not be blank")
+        return cleaned
+
+
+class AgentHealthStatus(BaseModel):
+    host: str
+    agent_id: str | None = None
+    overall_status: Literal["online", "degraded", "offline"]
+    wazuh_status: str
+    suricata_status: str
+    forwarder_status: str
+    wifi_ip: str | None = None
+    os_version: str | None = None
+    last_seen_at: str
+    seconds_since_heartbeat: int
+    expected_interval_seconds: int
+    alerted_offline: bool
+
+
+class FileCaptureRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    host: str = Field(min_length=1, max_length=128)
+    file_name: str = Field(min_length=1, max_length=255)
+    file_path: str = Field(min_length=1, max_length=1024)
+    size_bytes: int = Field(ge=0, le=50_000_000_000)
+    sha256: str = Field(min_length=64, max_length=64)
+    magic_header: str | None = Field(default=None, max_length=64)
+    entropy: float = Field(default=0.0, ge=0.0, le=8.0)
+    content_preview: str | None = Field(default=None, max_length=32000)
+    quarantined: bool = False
+    quarantine_path: str | None = Field(default=None, max_length=1024)
+    captured_by: str | None = Field(default=None, max_length=128)
+
+    @field_validator("sha256")
+    @classmethod
+    def validate_sha256(cls, value: str) -> str:
+        cleaned = value.strip().lower()
+        if not all(ch in "0123456789abcdef" for ch in cleaned):
+            raise ValueError("sha256 must be a valid 64-character hex digest")
+        return cleaned
+
+    @field_validator("host", "file_name", "file_path")
+    @classmethod
+    def reject_blank(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("must not be blank")
+        return cleaned
+
+
+class FileCaptureRecord(BaseModel):
+    capture_id: str
+    host: str
+    file_name: str
+    file_path: str
+    extension: str
+    size_bytes: int
+    sha256: str
+    magic_header: str | None = None
+    detected_type: str
+    entropy: float
+    risk_score: int
+    verdict: Literal["clean", "suspicious", "malicious"]
+    findings: list[str]
+    quarantined: bool
+    quarantine_path: str | None = None
+    captured_by: str | None = None
+    captured_at: str
+    event_id: str | None = None
+    alert_id: str | None = None
+
+
