@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AuthModal } from './components/AuthModal';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { OnboardingTour } from './components/OnboardingTour';
 import { Sidebar } from './components/Sidebar';
 import { TopHeader } from './components/TopHeader';
@@ -251,6 +252,15 @@ export default function App() {
     },
     []
   );
+
+  const clearPrivilegedSessionState = useCallback(() => {
+    clearAuthSession();
+    setAuthSession(null);
+    setResponseQueue([]);
+    setAuditLog([]);
+    setAuditOk(null);
+    setAuditError(null);
+  }, []);
 
   const synchronizeFromBackend = useCallback(
     async (
@@ -589,8 +599,7 @@ export default function App() {
           setStreamState(nextState);
         },
         onUnauthorized: () => {
-          clearAuthSession();
-          setAuthSession(null);
+          clearPrivilegedSessionState();
           pushToast('Session expired while connecting to live stream — please sign in again.', 'warning');
         },
         onForbidden: () => {
@@ -629,7 +638,7 @@ export default function App() {
       window.clearInterval(intervalId);
       document.removeEventListener('visibilitychange', onVisibilityChange);
     };
-  }, [autoRefresh, synchronizeFromBackend, authSession?.token, apiBaseUrl, pushToast]);
+  }, [autoRefresh, synchronizeFromBackend, authSession?.token, apiBaseUrl, pushToast, clearPrivilegedSessionState]);
 
   const handleLoadOlderAlerts = useCallback(async () => {
     if (loadingOlderAlerts) return;
@@ -1019,6 +1028,12 @@ export default function App() {
         />
 
         <main className="relative pt-16 bg-surface-container-lowest min-h-screen">
+          <ErrorBoundary
+            key={activeSection}
+            scope="route"
+            routeLabel={activeSection.replace(/-/g, ' ')}
+            onReturnToDashboard={() => setActiveSection('dashboard')}
+          >
           {activeSection === 'dashboard' && (
             <DashboardView
               alerts={alerts}
@@ -1331,6 +1346,7 @@ export default function App() {
               onToast={pushToast}
             />
           )}
+          </ErrorBoundary>
         </main>
       </div>
 
@@ -1361,8 +1377,7 @@ export default function App() {
           return null;
         }}
         onLogout={() => {
-          clearAuthSession();
-          setAuthSession(null);
+          clearPrivilegedSessionState();
           pushToast('Signed out from active operator session.', 'info');
           void synchronizeFromBackend(false, dashboardTimeRange);
         }}

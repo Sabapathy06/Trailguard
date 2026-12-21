@@ -7,6 +7,9 @@ export interface MockApiOptions {
   sseStatus?: 200 | 401 | 403 | 404 | 405;
   aiStatus?: 200 | 503;
   authMeStatus?: 200 | 401;
+  loginFail?: boolean;
+  alertsFailOnce?: boolean;
+  approveFailStatus?: 403 | 500;
   emptyData?: boolean;
 }
 
@@ -192,8 +195,11 @@ export async function installMockFastApi(page: Page, options: MockApiOptions = {
   const aiStatus = options.aiStatus ?? 200;
   const authMeStatus = options.authMeStatus ?? 200;
   const alerts = options.emptyData ? [] : [...MOCK_ALERTS];
-  const incidents = options.emptyData ? [] : structuredClone(MOCK_INCIDENTS);
+  const incidents: Array<Partial<(typeof MOCK_INCIDENTS)[number]> & { incident_id: string; notes: Array<{ id: string; author: string; content: string; created_at: string }>; timeline: Array<{ timestamp: string; title: string; badge: string; severity: string; description: string }> }> = options.emptyData
+    ? []
+    : structuredClone(MOCK_INCIDENTS);
   const soarQueue = options.emptyData ? [] : structuredClone(MOCK_SOAR_QUEUE);
+  let alertsFailedOnce = false;
 
   const corsHeaders = {
     'Access-Control-Allow-Origin': '*',
@@ -231,6 +237,23 @@ export async function installMockFastApi(page: Page, options: MockApiOptions = {
     if (path === '/api/auth/status') {
       return fulfillJson(route, 200, { initialized: true, bootstrap_required: false });
     }
+    if (path === '/api/auth/login' && req.method() === 'POST') {
+      if (options.loginFail) {
+        return fulfillJson(route, 401, {
+          status: 'error',
+          error: { code: 'invalid_credentials', message: 'Invalid username or password.' },
+        });
+      }
+      return fulfillJson(route, 200, {
+        token: 'mock-login-token-e2e',
+        user: {
+          user_id: 'u-admin-1',
+          username: 'admin',
+          role: 'admin',
+          display_name: 'Alex Morgan',
+        },
+      });
+    }
     if (path === '/api/auth/me') {
       if (authMeStatus === 401) {
         return fulfillJson(route, 401, { detail: 'Token expired' });
@@ -258,6 +281,13 @@ export async function installMockFastApi(page: Page, options: MockApiOptions = {
       });
     }
     if (path === '/api/alerts' && req.method() === 'GET') {
+      if (options.alertsFailOnce && !alertsFailedOnce) {
+        alertsFailedOnce = true;
+        return fulfillJson(route, 500, {
+          status: 'error',
+          error: { code: 'alerts_unavailable', message: 'Temporary database error' },
+        });
+      }
       return fulfillJson(route, 200, alerts, {
         'X-Total-Count': String(alerts.length),
         'X-Limit': '50',
@@ -275,14 +305,33 @@ export async function installMockFastApi(page: Page, options: MockApiOptions = {
         description: payload.description || '',
         severity: payload.severity || 'medium',
         status: 'open',
-        host: payload.host || undefined,
-        assignee: payload.assignee || undefined,
-        linked_event_id: payload.linked_event_id || undefined,
+        host: payload.host || '',
+        assignee: payload.assignee || '',
+        linked_event_id: payload.linked_event_id || '',
+        tactics: payload.tactic ? [payload.tactic] : [],
+        recommendation: '',
+        notes: [],
+        timeline: [],
         created_at: new Date().toISOString(),
         updated_at: new Date().toISOString(),
       };
-      incidents.unshift(created as (typeof incidents)[number]);
+      incidents.unshift(created);
       return fulfillJson(route, 201, created);
+    }
+    if (path.startsWith('/api/incidents/') && path.endsWith('/notes') && req.method() === 'POST') {
+      const incId = path.split('/')[3];
+      const payload = JSON.parse(req.postData() || '{}') as { content?: string };
+      const note = {
+        id: `N-${Date.now()}`,
+        author: role === 'admin' ? 'Alex Morgan' : 'S. Nair',
+        content: payload.content || '',
+        created_at: new Date().toISOString(),
+      };
+      const inc = incidents.find((i) => i.incident_id === incId);
+      if (inc) {
+        inc.notes = [...(inc.notes || []), note];
+      }
+      return fulfillJson(route, 201, note);
     }
     if (path === '/api/metrics') {
       return fulfillJson(route, 200, {
@@ -370,6 +419,18 @@ export async function installMockFastApi(page: Page, options: MockApiOptions = {
       });
     }
     if (path.endsWith('/approve') && req.method() === 'POST') {
+      if (options.approveFailStatus) {
+        return fulfillJson(route, options.approveFailStatus, {
+          status: 'error',
+          error: {
+            code: options.approveFailStatus === 403 ? 'forbidden' : 'soar_error',
+            message:
+              options.approveFailStatus === 403
+                ? 'Admin role required to approve containment actions.'
+                : 'Backend SOAR executor returned an error.',
+          },
+        });
+      }
       if (role !== 'admin') {
         return fulfillJson(route, 403, { detail: 'Admin role required' });
       }

@@ -276,4 +276,170 @@ test.describe('Mocked FastAPI Contract Mode (Admin, Analyst, SSE, SOAR, Responsi
       }
     }
   });
+
+  test('Authentication workflow: login succeeds, unlocks privileged views, and logout clears session and privileged state', async ({
+    page,
+  }) => {
+    await seedMockSession(page, 'guest');
+    await installMockFastApi(page, { role: 'admin' });
+    await page.goto('/');
+
+    const signInBtn = page.getByRole('button', { name: /^Sign in$/i }).first();
+    await expect(signInBtn).toBeVisible();
+    await signInBtn.click();
+
+    const authDialog = page.getByRole('dialog');
+    await expect(authDialog).toBeVisible();
+    await authDialog.getByLabel('Username').fill('admin');
+    await authDialog.getByLabel('Password').fill('ValidPass!123');
+    await authDialog.getByRole('button', { name: /^Sign In$/i }).click();
+
+    await expect(authDialog).toHaveCount(0);
+    const accountBtn = page.getByRole('button', { name: /Signed in as admin/i });
+    await expect(accountBtn).toBeVisible();
+
+    await navigateSidebar(page, 'Audit Trail');
+    await expect(page.getByText('incident.note_added')).toBeVisible();
+
+    await accountBtn.click();
+    const sessionDialog = page.getByRole('dialog');
+    await expect(sessionDialog).toBeVisible();
+    await sessionDialog.getByRole('button', { name: /^Sign Out$/i }).click();
+
+    await expect(page.getByRole('button', { name: /^Sign in$/i }).first()).toBeVisible();
+    await expect(page.getByText('incident.note_added')).toHaveCount(0);
+    const storedSession = await page.evaluate(() => sessionStorage.getItem('trailguard.auth_session'));
+    expect(storedSession).toBeNull();
+  });
+
+  test('Authentication error handling: invalid credentials display alert and keep modal open', async ({
+    page,
+  }) => {
+    await seedMockSession(page, 'guest');
+    await installMockFastApi(page, { role: 'admin', loginFail: true });
+    await page.goto('/');
+
+    await page.getByRole('button', { name: /^Sign in$/i }).first().click();
+    const authDialog = page.getByRole('dialog');
+    await expect(authDialog).toBeVisible();
+    await authDialog.getByLabel('Username').fill('admin');
+    await authDialog.getByLabel('Password').fill('wrong-password');
+    await authDialog.getByRole('button', { name: /^Sign In$/i }).click();
+
+    await expect(authDialog.getByRole('alert')).toContainText(/Invalid username or password/i);
+    await expect(authDialog).toBeVisible();
+  });
+
+  test('Failed API request recovery: Alerts HTTP 500 shows error banner and Retry recovers without duplicates', async ({
+    page,
+  }) => {
+    await seedMockSession(page, 'admin');
+    await installMockFastApi(page, { role: 'admin', alertsFailOnce: true });
+    await page.goto('/');
+
+    await navigateSidebar(page, 'Alerts');
+    const errorAlert = page.getByRole('alert').first();
+    await expect(errorAlert).toBeVisible();
+    await expect(errorAlert.getByRole('button', { name: /Retry$/i })).toBeVisible();
+
+    await errorAlert.getByRole('button', { name: /Retry$/i }).click();
+    await expect(page.locator('tbody tr')).toHaveCount(3);
+    await expect(page.getByText('SSH Brute Force').first()).toBeVisible();
+  });
+
+  test('Incident creation (4-step wizard) and analyst note submission persist in UI', async ({
+    page,
+  }) => {
+    await seedMockSession(page, 'admin');
+    await installMockFastApi(page, { role: 'admin' });
+    await page.goto('/');
+
+    await navigateSidebar(page, 'Incidents');
+    await page.getByRole('button', { name: /Create|New incident/i }).first().click();
+
+    const wizard = page.getByRole('dialog');
+    await expect(wizard).toBeVisible();
+
+    // Step 1: Incident info
+    await wizard.getByPlaceholder(/Suspicious SSH login burst/i).fill('Lateral SMB sweep from ws-fin-12');
+    await wizard.getByPlaceholder(/prod-web-01 or auth-server/i).fill('ws-fin-12');
+    await wizard.getByPlaceholder(/Briefly describe/i).fill('Escalated from VLAN 40 discovery alert.');
+    await wizard.getByRole('button', { name: /Next step/i }).click();
+
+    // Step 2: Severity & tactic
+    await wizard.getByRole('button', { name: /High/i }).first().click();
+    await wizard.getByPlaceholder(/TA0006 Credential Access/i).fill('TA0007 Discovery');
+    await wizard.getByRole('button', { name: /Next step/i }).click();
+
+    // Step 3: Link alert (standalone)
+    await wizard.getByRole('button', { name: /Next step/i }).click();
+
+    // Step 4: Review & create
+    await expect(wizard.getByText('Lateral SMB sweep from ws-fin-12')).toBeVisible();
+    await wizard.getByRole('button', { name: /^Create incident$/i }).click();
+
+    await expect(wizard).toHaveCount(0);
+    await expect(page.getByText('Lateral SMB sweep from ws-fin-12').first()).toBeVisible();
+
+    // Select created incident if not already selected and submit a note
+    await page.getByText('Lateral SMB sweep from ws-fin-12').first().click();
+    const noteInput = page.getByRole('textbox', { name: /Add investigation note/i });
+    await noteInput.fill('Containment check initiated for VLAN 40 workstation.');
+    await page.getByRole('button', { name: /^Post Note$/i }).click();
+
+    await expect(
+      page.getByText('Containment check initiated for VLAN 40 workstation.')
+    ).toBeVisible();
+  });
+
+  test('AI Investigation HTTP 503 shows honest unavailable state without fabricated narrative', async ({
+    page,
+  }) => {
+    await seedMockSession(page, 'admin');
+    await installMockFastApi(page, { role: 'admin', aiStatus: 503 });
+    await page.goto('/');
+
+    await navigateSidebar(page, 'AI Investigation');
+    await expect(
+      page.getByText(/unavailable|not configured|missing backend AI credentials/i).first()
+    ).toBeVisible();
+    await expect(
+      page.getByText('Correlated burst matches automated credential-stuffing cadence')
+    ).toHaveCount(0);
+  });
+
+  test('SOAR safe dry-run approval updates action state after confirmation', async ({ page }) => {
+    await seedMockSession(page, 'admin');
+    await installMockFastApi(page, { role: 'admin' });
+    await page.goto('/');
+
+    await navigateSidebar(page, 'Response Queue');
+    await expect(page.getByText('Block source IP 203.0.113.19').first()).toBeVisible();
+
+    await page.getByRole('button', { name: /Approve \(dry-run\)/i }).first().click();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog).toBeVisible();
+    await dialog.getByRole('button', { name: /^Approve dry-run$/i }).click();
+
+    await expect(dialog).toHaveCount(0);
+    await expect(page.getByText(/No actions are currently waiting for approval/i)).toBeVisible();
+    await expect(page.getByText('Block source IP 203.0.113.19').first()).toBeVisible();
+  });
+
+  test('SOAR approval failure (HTTP 500) surfaces error alert and keeps action pending', async ({
+    page,
+  }) => {
+    await seedMockSession(page, 'admin');
+    await installMockFastApi(page, { role: 'admin', approveFailStatus: 500 });
+    await page.goto('/');
+
+    await navigateSidebar(page, 'Response Queue');
+    await page.getByRole('button', { name: /Approve \(dry-run\)/i }).first().click();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog).toBeVisible();
+    await dialog.getByRole('button', { name: /^Approve dry-run$/i }).click();
+
+    await expect(page.getByRole('alert')).toContainText(/SOAR|error|failed/i);
+    await expect(page.getByRole('button', { name: /Approve \(dry-run\)/i }).first()).toBeVisible();
+  });
 });
