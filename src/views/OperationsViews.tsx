@@ -21,10 +21,21 @@ import {
   formatDisplayTimestamp,
 } from '../utils/socAnalytics';
 import { getSeverityGuide, partitionResponseQueue } from '../utils/uxHelpers';
+import {
+  buildBackendAuthCapabilities,
+  parseTokenExpiryDisplay,
+  ROLE_CATALOG,
+} from '../utils/authHelpers';
 import { fetchSoarConfigApi, fetchSoarTiersApi } from '../services/trailguardApi';
+import {
+  AdminUserProvisionPanel,
+  CreateUserOutcome,
+} from '../components/AdminUserProvisionPanel';
+import { AuthModalView } from '../components/AuthModal';
 import { CapabilityStatusPanel } from '../components/CapabilityStatusPanel';
 import { ConfirmActionModal } from '../components/ConfirmActionModal';
 import { ResilienceBenchmarkPanel } from '../components/ResilienceBenchmarkPanel';
+import { UserRole } from '../types/soc';
 
 export interface SoarActionOutcome {
   ok: boolean;
@@ -1369,7 +1380,14 @@ interface SettingsViewProps {
   rbac?: RbacPermissions;
   mlSupported?: boolean;
   mlTraining?: boolean;
-  onOpenAuth?: () => void;
+  onOpenAuth?: (view?: AuthModalView) => void;
+  onLogout?: () => void;
+  onCreateUser?: (payload: {
+    username: string;
+    password: string;
+    role: UserRole;
+    display_name: string;
+  }) => Promise<CreateUserOutcome>;
   onTrainMlModel?: () => void;
   onToast: (msg: string, tone?: 'primary' | 'warning' | 'critical' | 'info') => void;
 }
@@ -1391,6 +1409,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   mlSupported = false,
   mlTraining = false,
   onOpenAuth,
+  onLogout,
+  onCreateUser,
   onTrainMlModel,
   onToast,
 }) => {
@@ -1399,6 +1419,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [urlInput, setUrlInput] = useState(apiBaseUrl);
   const dbLabel = formatDatabaseLabel(systemStatus.databaseBackend);
   const canTrainMl = Boolean(rbac?.canTrainMl);
+  const expiryInfo = useMemo(
+    () => parseTokenExpiryDisplay(authSession?.token),
+    [authSession?.token]
+  );
+  const authCapabilities = useMemo(
+    () => buildBackendAuthCapabilities(authStatus, authSupported),
+    [authStatus, authSupported]
+  );
 
   useEffect(() => {
     setUrlInput(apiBaseUrl);
@@ -1425,34 +1453,110 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       </div>
 
       {/* 1. Account & Session */}
-      <section className="rounded-xl bg-surface-card border border-border-subtle/70 p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div className="flex flex-col gap-1">
-          <h2 className="text-[16px] font-semibold text-text-primary">Account &amp; session</h2>
-          <p className="text-[13px] text-text-secondary">
-            {authSession
-              ? `Signed in as ${authSession.user.display_name} (${authSession.user.username}).`
-              : authStatus?.bootstrap_required
-                ? 'First-time setup ready: create the initial Admin account to enable editing.'
-                : authSupported
-                  ? 'Browsing in guest view. Sign in to edit incidents, triage alerts, or review queues.'
-                  : 'User accounts are not available on the current backend.'}
-          </p>
+      <section className="rounded-xl bg-surface-card border border-border-subtle/70 p-5 flex flex-col gap-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="flex flex-col gap-1">
+            <h2 className="text-[16px] font-semibold text-text-primary">Account &amp; session</h2>
+            <p className="text-[13px] text-text-secondary">
+              {authSession
+                ? `Signed in as ${authSession.user.display_name || authSession.user.username} (@${authSession.user.username}).`
+                : authStatus?.bootstrap_required
+                  ? 'First-time setup ready: create the initial Admin account to enable editing.'
+                  : authSupported
+                    ? 'Browsing in guest view. Sign in to edit incidents, triage alerts, or review queues.'
+                    : 'User accounts are not available on the current backend.'}
+            </p>
+            {authSession && (
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] font-mono text-text-muted mt-1">
+                <span>ID: {authSession.user.user_id}</span>
+                <span>Role: {authSession.user.role.toUpperCase()}</span>
+                <span
+                  className={
+                    expiryInfo.isExpiringSoon ? 'text-severity-high font-semibold' : undefined
+                  }
+                >
+                  {expiryInfo.formattedRemaining}
+                </span>
+              </div>
+            )}
+          </div>
+          {onOpenAuth && (
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {!authSession && authSupported && !authStatus?.bootstrap_required && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => onOpenAuth('signup')}
+                    className="px-3.5 py-2 min-h-[38px] rounded-lg bg-surface-container-low border border-border-subtle text-text-primary text-[12px] font-medium hover:bg-surface-hover transition-colors"
+                  >
+                    Request account
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onOpenAuth('forgot')}
+                    className="px-3.5 py-2 min-h-[38px] rounded-lg bg-surface-container-low border border-border-subtle text-text-secondary text-[12px] font-medium hover:text-text-primary hover:bg-surface-hover transition-colors"
+                  >
+                    Recovery
+                  </button>
+                </>
+              )}
+              {authSession && onLogout && (
+                <button
+                  type="button"
+                  onClick={onLogout}
+                  className="px-3.5 py-2 min-h-[38px] rounded-lg bg-severity-critical/15 text-severity-critical border border-severity-critical/30 text-[12px] font-semibold hover:bg-severity-critical/25 transition-colors"
+                >
+                  Sign out
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={!authSupported}
+                onClick={() => onOpenAuth('login')}
+                className="px-4 py-2 min-h-[38px] rounded-lg bg-primary text-on-primary text-[13px] font-semibold hover:bg-secondary transition-colors disabled:opacity-50"
+              >
+                {authSession
+                  ? 'Manage session'
+                  : authStatus?.bootstrap_required
+                    ? 'Set up Admin account'
+                    : 'Sign in'}
+              </button>
+            </div>
+          )}
         </div>
-        {onOpenAuth && (
-          <button
-            type="button"
-            disabled={!authSupported}
-            onClick={onOpenAuth}
-            className="px-4 py-2 min-h-[38px] rounded-lg bg-primary text-on-primary text-[13px] font-semibold hover:bg-secondary transition-colors disabled:opacity-50 shrink-0"
-          >
-            {authSession
-              ? 'Manage session'
-              : authStatus?.bootstrap_required
-                ? 'Set up Admin account'
-                : 'Sign in'}
-          </button>
-        )}
+
+        {/* Honest authentication security posture */}
+        <details className="rounded-lg bg-surface-container-low border border-border-subtle/70 p-3">
+          <summary className="cursor-pointer text-[12px] font-semibold text-text-primary">
+            Authentication security controls &amp; backend support status
+          </summary>
+          <div className="mt-3 grid grid-cols-1 md:grid-cols-2 gap-2">
+            {authCapabilities.map((item) => (
+              <div
+                key={item.id}
+                className="p-2.5 rounded-lg bg-surface-card border border-border-subtle/60 flex flex-col gap-0.5 text-[12px]"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-medium text-text-primary">{item.label}</span>
+                  <span
+                    className={`font-mono text-[10px] font-semibold uppercase shrink-0 ${
+                      item.supported ? 'text-status-operational' : 'text-text-muted'
+                    }`}
+                  >
+                    {item.statusLabel}
+                  </span>
+                </div>
+                <span className="text-[11px] text-text-muted leading-snug">{item.detail}</span>
+              </div>
+            ))}
+          </div>
+        </details>
       </section>
+
+      {/* Admin-only Individual Account Provisioning (hidden from anonymous, viewer, and analyst) */}
+      {rbac?.canAdminMutate && onCreateUser && (
+        <AdminUserProvisionPanel onCreateUser={onCreateUser} />
+      )}
 
       {/* 2. User Role & Permissions */}
       <section className="rounded-xl bg-surface-card border border-border-subtle/70 p-5 flex flex-col gap-3">
@@ -1465,6 +1569,31 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </strong>
             . All restrictions are enforced by the backend server.
           </p>
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+          {ROLE_CATALOG.map((r) => {
+            const isCurrent = authSession?.user.role === r.role;
+            return (
+              <div
+                key={r.role}
+                className={`p-3 rounded-lg border text-[12px] ${
+                  isCurrent
+                    ? 'bg-primary/10 border-primary/40'
+                    : 'bg-surface-container-low border-border-subtle/60'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold text-text-primary">{r.title}</span>
+                  {isCurrent && (
+                    <span className="font-mono text-[10px] font-semibold uppercase text-primary">
+                      Current
+                    </span>
+                  )}
+                </div>
+                <p className="text-[11px] text-text-secondary mt-1 leading-snug">{r.summary}</p>
+              </div>
+            );
+          })}
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
           {permissionItems.map((perm) => (

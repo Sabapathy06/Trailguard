@@ -9,7 +9,7 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "test": "tsx --test tests/socAnalytics.test.ts",
+    "test": "tsx --test tests/socAnalytics.test.ts tests/authHelpers.test.ts",
     "test:e2e": "playwright test",
     "test:e2e:disconnected": "PLAYWRIGHT_API_MODE=disconnected playwright test"
   },

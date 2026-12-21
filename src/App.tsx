@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AuthModal } from './components/AuthModal';
+import { AuthModal, AuthModalView } from './components/AuthModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { OnboardingTour } from './components/OnboardingTour';
 import { Sidebar } from './components/Sidebar';
@@ -13,6 +13,7 @@ import {
   clearAuthSession,
   createIncidentApi,
   createSoarProposalApi,
+  createUserApi,
   fetchAllAlerts,
   fetchAuditLogsApi,
   fetchAuthStatus,
@@ -59,6 +60,7 @@ import {
   formatDatabaseLabel,
 } from './utils/socAnalytics';
 import { loadOnboardingCompleted, saveOnboardingCompleted } from './utils/uxHelpers';
+import { formatAuthErrorMessage, parseTokenExpiryDisplay } from './utils/authHelpers';
 import { DashboardView } from './views/DashboardView';
 import { AlertsView } from './views/AlertsView';
 import { IncidentsView } from './views/IncidentsView';
@@ -162,6 +164,7 @@ export default function App() {
   const [authSupported, setAuthSupported] = useState<boolean>(true);
   const [soarSupported, setSoarSupported] = useState<boolean>(false);
   const [authModalOpen, setAuthModalOpen] = useState<boolean>(false);
+  const [authModalInitialView, setAuthModalInitialView] = useState<AuthModalView>('login');
   const [guideOpen, setGuideOpen] = useState<boolean>(false);
   const [onboardingCompleted, setOnboardingCompleted] = useState<boolean>(() =>
     loadOnboardingCompleted(getAuthSession()?.user.user_id)
@@ -260,7 +263,29 @@ export default function App() {
     setAuditLog([]);
     setAuditOk(null);
     setAuditError(null);
+    setOnboardingCompleted(loadOnboardingCompleted(undefined));
   }, []);
+
+  const openAuthModal = useCallback((view: AuthModalView = 'login') => {
+    setAuthModalInitialView(view);
+    setAuthModalOpen(true);
+  }, []);
+
+  // Automatically clear expired sessions client-side for UX hygiene.
+  // Backend still enforces token signature and expiration on every API call.
+  useEffect(() => {
+    if (!authSession?.token) return;
+    const checkExpiry = () => {
+      const info = parseTokenExpiryDisplay(authSession.token);
+      if (info.isExpired) {
+        clearPrivilegedSessionState();
+        pushToast('Your session has expired. Please sign in again.', 'warning');
+      }
+    };
+    checkExpiry();
+    const timer = window.setInterval(checkExpiry, 30_000);
+    return () => window.clearInterval(timer);
+  }, [authSession?.token, clearPrivilegedSessionState, pushToast]);
 
   const synchronizeFromBackend = useCallback(
     async (
@@ -300,7 +325,7 @@ export default function App() {
         ]);
 
         if (meRes?.statusCode === 401) {
-          setAuthSession(null);
+          clearPrivilegedSessionState();
           if (storedSession) {
             pushToast('Session expired or invalidated on server — please sign in again.', 'warning');
           }
@@ -311,13 +336,14 @@ export default function App() {
         }
 
         const currentSession = getAuthSession();
+        const canFetchAudit =
+          currentSession?.user.role === 'admin' || currentSession?.user.role === 'analyst';
         const auditRes =
-          health.connectionState === 'connected' && currentSession
+          health.connectionState === 'connected' && canFetchAudit
             ? await fetchAuditLogsApi()
             : null;
         if (auditRes?.statusCode === 401) {
-          clearAuthSession();
-          setAuthSession(null);
+          clearPrivilegedSessionState();
         }
 
         const authExplicitlyUnsupported =
@@ -682,9 +708,12 @@ export default function App() {
   }, [backendMetrics, alerts, incidents, dashboardTimeRange, dataOrigin]);
 
   const refreshLiveAuditAndSoar = useCallback(async () => {
+    const activeSession = getAuthSession();
+    const canFetchAudit =
+      activeSession?.user.role === 'admin' || activeSession?.user.role === 'analyst';
     const [soarRes, auditRes] = await Promise.all([
       fetchSoarQueueApi(),
-      getAuthSession() ? fetchAuditLogsApi() : Promise.resolve(null),
+      canFetchAudit ? fetchAuditLogsApi() : Promise.resolve(null),
     ]);
     if (soarRes.dataOrigin === 'backend') {
       setResponseQueue(soarRes.data);
@@ -1341,7 +1370,33 @@ export default function App() {
               rbac={rbac}
               mlSupported={mlSupported}
               mlTraining={mlTraining}
-              onOpenAuth={() => setAuthModalOpen(true)}
+              onOpenAuth={(view) => openAuthModal(view ?? 'login')}
+              onLogout={() => {
+                clearPrivilegedSessionState();
+                pushToast('Signed out from active operator session.', 'info');
+                void synchronizeFromBackend(false, dashboardTimeRange);
+              }}
+              onCreateUser={async (payload) => {
+                if (systemStatus.connectionState !== 'connected' || !rbac.canAdminMutate) {
+                  return {
+                    ok: false,
+                    error: 'Administrator privileges are required to create user accounts.',
+                  };
+                }
+                const res = await createUserApi(payload);
+                if (res.error || !res.data) {
+                  return {
+                    ok: false,
+                    error: formatAuthErrorMessage(res.statusCode, res.error, 'create-user'),
+                  };
+                }
+                pushToast(
+                  `Created account @${res.data.username} (${res.data.role}).`,
+                  'primary'
+                );
+                await refreshLiveAuditAndSoar();
+                return { ok: true, user: res.data };
+              }}
               onTrainMlModel={() => void handleTrainMlModel()}
               onToast={pushToast}
             />
@@ -1352,16 +1407,21 @@ export default function App() {
 
       <AuthModal
         open={authModalOpen}
-        onClose={() => setAuthModalOpen(false)}
+        onClose={() => {
+          setAuthModalOpen(false);
+          setAuthModalInitialView('login');
+        }}
         authStatus={authStatus}
         authSession={authSession}
         authSupported={authSupported}
+        initialView={authModalInitialView}
         onBootstrap={async (payload) => {
           const res = await bootstrapAdmin(payload);
           if (res.error || !res.data) {
-            return res.error ?? 'Failed to bootstrap admin user.';
+            return formatAuthErrorMessage(res.statusCode, res.error, 'bootstrap');
           }
           setAuthSession(res.data);
+          setOnboardingCompleted(loadOnboardingCompleted(res.data.user.user_id));
           pushToast(`Admin account @${res.data.user.username} active.`, 'primary');
           await synchronizeFromBackend(false, dashboardTimeRange);
           return null;
@@ -1369,9 +1429,10 @@ export default function App() {
         onLogin={async (payload) => {
           const res = await loginUser(payload);
           if (res.error || !res.data) {
-            return res.error ?? 'Authentication failed.';
+            return formatAuthErrorMessage(res.statusCode, res.error, 'login');
           }
           setAuthSession(res.data);
+          setOnboardingCompleted(loadOnboardingCompleted(res.data.user.user_id));
           pushToast(`Signed in as @${res.data.user.username} (${res.data.user.role}).`, 'primary');
           await synchronizeFromBackend(false, dashboardTimeRange);
           return null;

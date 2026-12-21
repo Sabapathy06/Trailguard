@@ -291,7 +291,7 @@ test.describe('Mocked FastAPI Contract Mode (Admin, Analyst, SSE, SOAR, Responsi
     const authDialog = page.getByRole('dialog');
     await expect(authDialog).toBeVisible();
     await authDialog.getByLabel('Username').fill('admin');
-    await authDialog.getByLabel('Password').fill('ValidPass!123');
+    await authDialog.getByLabel('Password', { exact: true }).fill('ValidPass!123');
     await authDialog.getByRole('button', { name: /^Sign In$/i }).click();
 
     await expect(authDialog).toHaveCount(0);
@@ -323,7 +323,7 @@ test.describe('Mocked FastAPI Contract Mode (Admin, Analyst, SSE, SOAR, Responsi
     const authDialog = page.getByRole('dialog');
     await expect(authDialog).toBeVisible();
     await authDialog.getByLabel('Username').fill('admin');
-    await authDialog.getByLabel('Password').fill('wrong-password');
+    await authDialog.getByLabel('Password', { exact: true }).fill('wrong-password');
     await authDialog.getByRole('button', { name: /^Sign In$/i }).click();
 
     await expect(authDialog.getByRole('alert')).toContainText(/Invalid username or password/i);
@@ -441,5 +441,118 @@ test.describe('Mocked FastAPI Contract Mode (Admin, Analyst, SSE, SOAR, Responsi
 
     await expect(page.getByRole('alert')).toContainText(/SOAR|error|failed/i);
     await expect(page.getByRole('button', { name: /Approve \(dry-run\)/i }).first()).toBeVisible();
+  });
+
+  test('AuthModal supports show/hide password toggle and short username login', async ({ page }) => {
+    await seedMockSession(page, 'guest');
+    await installMockFastApi(page, { role: 'admin' });
+    await page.goto('/');
+
+    await page.getByRole('button', { name: /^Sign in$/i }).first().click();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog).toBeVisible();
+
+    const pwInput = dialog.getByLabel('Password', { exact: true });
+    await expect(pwInput).toHaveAttribute('type', 'password');
+    await dialog.getByRole('button', { name: /Show password/i }).click();
+    await expect(pwInput).toHaveAttribute('type', 'text');
+    await dialog.getByRole('button', { name: /Hide password/i }).click();
+    await expect(pwInput).toHaveAttribute('type', 'password');
+
+    await dialog.getByLabel('Username').fill('ab');
+    await pwInput.fill('ValidPass!123');
+    await dialog.getByRole('button', { name: /^Sign In$/i }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(page.getByRole('button', { name: /Signed in as ab/i })).toBeVisible();
+  });
+
+  test('Sign Up tab validates password mismatch, strength guidance, and never fakes registration', async ({
+    page,
+  }) => {
+    await seedMockSession(page, 'guest');
+    await installMockFastApi(page, { role: 'admin' });
+    await page.goto('/');
+
+    await page.getByRole('button', { name: /^Sign in$/i }).first().click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByRole('tab', { name: /^Sign Up$/i }).click();
+
+    await expect(dialog.getByText(/Self-registration unavailable on backend/i)).toBeVisible();
+    await dialog.getByLabel('Full Name').fill('Maya Patel');
+    await dialog.getByLabel('Work Email').fill('m.patel@company.com');
+    await dialog.getByLabel(/Preferred Username/i).fill('m.patel');
+    await dialog.getByLabel(/^Password \(min 8 chars\)/i).fill('TrailGuard!2026');
+    await expect(dialog.getByText(/Very strong|Strong/i).first()).toBeVisible();
+    await dialog.getByLabel(/^Confirm Password$/i).fill('Mismatch!999');
+    await dialog.getByRole('button', { name: /Check Details/i }).click();
+
+    await expect(dialog.getByRole('alert')).toContainText(/Passwords do not match/i);
+
+    await dialog.getByLabel(/^Confirm Password$/i).fill('TrailGuard!2026');
+    await dialog.getByRole('checkbox').check();
+    await dialog.getByRole('button', { name: /Check Details/i }).click();
+
+    await expect(dialog.getByRole('status')).toContainText(/no account was created/i);
+  });
+
+  test('Recovery tab honestly discloses missing backend password-reset endpoints', async ({ page }) => {
+    await seedMockSession(page, 'guest');
+    await installMockFastApi(page, { role: 'admin' });
+    await page.goto('/');
+
+    await page.getByRole('button', { name: /^Sign in$/i }).first().click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByRole('tab', { name: /^Recovery$/i }).click();
+
+    await expect(dialog.getByText(/Automated recovery unavailable/i)).toBeVisible();
+    await dialog.getByLabel(/Username or Email Address/i).fill('m.patel@company.com');
+    await dialog.getByRole('button', { name: /View Recovery Status/i }).click();
+    await expect(dialog.getByRole('status')).toContainText(/No reset email was sent/i);
+  });
+
+  test('RBAC Viewer role is strictly read-only and cannot see Admin account provisioning', async ({
+    page,
+  }) => {
+    await seedMockSession(page, 'viewer');
+    await installMockFastApi(page, { role: 'viewer' });
+    await page.goto('/');
+
+    await navigateSidebar(page, 'Settings');
+    await expect(page.getByText('Viewer').first()).toBeVisible();
+    await expect(page.getByText('Admin account provisioning')).toHaveCount(0);
+
+    await navigateSidebar(page, 'Audit Trail');
+    await expect(page.getByText('incident.note_added')).toHaveCount(0);
+  });
+
+  test('Admin account provisioning creates Viewer account via POST /api/auth/users and blocks duplicates', async ({
+    page,
+  }) => {
+    await seedMockSession(page, 'admin');
+    await installMockFastApi(page, { role: 'admin' });
+    await page.goto('/');
+
+    await navigateSidebar(page, 'Settings');
+    const panel = page.getByRole('region', { name: /Admin Account Provisioning/i });
+    await expect(panel).toBeVisible();
+
+    await panel.getByLabel('Full Name').fill('Maya Patel');
+    await panel.getByLabel(/Unique Username/i).fill('m.patel');
+    await expect(panel.getByLabel('Assigned role')).toHaveValue('viewer');
+    await panel.getByLabel(/^Initial Password/i).fill('TrailGuard!2026');
+    await panel.getByLabel(/^Confirm Initial Password/i).fill('TrailGuard!2026');
+    await panel.getByRole('button', { name: /Create User Account/i }).click();
+
+    await expect(panel.getByRole('status')).toContainText(/Account created on server/i);
+    await expect(panel.getByRole('status')).toContainText(/@m\.patel/i);
+
+    // Duplicate username should return HTTP 409 from mock backend
+    await panel.getByLabel('Full Name').fill('Maya Duplicate');
+    await panel.getByLabel(/Unique Username/i).fill('m.patel');
+    await panel.getByLabel(/^Initial Password/i).fill('TrailGuard!2026');
+    await panel.getByLabel(/^Confirm Initial Password/i).fill('TrailGuard!2026');
+    await panel.getByRole('button', { name: /Create User Account/i }).click();
+
+    await expect(panel.getByRole('alert')).toContainText(/already registered/i);
   });
 });

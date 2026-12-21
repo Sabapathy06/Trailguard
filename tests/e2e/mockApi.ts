@@ -1,6 +1,6 @@
 import type { Page, Route } from '@playwright/test';
 
-export type MockRole = 'admin' | 'analyst' | 'guest';
+export type MockRole = 'admin' | 'analyst' | 'viewer' | 'guest';
 
 export interface MockApiOptions {
   role?: MockRole;
@@ -181,6 +181,20 @@ export async function seedMockSession(page: Page, role: MockRole, apiOrigin = MO
             },
           })
         );
+      } else if (roleVal === 'viewer') {
+        localStorage.setItem('trailguard-onboarding-done:u-viewer-1', '1');
+        sessionStorage.setItem(
+          'trailguard.auth_session',
+          JSON.stringify({
+            token: 'mock-viewer-token-e2e',
+            user: {
+              user_id: 'u-viewer-1',
+              username: 'viewer',
+              role: 'viewer',
+              display_name: 'R. Verma',
+            },
+          })
+        );
       } else {
         sessionStorage.removeItem('trailguard.auth_session');
       }
@@ -199,6 +213,8 @@ export async function installMockFastApi(page: Page, options: MockApiOptions = {
     ? []
     : structuredClone(MOCK_INCIDENTS);
   const soarQueue = options.emptyData ? [] : structuredClone(MOCK_SOAR_QUEUE);
+  const createdUsernames = new Set<string>(['admin', 'analyst', 'viewer']);
+  let lastLoggedInUsername: string | null = null;
   let alertsFailedOnce = false;
 
   const corsHeaders = {
@@ -240,23 +256,76 @@ export async function installMockFastApi(page: Page, options: MockApiOptions = {
     if (path === '/api/auth/login' && req.method() === 'POST') {
       if (options.loginFail) {
         return fulfillJson(route, 401, {
-          status: 'error',
-          error: { code: 'invalid_credentials', message: 'Invalid username or password.' },
+          detail: {
+            status: 'error',
+            error: { code: 'invalid_credentials', message: 'Invalid username or password.' },
+          },
         });
       }
+      const payload = JSON.parse(req.postData() || '{}') as { username?: string };
+      const loginUser = payload.username?.trim().toLowerCase() || 'admin';
+      lastLoggedInUsername = loginUser;
+      const exp = Math.floor(Date.now() / 1000) + 8 * 3600;
+      const b64Payload = Buffer.from(
+        JSON.stringify({ sub: 'u-admin-1', username: loginUser, role: 'admin', exp }),
+        'utf-8'
+      )
+        .toString('base64')
+        .replace(/\+/g, '-')
+        .replace(/\//g, '_')
+        .replace(/=+$/, '');
       return fulfillJson(route, 200, {
-        token: 'mock-login-token-e2e',
+        access_token: `${b64Payload}.mocksig`,
+        token_type: 'bearer',
+        expires_in_seconds: 8 * 3600,
         user: {
           user_id: 'u-admin-1',
-          username: 'admin',
+          username: loginUser,
           role: 'admin',
           display_name: 'Alex Morgan',
         },
       });
     }
+    if (path === '/api/auth/users' && req.method() === 'POST') {
+      if (role !== 'admin') {
+        return fulfillJson(route, 403, {
+          detail: {
+            status: 'error',
+            error: { code: 'forbidden', message: 'Administrator privileges required.' },
+          },
+        });
+      }
+      const payload = JSON.parse(req.postData() || '{}') as {
+        username?: string;
+        role?: string;
+        display_name?: string;
+      };
+      const uname = (payload.username || '').trim().toLowerCase();
+      if (createdUsernames.has(uname)) {
+        return fulfillJson(route, 409, {
+          detail: {
+            status: 'error',
+            error: { code: 'duplicate_user', message: 'Username already exists.' },
+          },
+        });
+      }
+      createdUsernames.add(uname);
+      return fulfillJson(route, 201, {
+        user_id: `USR-${createdUsernames.size}00`,
+        username: uname,
+        role: payload.role || 'viewer',
+        display_name: payload.display_name || uname,
+        created_at: new Date().toISOString(),
+      });
+    }
     if (path === '/api/auth/me') {
       if (authMeStatus === 401) {
-        return fulfillJson(route, 401, { detail: 'Token expired' });
+        return fulfillJson(route, 401, {
+          detail: {
+            status: 'error',
+            error: { code: 'invalid_token', message: 'Invalid or expired bearer token.' },
+          },
+        });
       }
       if (role === 'analyst') {
         return fulfillJson(route, 200, {
@@ -266,9 +335,17 @@ export async function installMockFastApi(page: Page, options: MockApiOptions = {
           display_name: 'S. Nair',
         });
       }
+      if (role === 'viewer') {
+        return fulfillJson(route, 200, {
+          user_id: 'u-viewer-1',
+          username: 'viewer',
+          role: 'viewer',
+          display_name: 'R. Verma',
+        });
+      }
       return fulfillJson(route, 200, {
         user_id: 'u-admin-1',
-        username: 'admin',
+        username: lastLoggedInUsername ?? 'admin',
         role: 'admin',
         display_name: 'Alex Morgan',
       });
@@ -442,6 +519,14 @@ export async function installMockFastApi(page: Page, options: MockApiOptions = {
       return fulfillJson(route, 200, item ?? { action_id: id, status: 'APPROVED_DRY_RUN' });
     }
     if (path === '/api/audit') {
+      if (role !== 'admin' && role !== 'analyst') {
+        return fulfillJson(route, 403, {
+          detail: {
+            status: 'error',
+            error: { code: 'forbidden', message: 'Analyst or admin privileges required.' },
+          },
+        });
+      }
       return fulfillJson(
         route,
         200,

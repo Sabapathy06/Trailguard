@@ -22,6 +22,7 @@ import {
   ThreatAnalysis,
   TimelineStep,
   TimeRangeFilter,
+  UserRole,
 } from '../types/soc';
 import {
   computeDashboardMetrics,
@@ -161,6 +162,38 @@ function extractFastApiError(
       const code = typeof errObj.code === 'string' ? errObj.code : `HTTP_${status}`;
       const msg = typeof errObj.message === 'string' ? errObj.message : statusText;
       return { code, message: `${code}: ${msg}` };
+    }
+    // FastAPI HTTPException(detail={"status": "error", "error": {"code", "message"}})
+    // Used by backend/app/auth.py AuthError.
+    if (obj.detail && typeof obj.detail === 'object' && !Array.isArray(obj.detail)) {
+      const detailObj = obj.detail as Record<string, unknown>;
+      if (detailObj.error && typeof detailObj.error === 'object') {
+        const nested = detailObj.error as Record<string, unknown>;
+        const code = typeof nested.code === 'string' ? nested.code : `HTTP_${status}`;
+        const msg = typeof nested.message === 'string' ? nested.message : statusText;
+        return { code, message: `${code}: ${msg}` };
+      }
+      if (typeof detailObj.message === 'string') {
+        return { code: `HTTP_${status}`, message: `HTTP ${status}: ${detailObj.message}` };
+      }
+    }
+    // FastAPI / Pydantic HTTP 422 validation error array: detail: [{ loc, msg, type }]
+    if (Array.isArray(obj.detail) && obj.detail.length > 0) {
+      const messages = obj.detail
+        .map((item) => {
+          if (!item || typeof item !== 'object') return null;
+          const entry = item as { loc?: unknown; msg?: unknown };
+          const msg = typeof entry.msg === 'string' ? entry.msg : null;
+          if (!msg) return null;
+          const locParts = Array.isArray(entry.loc)
+            ? entry.loc.filter((part) => part !== 'body').map(String)
+            : [];
+          return locParts.length > 0 ? `${locParts.join('.')}: ${msg}` : msg;
+        })
+        .filter((m): m is string => Boolean(m));
+      if (messages.length > 0) {
+        return { code: 'validation_error', message: messages.join('; ') };
+      }
     }
     if (typeof obj.detail === 'string') {
       return { code: `HTTP_${status}`, message: `HTTP ${status}: ${obj.detail}` };
@@ -1959,6 +1992,22 @@ export async function bootstrapAdmin(payload: {
       error: res.error,
     };
   }
+  if (
+    !res.data ||
+    typeof res.data.access_token !== 'string' ||
+    res.data.access_token.trim().length === 0 ||
+    !res.data.user ||
+    typeof res.data.user.username !== 'string' ||
+    typeof res.data.user.role !== 'string'
+  ) {
+    return {
+      data: null,
+      dataOrigin: 'backend',
+      connectionState: 'connected',
+      statusCode: res.status,
+      error: 'Authentication response was missing a valid access_token or user profile.',
+    };
+  }
   const session: AuthSession = { token: res.data.access_token, user: res.data.user };
   setAuthSession(session);
   return {
@@ -1989,10 +2038,57 @@ export async function loginUser(payload: {
       error: res.error,
     };
   }
+  if (
+    !res.data ||
+    typeof res.data.access_token !== 'string' ||
+    res.data.access_token.trim().length === 0 ||
+    !res.data.user ||
+    typeof res.data.user.username !== 'string' ||
+    typeof res.data.user.role !== 'string'
+  ) {
+    return {
+      data: null,
+      dataOrigin: 'backend',
+      connectionState: 'connected',
+      statusCode: res.status,
+      error: 'Login response was missing a valid access_token or user profile.',
+    };
+  }
   const session: AuthSession = { token: res.data.access_token, user: res.data.user };
   setAuthSession(session);
   return {
     data: session,
+    dataOrigin: 'backend',
+    connectionState: 'connected',
+    statusCode: res.status,
+  };
+}
+
+/**
+ * Calls the existing Admin-only POST /api/auth/users endpoint defined in
+ * backend/app/auth.py. Does NOT send unsupported fields (e.g., email).
+ */
+export async function createUserApi(payload: {
+  username: string;
+  password: string;
+  role: UserRole;
+  display_name: string;
+}): Promise<ApiResult<AuthUser | null>> {
+  const res = await fetchJsonWithTimeout<AuthUser>('/api/auth/users', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    return {
+      data: null,
+      dataOrigin: res.status !== undefined ? 'backend' : 'none',
+      connectionState: res.status !== undefined ? 'connected' : 'disconnected',
+      statusCode: res.status,
+      error: res.error,
+    };
+  }
+  return {
+    data: res.data,
     dataOrigin: 'backend',
     connectionState: 'connected',
     statusCode: res.status,
