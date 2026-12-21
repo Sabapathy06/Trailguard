@@ -88,7 +88,7 @@ $rows = foreach ($n in $neighbors) {
 if ($rows) {
     $rows | Format-Table -AutoSize
 } else {
-    Write-Host "  (No other Wi-Fi devices responded — check Wi-Fi client isolation on your router.)" -ForegroundColor Yellow
+    Write-Host "  (No other Wi-Fi devices responded - check Wi-Fi client isolation on your router.)" -ForegroundColor Yellow
 }
 
 # 3. Print safe 1-line enrollment command for laptops on the same Wi-Fi

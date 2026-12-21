@@ -1,7 +1,7 @@
 <#
   TrailGuard Restricted Folder File-Catch & Static Analyzer (Windows)
   Watches a sensitive folder (default: D:\restricted zone) for ANY newly created or renamed file.
-  Never executes caught files — safely computes:
+  Never executes caught files - safely computes:
     - SHA-256 hash
     - First 16 bytes magic header (catches disguised EXEs renamed to .pdf/.jpg/.txt)
     - Shannon entropy (detects packed/encrypted payloads)
