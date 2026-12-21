@@ -31,9 +31,11 @@ import {
   AdminUserProvisionPanel,
   CreateUserOutcome,
 } from '../components/AdminUserProvisionPanel';
+import { AgentFleetPanel } from '../components/AgentFleetPanel';
 import { AuthModalView } from '../components/AuthModal';
 import { CapabilityStatusPanel } from '../components/CapabilityStatusPanel';
 import { ConfirmActionModal } from '../components/ConfirmActionModal';
+import { RestrictedFilesPanel } from '../components/RestrictedFilesPanel';
 import { ResilienceBenchmarkPanel } from '../components/ResilienceBenchmarkPanel';
 import { UserRole } from '../types/soc';
 
@@ -1157,6 +1159,16 @@ export const PerformanceView: React.FC<PerformanceViewProps> = ({
           </div>
         </div>
       </details>
+
+      {/* Anti-Tamper Agent Fleet & Heartbeats */}
+      <AgentFleetPanel
+        systemStatus={systemStatus}
+        canMutate={canMutate}
+        onToast={onToast}
+      />
+
+      {/* Restricted Folder File Captures & Static Analysis */}
+      <RestrictedFilesPanel systemStatus={systemStatus} />
 
       {/* Scenario Testing, Benchmark Comparison & Public Dataset Training */}
       <ResilienceBenchmarkPanel

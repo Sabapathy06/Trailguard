@@ -1,0 +1,50 @@
+<!--
+  TrailGuard Anti-Tamper Rules for Wazuh Manager
+  Append inside: /var/ossec/etc/rules/local_rules.xml
+  AND keep a backup copy inside your host config directory.
+  Restart Wazuh Manager after saving:
+    docker exec single-node-wazuh.manager-1 /var/ossec/bin/wazuh-control restart
+-->
+
+<group name="trailguard,anti_tamper,">
+  <!-- Windows Security Audit Log Cleared (Event ID 1102) -->
+  <rule id="100620" level="12">
+    <if_sid>60103</if_sid>
+    <field name="win.system.eventID">^1102$</field>
+    <description>Anti-Tamper: Windows Security Audit Log was cleared on $(agent.name).</description>
+    <mitre>
+      <id>T1070.001</id>
+    </mitre>
+  </rule>
+
+  <!-- Wazuh Agent or Sysmon Service Stopped / Disabled (Event ID 7036 / 7040) -->
+  <rule id="100621" level="12">
+    <field name="win.system.eventID">^7036$|^7040$</field>
+    <field name="win.eventdata.param1">(?i)(wazuh|sysmon)</field>
+    <field name="win.eventdata.param2">(?i)(stopped|disabled)</field>
+    <description>Anti-Tamper: Monitoring service $(win.eventdata.param1) changed to $(win.eventdata.param2) on $(agent.name).</description>
+    <mitre>
+      <id>T1562.001</id>
+    </mitre>
+  </rule>
+
+  <!-- Log Clearing or Agent Kill Commands via Sysmon / PowerShell -->
+  <rule id="100622" level="11">
+    <match type="pcre2">(?i)(wevtutil\s+cl|clear-eventlog|stop-service\s+['"]?wazuh|sc(\.exe)?\s+(stop|delete|config)\s+['"]?(wazuhsvc|sysmon)|taskkill.*(suricata|ossec|sysmon))</match>
+    <description>Anti-Tamper: Command attempting to clear logs or stop TrailGuard sensors on $(agent.name).</description>
+    <mitre>
+      <id>T1562.001</id>
+      <id>T1070.001</id>
+    </mitre>
+  </rule>
+
+  <!-- Unauthorized Modification of Wazuh Agent Config (ossec.conf) -->
+  <rule id="100623" level="11">
+    <if_group>syscheck</if_group>
+    <field name="file">(?i)ossec\.conf$|trailguard-(block-ip|disable-user|isolate-host)\.ps1$</field>
+    <description>Anti-Tamper: TrailGuard/Wazuh configuration or active-response script modified ($(file)).</description>
+    <mitre>
+      <id>T1562.001</id>
+    </mitre>
+  </rule>
+</group>

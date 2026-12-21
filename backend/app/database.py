@@ -215,6 +215,42 @@ CREATE TABLE IF NOT EXISTS benchmark_runs (
     suite_name TEXT NOT NULL,
     metrics_json TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS agent_heartbeats (
+    host TEXT PRIMARY KEY,
+    agent_id TEXT,
+    wazuh_status TEXT NOT NULL DEFAULT 'unknown',
+    suricata_status TEXT NOT NULL DEFAULT 'unknown',
+    forwarder_status TEXT NOT NULL DEFAULT 'unknown',
+    wifi_ip TEXT,
+    os_version TEXT,
+    last_seen_at TEXT NOT NULL,
+    expected_interval_seconds INTEGER NOT NULL DEFAULT 60,
+    alerted_offline INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS file_captures (
+    capture_id TEXT PRIMARY KEY,
+    host TEXT NOT NULL,
+    file_name TEXT NOT NULL,
+    file_path TEXT NOT NULL,
+    extension TEXT NOT NULL,
+    size_bytes INTEGER NOT NULL,
+    sha256 TEXT NOT NULL,
+    magic_header TEXT,
+    detected_type TEXT NOT NULL,
+    entropy REAL NOT NULL DEFAULT 0.0,
+    risk_score INTEGER NOT NULL,
+    verdict TEXT NOT NULL CHECK (verdict IN ('clean', 'suspicious', 'malicious')),
+    findings_json TEXT NOT NULL,
+    quarantined INTEGER NOT NULL DEFAULT 0,
+    quarantine_path TEXT,
+    captured_by TEXT,
+    captured_at TEXT NOT NULL,
+    event_id TEXT,
+    alert_id TEXT
+);
 """
 
 SCHEMA_INDEXES: tuple[tuple[str, tuple[str, ...], str], ...] = (

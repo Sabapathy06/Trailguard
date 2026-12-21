@@ -1,4 +1,5 @@
 import {
+  AgentHealthStatus,
   Alert,
   AttackScenario,
   AuditEntry,
@@ -9,6 +10,7 @@ import {
   BenchmarkReport,
   DashboardMetrics,
   DataOrigin,
+  FileCaptureRecord,
   Incident,
   IncidentNote,
   IncidentStatus,
@@ -2606,6 +2608,80 @@ export async function fetchSoarTiersApi(): Promise<ApiResult<SoarTierSummary | n
   }
   return {
     data: res.data,
+    dataOrigin: 'backend',
+    connectionState: 'connected',
+    statusCode: res.status,
+  };
+}
+
+export async function fetchAgentHealthApi(): Promise<ApiResult<AgentHealthStatus[]>> {
+  const res = await fetchJsonWithTimeout<AgentHealthStatus[]>('/api/agents/health');
+  if (!res.ok) {
+    return {
+      data: [],
+      dataOrigin: 'none',
+      connectionState: res.status !== undefined ? 'connected' : 'disconnected',
+      statusCode: res.status,
+      error: res.error,
+    };
+  }
+  return {
+    data: Array.isArray(res.data) ? res.data : [],
+    dataOrigin: 'backend',
+    connectionState: 'connected',
+    statusCode: res.status,
+  };
+}
+
+export async function checkStaleAgentsApi(): Promise<
+  ApiResult<{
+    checked_at: string;
+    total_agents: number;
+    newly_offline_alerts: number;
+    agents: AgentHealthStatus[];
+  } | null>
+> {
+  const res = await fetchJsonWithTimeout<{
+    checked_at: string;
+    total_agents: number;
+    newly_offline_alerts: number;
+    agents: AgentHealthStatus[];
+  }>('/api/agents/check-stale', {
+    method: 'POST',
+    body: JSON.stringify({}),
+  });
+  if (!res.ok) {
+    return {
+      data: null,
+      dataOrigin: 'backend',
+      connectionState: res.status !== undefined ? 'connected' : 'disconnected',
+      statusCode: res.status,
+      error: res.error,
+    };
+  }
+  return {
+    data: res.data,
+    dataOrigin: 'backend',
+    connectionState: 'connected',
+    statusCode: res.status,
+  };
+}
+
+export async function fetchFileCapturesApi(limit = 50): Promise<ApiResult<FileCaptureRecord[]>> {
+  const res = await fetchJsonWithTimeout<FileCaptureRecord[]>(
+    `/api/files/captures?limit=${encodeURIComponent(String(limit))}`
+  );
+  if (!res.ok) {
+    return {
+      data: [],
+      dataOrigin: 'none',
+      connectionState: res.status !== undefined ? 'connected' : 'disconnected',
+      statusCode: res.status,
+      error: res.error,
+    };
+  }
+  return {
+    data: Array.isArray(res.data) ? res.data : [],
     dataOrigin: 'backend',
     connectionState: 'connected',
     statusCode: res.status,
