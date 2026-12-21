@@ -1,3 +1,4 @@
+﻿import type { NotificationChannelStatus, RestrictedFolder, RestrictedFolderHistoryEntry, RestrictedFolderUnlockResult } from '../types/soc';
 import {
   AgentHealthStatus,
   Alert,
@@ -373,7 +374,7 @@ export async function checkHealth(): Promise<SystemStatus> {
   }
 
   const mlDetail = mlInfo
-    ? `${mlInfo.model_version}${mlInfo.is_provisional ? ' (provisional baseline)' : ` (${mlInfo.training_samples} samples)`} · AI: ${aiInfo?.configured ? aiInfo.model : 'local synthesis (external LLM not configured)'}`
+    ? `${mlInfo.model_version}${mlInfo.is_provisional ? ' (provisional baseline)' : ` (${mlInfo.training_samples} samples)`} Â· AI: ${aiInfo?.configured ? aiInfo.model : 'local synthesis (external LLM not configured)'}`
     : 'POST /api/events/{event_id}/analyze active';
 
   return {
@@ -390,11 +391,11 @@ export async function checkHealth(): Promise<SystemStatus> {
     ml: mlInfo,
     ai: aiInfo,
     auth: authInfo,
-    message: `Connected to ${serviceName} at ${safeBaseUrl} (${res.latencyMs}ms · ${dbLabel} ${dbStatus}).`,
+    message: `Connected to ${serviceName} at ${safeBaseUrl} (${res.latencyMs}ms Â· ${dbLabel} ${dbStatus}).`,
     error: null,
     lastChecked: checkedAt,
     tools: [
-      { name: 'FastAPI Core API', status: 'connected', detail: `HTTP 200 · ${res.latencyMs}ms` },
+      { name: 'FastAPI Core API', status: 'connected', detail: `HTTP 200 Â· ${res.latencyMs}ms` },
       {
         name: dbLabel,
         status: dbStatus === 'connected' ? 'connected' : 'unavailable',
@@ -409,8 +410,8 @@ export async function checkHealth(): Promise<SystemStatus> {
         name: 'Incident & Operations API',
         status: dbStatus === 'connected' ? 'connected' : 'unavailable',
         detail: hasSession
-          ? `Signed in (${currentSession?.user.username} · ${currentSession?.user.role})`
-          : 'GET /api/incidents active · Sign in for write triage',
+          ? `Signed in (${currentSession?.user.username} Â· ${currentSession?.user.role})`
+          : 'GET /api/incidents active Â· Sign in for write triage',
       },
       {
         name: 'ML & AI Investigation Service',
@@ -421,7 +422,7 @@ export async function checkHealth(): Promise<SystemStatus> {
         name: 'SOAR Active Response & Audit Ledger',
         status: hasSession ? 'connected' : 'disconnected',
         detail: hasSession
-          ? 'Authenticated RBAC session · Admin required for approve/reject/rollback'
+          ? 'Authenticated RBAC session Â· Admin required for approve/reject/rollback'
           : 'Sign in required for SOAR proposals & /api/audit',
       },
     ],
@@ -648,7 +649,7 @@ export function normalizeAlertFromApi(
     sourceKey: inferredSourceKey,
     sourceDetail:
       raw.sourceDetail ||
-      (hasSourceTool ? `${sourceTool} · backend` : 'Not provided by /api/alerts'),
+      (hasSourceTool ? `${sourceTool} Â· backend` : 'Not provided by /api/alerts'),
     anomalyScore,
     hasAnomalyScore,
     anomalyLabel:
@@ -845,7 +846,7 @@ function parseIncidentNotes(raw: BackendIncidentPayload): {
 function deriveInitials(name: string): string {
   const cleaned = name.replace(/\([^)]*\)/g, ' ').trim();
   const parts = cleaned.split(/\s+/).filter(Boolean);
-  if (parts.length === 0) return '—';
+  if (parts.length === 0) return 'â€”';
   if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
   return `${parts[0][0] ?? ''}${parts[parts.length - 1][0] ?? ''}`.toUpperCase();
 }
@@ -958,7 +959,7 @@ export function normalizeIncidentFromApi(
     signalSummary,
     assignee,
     hasAssignee,
-    assigneeInitials: raw.assigneeInitials || (hasAssignee ? deriveInitials(assignee) : '—'),
+    assigneeInitials: raw.assigneeInitials || (hasAssignee ? deriveInitials(assignee) : 'â€”'),
     assigneeType:
       raw.assigneeType ||
       (hasAssignee && assignee.toLowerCase().includes('kova')
@@ -1403,7 +1404,7 @@ export async function ingestLiveEventAndRefresh(
     alertGeneratedByBackend,
     alertsResult: alertsRes,
     metricsResult: metricsRes,
-    refreshError: refreshErrors.length > 0 ? refreshErrors.join(' · ') : undefined,
+    refreshError: refreshErrors.length > 0 ? refreshErrors.join(' Â· ') : undefined,
   };
 }
 
@@ -1718,8 +1719,8 @@ export function normalizeThreatAnalysisFromApi(
       (typeof raw.deviationSummary === 'string' && raw.deviationSummary.trim()) ||
       (hasAnomalyScore && anomalyScore !== null
         ? isRuleBasedPriority
-          ? `Rule-based severity priority (${anomalyScore}/100) from ${severity} severity — not an ML anomaly or confirmed attack`
-          : `Statistical anomaly deviation (${anomalyScore}/100 · ${modelVersion ?? 'ML'}) — analyst verification required`
+          ? `Rule-based severity priority (${anomalyScore}/100) from ${severity} severity â€” not an ML anomaly or confirmed attack`
+          : `Statistical anomaly deviation (${anomalyScore}/100 Â· ${modelVersion ?? 'ML'}) â€” analyst verification required`
         : 'No ML anomaly score returned by backend'),
     hypothesisTitle:
       (typeof raw.hypothesisTitle === 'string' && raw.hypothesisTitle.trim()) || eventType,
@@ -1802,12 +1803,12 @@ function buildUnavailableBackendDossier(
     isMissingCredentials || isEventNotFound || isUnimplemented ? 'unavailable' : 'error';
 
   const investigationStatus = isMissingCredentials
-    ? 'UNAVAILABLE · MISSING AI CREDENTIALS'
+    ? 'UNAVAILABLE Â· MISSING AI CREDENTIALS'
     : isEventNotFound
-      ? 'UNAVAILABLE · EVENT NOT IN SECURITY_EVENTS'
+      ? 'UNAVAILABLE Â· EVENT NOT IN SECURITY_EVENTS'
       : isUnimplemented
-        ? 'UNAVAILABLE · ENDPOINT NOT IMPLEMENTED'
-        : 'ERROR · ANALYSIS FAILED';
+        ? 'UNAVAILABLE Â· ENDPOINT NOT IMPLEMENTED'
+        : 'ERROR Â· ANALYSIS FAILED';
 
   const host = fallbackAlert?.host ?? 'Unattributed host';
   const sourceTool = fallbackAlert?.source_tool ?? 'Unavailable';
@@ -1849,7 +1850,7 @@ function buildUnavailableBackendDossier(
     deviationScore: anomalyScore ?? 0,
     deviationSummary: hasAnomalyScore
       ? `ML-derived deviation (${anomalyScore}/100) from alert telemetry`
-      : 'ML anomaly score unavailable — backend scoring service not active',
+      : 'ML anomaly score unavailable â€” backend scoring service not active',
     hypothesisTitle: eventType,
     confidenceWeight: 'Unavailable',
     correlatedSensors: sourceTool,
@@ -2771,7 +2772,7 @@ export function subscribeToLiveEvents(
         return;
       }
       if (response.status === 403) {
-        // Explicit access denied — do not silently treat as unsupported SSE.
+        // Explicit access denied â€” do not silently treat as unsupported SSE.
         emitState('forbidden');
         options?.onForbidden?.();
         return;
@@ -2842,3 +2843,171 @@ export function subscribeToLiveEvents(
 
 
 
+
+async function rfFetchJson<T>(
+  path: string,
+  init: RequestInit = {}
+): Promise<{ ok: boolean; status?: number; data: T | null; error?: string }> {
+  const baseUrl = getApiBaseUrl();
+  if (!baseUrl) return { ok: false, data: null, error: 'Backend URL not configured.' };
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 15000);
+  try {
+    const session = getAuthSession();
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      ...(init.headers as Record<string, string> | undefined),
+    };
+    if (session?.token) headers.Authorization = `Bearer ${session.token}`;
+    const response = await fetch(`${baseUrl.replace(/\/+$/, '')}${path}`, {
+      ...init,
+      headers,
+      signal: controller.signal,
+    });
+    const body = await response.json().catch(() => null);
+    if (!response.ok) {
+      const msg =
+        body?.error?.message ||
+        body?.detail?.error?.message ||
+        body?.detail?.message ||
+        (typeof body?.detail === 'string' ? body.detail : null) ||
+        body?.message ||
+        `HTTP ${response.status}`;
+      return { ok: false, status: response.status, data: body as T | null, error: String(msg) };
+    }
+    return { ok: true, status: response.status, data: body as T };
+  } catch (err) {
+    return {
+      ok: false,
+      data: null,
+      error: err instanceof Error && err.name === 'AbortError' ? 'Request timed out.' : 'Network error.',
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function fetchRestrictedFoldersApi(): Promise<ApiResult<RestrictedFolder[]>> {
+  const res = await rfFetchJson<RestrictedFolder[]>('/api/restricted-folders');
+  if (!res.ok) {
+    return { data: [], dataOrigin: 'none', connectionState: res.status !== undefined ? 'connected' : 'disconnected', statusCode: res.status, error: res.error };
+  }
+  return { data: Array.isArray(res.data) ? res.data : [], dataOrigin: 'backend', connectionState: 'connected', statusCode: res.status };
+}
+
+export async function createRestrictedFolderApi(payload: {
+  name: string;
+  folder_path: string;
+  description?: string;
+  password: string;
+  write_password?: string;
+  severity_on_fail: 'medium' | 'high' | 'critical';
+  notify_phone: boolean;
+}): Promise<ApiResult<RestrictedFolder | null>> {
+  const res = await rfFetchJson<RestrictedFolder>('/api/restricted-folders', { method: 'POST', body: JSON.stringify(payload) });
+  if (!res.ok) {
+    return { data: null, dataOrigin: 'none', connectionState: res.status !== undefined ? 'connected' : 'disconnected', statusCode: res.status, error: res.error ?? 'Failed to create restricted folder.' };
+  }
+  return { data: res.data, dataOrigin: 'backend', connectionState: 'connected', statusCode: res.status };
+}
+
+export async function updateRestrictedFolderWritePasswordApi(
+  folderId: string,
+  writePassword: string | null
+): Promise<ApiResult<RestrictedFolder | null>> {
+  const res = await rfFetchJson<RestrictedFolder>(`/api/restricted-folders/${encodeURIComponent(folderId)}/write-password`, {
+    method: 'PATCH',
+    body: JSON.stringify({ write_password: writePassword }),
+  });
+  if (!res.ok) {
+    return { data: null, dataOrigin: 'none', connectionState: res.status !== undefined ? 'connected' : 'disconnected', statusCode: res.status, error: res.error ?? 'Failed to update write password.' };
+  }
+  return { data: res.data, dataOrigin: 'backend', connectionState: 'connected', statusCode: res.status };
+}
+
+export async function deleteRestrictedFolderApi(folderId: string): Promise<ApiResult<{ deleted: boolean } | null>> {
+  const res = await rfFetchJson<{ deleted: boolean }>(`/api/restricted-folders/${encodeURIComponent(folderId)}`, { method: 'DELETE' });
+  if (!res.ok) {
+    return { data: null, dataOrigin: 'none', connectionState: res.status !== undefined ? 'connected' : 'disconnected', statusCode: res.status, error: res.error ?? 'Failed to remove restricted folder.' };
+  }
+  return { data: res.data ?? { deleted: true }, dataOrigin: 'backend', connectionState: 'connected', statusCode: res.status };
+}
+
+export async function fetchRestrictedFolderHistoryApi(): Promise<ApiResult<RestrictedFolderHistoryEntry[]>> {
+  const res = await rfFetchJson<RestrictedFolderHistoryEntry[]>('/api/restricted-folders/history?limit=150');
+  if (!res.ok) {
+    return { data: [], dataOrigin: 'none', connectionState: res.status !== undefined ? 'connected' : 'disconnected', statusCode: res.status, error: res.error };
+  }
+  return { data: Array.isArray(res.data) ? res.data : [], dataOrigin: 'backend', connectionState: 'connected', statusCode: res.status };
+}
+
+export async function unlockRestrictedFolderApi(
+  folderId: string,
+  password: string,
+  actor?: string,
+  scope: 'view' | 'write' = 'view'
+): Promise<ApiResult<RestrictedFolderUnlockResult | null>> {
+  const res = await rfFetchJson<{
+    granted?: boolean;
+    access_id?: string;
+    message?: string;
+    alert?: Record<string, unknown> | null;
+    notification_summary?: string | null;
+    accessed_at?: string;
+  }>(`/api/restricted-folders/${encodeURIComponent(folderId)}/unlock`, {
+    method: 'POST',
+    body: JSON.stringify({ password, actor, scope }),
+  });
+  const body = res.data;
+  if (res.status === 401 && body && body.granted === false) {
+    const normalizedAlert = body.alert ? normalizeAlertFromApi(body.alert, 0) : null;
+    return {
+      data: {
+        granted: false,
+        access_id: body.access_id,
+        message: body.message ?? 'Wrong password! Security alert triggered immediately.',
+        alert: normalizedAlert,
+        notification_summary: body.notification_summary ?? null,
+        accessed_at: body.accessed_at,
+      },
+      dataOrigin: 'backend',
+      connectionState: 'connected',
+      statusCode: 401,
+    };
+  }
+  if (!res.ok) {
+    return { data: null, dataOrigin: 'none', connectionState: res.status !== undefined ? 'connected' : 'disconnected', statusCode: res.status, error: res.error ?? 'Failed to verify password.' };
+  }
+  return {
+    data: {
+      granted: Boolean(body?.granted),
+      access_id: body?.access_id,
+      message: body?.message ?? 'Access granted.',
+      alert: null,
+      notification_summary: null,
+      accessed_at: body?.accessed_at,
+    },
+    dataOrigin: 'backend',
+    connectionState: 'connected',
+    statusCode: res.status,
+  };
+}
+
+export async function fetchNotificationStatusApi(): Promise<ApiResult<NotificationChannelStatus | null>> {
+  const res = await rfFetchJson<NotificationChannelStatus>('/api/notifications/status');
+  if (!res.ok) {
+    return { data: null, dataOrigin: 'none', connectionState: res.status !== undefined ? 'connected' : 'disconnected', statusCode: res.status, error: res.error };
+  }
+  return { data: res.data, dataOrigin: 'backend', connectionState: 'connected', statusCode: res.status };
+}
+
+export async function sendTestNotificationApi(message?: string): Promise<ApiResult<{ summary: string; any_sent: boolean } | null>> {
+  const res = await rfFetchJson<{ summary: string; any_sent: boolean }>('/api/notifications/test', {
+    method: 'POST',
+    body: JSON.stringify(message ? { message } : {}),
+  });
+  if (!res.ok) {
+    return { data: null, dataOrigin: 'none', connectionState: res.status !== undefined ? 'connected' : 'disconnected', statusCode: res.status, error: res.error ?? 'Failed to send test notification.' };
+  }
+  return { data: res.data, dataOrigin: 'backend', connectionState: 'connected', statusCode: res.status };
+}

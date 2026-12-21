@@ -1,4 +1,4 @@
-import React from 'react';
+﻿import React from 'react';
 import { AuthSession, NavSection, SystemStatus } from '../types/soc';
 
 interface SidebarProps {
@@ -31,6 +31,7 @@ const NAV_GROUPS: Array<{
       { id: 'log-management', label: 'Log Management', hint: 'Event records', icon: 'database' },
       { id: 'performance', label: 'Performance', hint: 'Health & benchmarks', icon: 'monitoring' },
       { id: 'audit-trail', label: 'Audit Trail', hint: 'Activity history', icon: 'fingerprint' },
+      { id: 'restricted-folders', label: 'Restricted folders', hint: 'Password-locked folders & phone alerts', icon: 'folder_lock' },
     ],
   },
   {
@@ -195,3 +196,4 @@ export const Sidebar: React.FC<SidebarProps> = ({
     </>
   );
 };
+

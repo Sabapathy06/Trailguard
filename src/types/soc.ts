@@ -1,4 +1,5 @@
-export type NavSection =
+﻿export type NavSection =
+  | 'restricted-folders'
   | 'dashboard'
   | 'threat-detection'
   | 'incidents'
@@ -570,4 +571,55 @@ export interface ToastNotice {
   id: string;
   message: string;
   tone: 'primary' | 'warning' | 'critical' | 'info';
+}
+
+export interface RestrictedFolder {
+  folder_id: string;
+  name: string;
+  folder_path: string;
+  description?: string | null;
+  severity_on_fail: 'medium' | 'high' | 'critical';
+  notify_phone: boolean;
+  has_separate_write_password?: boolean;
+  created_by: string;
+  created_at: string;
+  granted_count: number;
+  denied_count: number;
+  last_outcome?: 'GRANTED' | 'DENIED' | null;
+  last_accessed_at?: string | null;
+}
+
+export interface RestrictedFolderHistoryEntry {
+  access_id: string;
+  folder_id: string;
+  folder_name: string;
+  actor: string;
+  source_ip?: string | null;
+  outcome: 'GRANTED' | 'DENIED';
+  alert_id?: string | null;
+  notification_summary?: string | null;
+  accessed_at: string;
+}
+
+export interface NotificationChannelStatus {
+  gmail: {
+    configured: boolean;
+    provider?: string | null;
+    recipient?: string | null;
+  };
+  whatsapp: {
+    configured: boolean;
+    provider?: string | null;
+    recipient?: string | null;
+    recipient_count?: number;
+  };
+}
+
+export interface RestrictedFolderUnlockResult {
+  granted: boolean;
+  access_id?: string;
+  message: string;
+  alert?: AlertEvent | null;
+  notification_summary?: string | null;
+  accessed_at?: string;
 }

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+﻿import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AuthModal, AuthModalView } from './components/AuthModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { OnboardingTour } from './components/OnboardingTour';
@@ -65,6 +65,7 @@ import { DashboardView } from './views/DashboardView';
 import { AlertsView } from './views/AlertsView';
 import { IncidentsView } from './views/IncidentsView';
 import { AiInvestigationView } from './views/AiInvestigationView';
+import { RestrictedFoldersView } from './views/RestrictedFoldersView';
 import {
   AuditTrailView,
   LogManagementView,
@@ -327,7 +328,7 @@ export default function App() {
         if (meRes?.statusCode === 401) {
           clearPrivilegedSessionState();
           if (storedSession) {
-            pushToast('Session expired or invalidated on server — please sign in again.', 'warning');
+            pushToast('Session expired or invalidated on server â€” please sign in again.', 'warning');
           }
         } else if (meRes?.dataOrigin === 'backend' && meRes.data && storedSession) {
           setAuthSession({ token: storedSession.token, user: meRes.data });
@@ -626,10 +627,10 @@ export default function App() {
         },
         onUnauthorized: () => {
           clearPrivilegedSessionState();
-          pushToast('Session expired while connecting to live stream — please sign in again.', 'warning');
+          pushToast('Session expired while connecting to live stream â€” please sign in again.', 'warning');
         },
         onForbidden: () => {
-          pushToast('Access denied to real-time stream (HTTP 403) — check your role permissions.', 'warning');
+          pushToast('Access denied to real-time stream (HTTP 403) â€” check your role permissions.', 'warning');
         },
       }
     );
@@ -1349,6 +1350,22 @@ export default function App() {
             />
           )}
 
+          {activeSection === 'restricted-folders' && (
+            <RestrictedFoldersView
+              systemStatus={systemStatus}
+              authSession={authSession}
+              authSupported={authSupported}
+              onOpenAuth={() => setAuthModalOpen(true)}
+              onInstantAlert={(alert) => {
+                setAlerts((prev) => deduplicateAlerts([alert], prev));
+                setSelectedInvestigationId(alert.event_id);
+              }}
+              onRefreshAudit={refreshLiveAuditAndSoar}
+              onNavigateAlerts={() => setActiveSection('threat-detection')}
+              onToast={pushToast}
+            />
+          )}
+
           {activeSection === 'settings' && (
             <SettingsView
               theme={theme}
@@ -1495,3 +1512,4 @@ export default function App() {
     </div>
   );
 }
+
