@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+﻿#!/usr/bin/env python3
 """Real OS folder locker + password gate connected to TrailGuard.
 
 Features:
@@ -31,6 +31,7 @@ import socket
 import stat
 import subprocess
 import sys
+import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -222,6 +223,57 @@ def create_windows_folder_shortcut(*, folder_path: Path, launcher_path: Path) ->
         print(f"[warn] Could not create Windows shortcut: {result.stderr.strip()}", file=sys.stderr)
         return None
     return shortcut_path
+
+
+def session_marker_path(folder_id: str) -> Path:
+    safe_id = _SAFE_NAME_RE.sub("_", folder_id.strip()).strip("_") or "folder"
+    return Path(tempfile.gettempdir()) / f"trailguard_session_{safe_id}.lock"
+
+
+def acquire_session_marker(folder_id: str) -> Path:
+    marker = session_marker_path(folder_id)
+    try:
+        marker.write_text(str(os.getpid()), encoding="utf-8")
+    except OSError:
+        pass
+    return marker
+
+
+def release_session_marker(folder_id: str) -> None:
+    try:
+        session_marker_path(folder_id).unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _is_pid_running(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    if platform.system() == "Windows":
+        res = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/NH"], check=False, capture_output=True, text=True)
+        return res.returncode == 0 and str(pid) in res.stdout
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+def is_session_active(folder_id: str) -> bool:
+    marker = session_marker_path(folder_id)
+    if not marker.exists():
+        return False
+    try:
+        pid = int(marker.read_text(encoding="utf-8").strip())
+    except (OSError, ValueError):
+        return False
+    if _is_pid_running(pid):
+        return True
+    try:
+        marker.unlink(missing_ok=True)
+    except OSError:
+        pass
+    return False
 
 
 def set_folder_readonly(folder_path: Path) -> bool:
@@ -574,12 +626,13 @@ def main() -> int:
             if lock_workstation():
                 print("[LOCKED]  Workstation screen locked via native OS lock screen.")
         else:
-            _notify_gui(args.gui, "Access Denied — Alert Sent", detail, is_error=True)
+            _notify_gui(args.gui, "Access Denied â€” Alert Sent", detail, is_error=True)
         return 1
 
     print(f"[GRANTED] {data.get('message', 'Access granted and logged in history.')}")
     if target_path:
         if args.manage_lock:
+            acquire_session_marker(folder_id)
             if args.hide_folder:
                 unhide_local_folder(target_path)
             if args.read_only:
@@ -620,7 +673,7 @@ def main() -> int:
                                 if args.lock_screen:
                                     lock_workstation()
                                 else:
-                                    _notify_gui(args.gui, "Write Access Denied — Alert Sent", detail, is_error=True)
+                                    _notify_gui(args.gui, "Write Access Denied â€” Alert Sent", detail, is_error=True)
                             else:
                                 unlock_local_folder(target_path)
                                 if args.gui:
@@ -654,6 +707,7 @@ def main() -> int:
                     print(f"[LOCKED]  Re-locked: {target_path}")
                 if args.hide_folder:
                     hide_local_folder(target_path)
+                release_session_marker(folder_id)
         elif open_local_folder(target_path):
             print(f"[OPENED]  {target_path}")
     return 0
