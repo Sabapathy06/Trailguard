@@ -431,7 +431,7 @@ def create_restricted_folder(
     return _serialize_folder(row)
 
 
-@restricted_router.patch("/api/restricted-folders/{folder_id}/write-password")
+@restricted_router.patch("/api/restricted-folders/{folder_id}/write-password", response_model=None)
 def update_restricted_folder_write_password(
     folder_id: str,
     payload: RestrictedFolderWritePasswordUpdate,
@@ -497,6 +497,7 @@ def list_restricted_folder_history(
 @restricted_router.post(
     "/api/restricted-folders/{folder_id}/unlock",
     dependencies=[Depends(_rate_limit_unlock)],
+    response_model=None,
 )
 def unlock_restricted_folder(
     folder_id: str,
@@ -529,7 +530,7 @@ def unlock_restricted_folder(
     return result
 
 
-@restricted_router.delete("/api/restricted-folders/{folder_id}")
+@restricted_router.delete("/api/restricted-folders/{folder_id}", response_model=None)
 def delete_restricted_folder(
     folder_id: str,
     admin: AuthUserPublic = Depends(require_admin),
