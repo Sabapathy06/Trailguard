@@ -62,12 +62,16 @@ def _current_os_user() -> str:
 
 
 def build_lock_command(folder_path: Path, system: str | None = None, user: str | None = None) -> list[str]:
-    """Build safe argument list (shell=False) to deny direct folder opening."""
+    """Build safe argument list (shell=False) to deny direct folder opening and listing.
+
+    Denies Read/List/Execute/Write/Delete while keeping READ_CONTROL & WRITE_DAC
+    so `icacls /remove:d` can always restore access cleanly without risking files.
+    """
     os_name = system or platform.system()
     target = str(folder_path.resolve())
     if os_name == "Windows":
         account = user or _current_os_user()
-        return ["icacls", target, "/deny", f"{account}:(OI)(CI)(RD,WD,AD,DC)"]
+        return ["icacls", target, "/deny", f"{account}:(OI)(CI)(RX,W,DC,DE)"]
     return ["chmod", "000", target]
 
 
@@ -82,12 +86,12 @@ def build_unlock_command(folder_path: Path, system: str | None = None, user: str
 
 
 def build_readonly_lock_command(folder_path: Path, system: str | None = None, user: str | None = None) -> list[str]:
-    """Build safe argument list (shell=False) that allows viewing files while blocking Paste/Cut/Delete."""
+    """Build safe argument list (shell=False) that allows viewing files while blocking Paste/Cut/Rename/Delete."""
     os_name = system or platform.system()
     target = str(folder_path.resolve())
     if os_name == "Windows":
         account = user or _current_os_user()
-        return ["icacls", target, "/deny", f"{account}:(OI)(CI)(WD,AD,DC,DE)"]
+        return ["icacls", target, "/deny", f"{account}:(OI)(CI)(W,WD,AD,DC,DE)"]
     return ["chmod", "500", target]
 
 
@@ -155,6 +159,69 @@ def unlock_local_folder(folder_path: Path) -> bool:
     except OSError as exc:
         print(f"[warn] Could not unlock folder via chmod: {exc}", file=sys.stderr)
         return False
+
+
+def verify_folder_locked(folder_path: Path) -> bool:
+    """Return True if attempting to list the folder is actually blocked by OS permissions."""
+    resolved = folder_path.expanduser().resolve()
+    try:
+        os.listdir(resolved)
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return True
+
+
+def hide_local_folder(folder_path: Path) -> bool:
+    """Mark a locked Windows folder Hidden+System so File Explorer shows the password shortcut instead."""
+    if platform.system() != "Windows":
+        return False
+    resolved = str(folder_path.expanduser().resolve())
+    result = subprocess.run(["attrib", "+h", "+s", resolved], check=False, capture_output=True, text=True)
+    return result.returncode == 0
+
+
+def unhide_local_folder(folder_path: Path) -> bool:
+    """Clear Hidden+System attributes on a Windows folder so it is visible when unlocked."""
+    if platform.system() != "Windows":
+        return False
+    resolved = str(folder_path.expanduser().resolve())
+    result = subprocess.run(["attrib", "-h", "-s", resolved], check=False, capture_output=True, text=True)
+    return result.returncode == 0
+
+
+def create_windows_folder_shortcut(*, folder_path: Path, launcher_path: Path) -> Path | None:
+    """Create a folder-icon `.lnk` shortcut pointing to the password launcher (Windows only)."""
+    if platform.system() != "Windows":
+        return None
+    resolved = folder_path.expanduser().resolve()
+    shortcut_path = resolved.parent / f"{resolved.name}.lnk"
+    ps_script = (
+        "$ws = New-Object -ComObject WScript.Shell; "
+        "$sc = $ws.CreateShortcut($env:TG_SHORTCUT); "
+        "$sc.TargetPath = $env:TG_TARGET; "
+        "$sc.WorkingDirectory = $env:TG_WORKDIR; "
+        "$sc.IconLocation = 'shell32.dll,47'; "
+        "$sc.WindowStyle = 7; "
+        "$sc.Description = 'TrailGuard password-protected folder'; "
+        "$sc.Save()"
+    )
+    env = os.environ.copy()
+    env["TG_SHORTCUT"] = str(shortcut_path)
+    env["TG_TARGET"] = str(launcher_path.resolve())
+    env["TG_WORKDIR"] = str(launcher_path.resolve().parent)
+    result = subprocess.run(
+        ["powershell", "-NoProfile", "-Command", ps_script],
+        check=False,
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+    if result.returncode != 0 or not shortcut_path.exists():
+        print(f"[warn] Could not create Windows shortcut: {result.stderr.strip()}", file=sys.stderr)
+        return None
+    return shortcut_path
 
 
 def set_folder_readonly(folder_path: Path) -> bool:
@@ -240,6 +307,7 @@ def create_double_click_launcher(
     system: str | None = None,
     lock_screen: bool = False,
     read_only: bool = False,
+    hide_folder: bool = False,
 ) -> Path:
     """Create a double-click launcher right next to the locked folder."""
     resolved = folder_path.expanduser().resolve()
@@ -251,6 +319,8 @@ def create_double_click_launcher(
         extra_flags += " --lock-screen"
     if read_only:
         extra_flags += " --read-only"
+    if hide_folder:
+        extra_flags += " --hide-folder"
 
     if os_name == "Windows":
         launcher = resolved.parent / f"Open_{safe_label}.bat"
@@ -410,9 +480,32 @@ def main() -> int:
     parser.add_argument(
         "--read-only",
         action="store_true",
-        help="Open folder in Read-Only mode (blocks Paste/Cut/Rename/Delete until re-verified)",
+        help="Open folder in Read-Only mode (blocks Paste/Cut/Rename/Delete until write password verified)",
+    )
+    parser.add_argument(
+        "--hide-folder",
+        action="store_true",
+        help="On Windows, hide the locked raw folder and place a lock-icon shortcut that prompts for password",
+    )
+    parser.add_argument(
+        "--status",
+        action="store_true",
+        help="Check whether the target folder is currently blocked from direct access",
     )
     args = parser.parse_args()
+
+    target_raw = args.folder_path.strip()
+    target_path = Path(target_raw).expanduser().resolve() if target_raw else None
+
+    if args.status:
+        if not target_path:
+            print("[error] --folder-path is required with --status.", file=sys.stderr)
+            return 2
+        if verify_folder_locked(target_path):
+            print(f"[LOCKED]   Direct access is blocked on: {target_path}")
+            return 0
+        print(f"[UNLOCKED] Folder is currently accessible directly: {target_path}")
+        return 1
 
     folder_id = (args.folder_id or "").strip()
     if not folder_id:
@@ -427,16 +520,22 @@ def main() -> int:
         print(f"[error] {exc}", file=sys.stderr)
         return 2
 
-    target_raw = args.folder_path.strip()
-    target_path = Path(target_raw).expanduser().resolve() if target_raw else None
-
     if args.lock or args.install_shortcut:
         if not target_path:
             print("[error] --folder-path is required with --lock or --install-shortcut.", file=sys.stderr)
             return 2
         if args.lock:
             if lock_local_folder(target_path):
-                print(f"[LOCKED]   Direct access blocked on: {target_path}")
+                if verify_folder_locked(target_path):
+                    print(f"[LOCKED]   Verified direct access blocked on: {target_path}")
+                else:
+                    print(
+                        f"[WARN]     icacls ran but folder is still listable: {target_path}\n"
+                        "           Re-run PowerShell as Administrator or confirm no elevated session owns access.",
+                        file=sys.stderr,
+                    )
+            if args.hide_folder and hide_local_folder(target_path):
+                print(f"[HIDDEN]   Raw folder hidden from File Explorer: {target_path}")
         if args.install_shortcut:
             launcher = create_double_click_launcher(
                 folder_path=target_path,
@@ -444,8 +543,13 @@ def main() -> int:
                 api_url=api_url,
                 lock_screen=args.lock_screen,
                 read_only=args.read_only,
+                hide_folder=args.hide_folder,
             )
-            print(f"[SHORTCUT] Double-click this to open with password: {launcher}")
+            print(f"[SHORTCUT] Double-click launcher created: {launcher}")
+            if args.hide_folder and platform.system() == "Windows":
+                lnk = create_windows_folder_shortcut(folder_path=target_path, launcher_path=launcher)
+                if lnk:
+                    print(f"[SHORTCUT] Lock-icon File Explorer shortcut created: {lnk}")
         return 0
 
     folder_label = target_path.name if target_path else folder_id
@@ -476,6 +580,8 @@ def main() -> int:
     print(f"[GRANTED] {data.get('message', 'Access granted and logged in history.')}")
     if target_path:
         if args.manage_lock:
+            if args.hide_folder:
+                unhide_local_folder(target_path)
             if args.read_only:
                 set_folder_readonly(target_path)
             else:
@@ -489,7 +595,7 @@ def main() -> int:
                             "TrailGuard Read-Only Mode",
                             f"'{folder_label}' is open in READ-ONLY mode.\n"
                             "Paste, Cut, Rename, and Delete are blocked by OS permissions.\n\n"
-                            "Click YES to re-enter your TrailGuard password for full write access,\n"
+                            "Click YES to enter your WRITE / ADMIN password for editing,\n"
                             "or NO when finished to RE-LOCK the folder immediately.",
                         )
                     else:
@@ -546,6 +652,8 @@ def main() -> int:
                     unlock_local_folder(target_path)
                 if lock_local_folder(target_path):
                     print(f"[LOCKED]  Re-locked: {target_path}")
+                if args.hide_folder:
+                    hide_local_folder(target_path)
         elif open_local_folder(target_path):
             print(f"[OPENED]  {target_path}")
     return 0
