@@ -8,34 +8,34 @@ interface SidebarProps {
   authSession?: AuthSession | null;
   mobileOpen: boolean;
   onCloseMobile: () => void;
-  onOpenGuide?: () => void;
 }
 
 const NAV_GROUPS: Array<{
   heading: string;
-  items: Array<{ id: NavSection; label: string; hint: string; icon: string }>;
+  items: Array<{ id: NavSection; label: string; icon: string }>;
 }> = [
   {
-    heading: 'Overview',
+    heading: 'OVERVIEW',
     items: [
-      { id: 'dashboard', label: 'Dashboard', hint: 'Summary & priorities', icon: 'grid_view' },
-      { id: 'threat-detection', label: 'Alerts', hint: 'Detected threats', icon: 'security' },
-      { id: 'incidents', label: 'Incidents', hint: 'Cases & timelines', icon: 'notifications_active' },
-      { id: 'ai-investigation', label: 'AI Investigation', hint: 'Evidence & analysis', icon: 'psychology' },
+      { id: 'dashboard', label: 'Dashboard', icon: 'grid_view' },
+      { id: 'threat-detection', label: 'Threat detection', icon: 'security' },
+      { id: 'incidents', label: 'Incidents', icon: 'notifications_active' },
+      { id: 'ai-investigation', label: 'AI investigation', icon: 'auto_awesome' },
     ],
   },
   {
-    heading: 'Operations',
+    heading: 'OPERATIONS',
     items: [
-      { id: 'response-queue', label: 'Response Queue', hint: 'Approvals & actions', icon: 'inbox' },
-      { id: 'log-management', label: 'Log Management', hint: 'Event records', icon: 'database' },
-      { id: 'performance', label: 'Performance', hint: 'Health & benchmarks', icon: 'monitoring' },
-      { id: 'audit-trail', label: 'Audit Trail', hint: 'Activity history', icon: 'fingerprint' },
+      { id: 'response-queue', label: 'Response queue', icon: 'inbox' },
+      { id: 'restricted-folders', label: 'Restricted folders', icon: 'lock' },
+      { id: 'log-management', label: 'Log management', icon: 'database' },
+      { id: 'performance', label: 'Performance', icon: 'pulse_alert' },
+      { id: 'audit-trail', label: 'Audit trail', icon: 'fingerprint' },
     ],
   },
   {
-    heading: 'System',
-    items: [{ id: 'settings', label: 'Settings', hint: 'Account & setup', icon: 'tune' }],
+    heading: 'SYSTEM',
+    items: [{ id: 'settings', label: 'Settings', icon: 'tune' }],
   },
 ];
 
@@ -46,7 +46,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
   authSession,
   mobileOpen,
   onCloseMobile,
-  onOpenGuide,
 }) => {
   const handleNavClick = (section: NavSection) => {
     onNavigate(section);
@@ -55,58 +54,61 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   const isConnected = systemStatus.connectionState === 'connected';
   const dotClass = isConnected ? 'bg-status-operational' : 'bg-severity-medium';
-  const statusLabel = isConnected ? 'Backend connected' : 'Backend disconnected';
+  const statusLabel = isConnected ? 'FastAPI Backend Connected' : 'Disconnected · No Live Data';
 
   return (
     <>
       {mobileOpen && (
         <div
-          className="fixed inset-0 z-40 bg-black/60 lg:hidden"
+          className="fixed inset-0 z-40 bg-black/60 backdrop-blur-xs lg:hidden"
           onClick={onCloseMobile}
           aria-hidden="true"
         />
       )}
       <aside
-        className={`fixed left-0 top-0 h-full w-64 bg-surface-card z-50 flex flex-col justify-between select-none border-r border-border-subtle transition-transform duration-200 ${
+        className={`fixed left-0 top-0 h-full w-64 bg-surface-card z-50 flex flex-col justify-between select-none border-r border-border-subtle/60 transition-transform duration-200 ${
           mobileOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'
         }`}
       >
-        <div className="flex flex-col min-h-0 flex-1">
-          <div className="px-5 pt-5 pb-4 border-b border-border-subtle/70">
-            <div className="flex items-center justify-between gap-2">
+        <div className="flex flex-col min-h-0">
+          {/* Brand Lockup */}
+          <div className="px-5 pt-5 pb-3">
+            <div className="flex items-center justify-between">
               <button
                 type="button"
                 onClick={() => handleNavClick('dashboard')}
-                className="flex items-center gap-2.5 text-left rounded-lg"
+                className="flex items-center gap-2 text-left focus-visible:outline-2 focus-visible:outline-primary rounded-lg"
               >
                 <span className="material-symbols-outlined text-primary text-[24px]">shield</span>
                 <div className="flex flex-col">
-                  <span className="text-[17px] tracking-tight font-bold text-text-primary leading-none">
-                    TrailGuard
+                  <span className="text-[16px] tracking-tight font-bold text-text-primary lowercase leading-none">
+                    trailguard
                   </span>
-                  <span className="text-[11px] text-text-muted mt-1 leading-none">
-                    Security operations
+                  <span className="font-mono text-[10px] font-semibold tracking-widest text-text-muted mt-1">
+                    SECURITY OPERATIONS
                   </span>
                 </div>
               </button>
               <button
                 type="button"
                 onClick={onCloseMobile}
-                className="lg:hidden p-2 text-text-muted hover:text-text-primary hover:bg-surface-hover rounded-lg"
+                className="lg:hidden p-1 text-text-muted hover:text-text-primary rounded"
                 aria-label="Close navigation menu"
               >
                 <span className="material-symbols-outlined text-[20px]">close</span>
               </button>
             </div>
+
           </div>
 
+          {/* Navigation Groups */}
           <nav
             aria-label="Primary Sidebar Navigation"
-            className="px-3 py-3 flex flex-col gap-3 overflow-y-auto flex-1"
+            className="px-3 flex flex-col gap-1 overflow-y-auto flex-1 pb-4"
           >
             {NAV_GROUPS.map((group) => (
-              <div key={group.heading} className="flex flex-col gap-0.5">
-                <div className="px-3 pb-1 text-[11px] font-semibold text-text-muted">
+              <div key={group.heading} className="flex flex-col gap-1">
+                <div className="px-2 pt-3 pb-1 font-mono text-[10px] font-semibold tracking-[0.08em] text-text-muted uppercase">
                   {group.heading}
                 </div>
                 {group.items.map((item) => {
@@ -116,20 +118,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       key={item.id}
                       type="button"
                       aria-current={isActive ? 'page' : undefined}
-                      title={item.hint}
                       onClick={() => handleNavClick(item.id)}
-                      className={`flex items-center gap-3 px-3 py-2.5 rounded-lg text-left transition-colors min-h-[40px] ${
+                      className={`flex items-center gap-3 px-3 py-2 rounded-lg text-left transition-all whitespace-nowrap ${
                         isActive
-                          ? 'bg-surface-hover text-primary font-semibold'
+                          ? 'bg-surface-hover text-primary font-semibold shadow-[inset_2px_0_0_0_var(--tg-primary)]'
                           : 'text-text-secondary hover:bg-surface-hover hover:text-text-primary'
                       }`}
                     >
-                      <span className="material-symbols-outlined text-[19px] shrink-0">
+                      <span className="material-symbols-outlined text-[18px] shrink-0">
                         {item.icon}
                       </span>
-                      <span className="text-[13px] leading-tight whitespace-nowrap truncate">
-                        {item.label}
-                      </span>
+                      <span className="text-[12px] leading-4">{item.label}</span>
                     </button>
                   );
                 })}
@@ -138,28 +137,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </nav>
         </div>
 
-        <div className="p-3 flex flex-col gap-2 bg-surface-card border-t border-border-subtle">
-          {onOpenGuide && (
-            <button
-              type="button"
-              onClick={() => {
-                onOpenGuide();
-                onCloseMobile();
-              }}
-              className="flex items-center gap-2.5 px-3 py-2 rounded-lg text-text-secondary hover:text-text-primary hover:bg-surface-hover transition-colors text-left text-[13px]"
-            >
-              <span className="material-symbols-outlined text-[18px] text-primary">help</span>
-              <span>Getting started guide</span>
-            </button>
-          )}
-
+        {/* Footer System Health & Profile */}
+        <div className="p-3 flex flex-col gap-2 bg-surface-card border-t border-border-subtle/40">
           <button
             type="button"
             onClick={() => handleNavClick('performance')}
-            className="flex items-center gap-2.5 px-3 py-2 rounded-lg hover:bg-surface-hover transition-colors text-left"
+            className="flex items-center gap-2 px-2 py-1 rounded hover:bg-surface-hover transition-colors text-left"
           >
-            <span className={`inline-flex rounded-full h-2 w-2 shrink-0 ${dotClass}`} />
-            <span className="text-[12px] font-medium text-text-secondary truncate">
+            <span className="relative flex h-2 w-2 shrink-0">
+              {isConnected && (
+                <span className="animate-ping absolute inline-flex h-full w-full rounded-full opacity-75 bg-status-operational" />
+              )}
+              <span className={`relative inline-flex rounded-full h-2 w-2 ${dotClass}`} />
+            </span>
+            <span className="font-mono text-[11px] font-medium text-text-secondary truncate">
               {statusLabel}
             </span>
           </button>
@@ -167,27 +158,29 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <button
             type="button"
             onClick={() => handleNavClick('settings')}
-            className="flex items-center justify-between gap-2 p-2.5 rounded-lg bg-surface-container-low hover:bg-surface-hover transition-colors text-left"
+            className="flex items-center justify-between p-2 rounded-lg bg-surface-container-low hover:bg-surface-hover transition-colors text-left"
           >
-            <div className="flex items-center gap-2.5 min-w-0">
+            <div className="flex items-center gap-2 min-w-0">
               <div className="w-8 h-8 rounded-full bg-primary flex items-center justify-center shrink-0">
                 <span className="material-symbols-outlined text-on-primary text-[18px]">
                   person
                 </span>
               </div>
               <div className="flex flex-col min-w-0">
-                <span className="text-[13px] font-semibold text-text-primary leading-tight truncate">
-                  {authSession?.user.display_name || authSession?.user.username || 'Guest viewer'}
+                <span className="text-[12px] font-semibold text-text-primary leading-tight truncate">
+                  {authSession?.user.display_name || 'SOC Analyst'}
                 </span>
-                <span className="text-[11px] text-text-muted leading-tight truncate mt-0.5">
+                <span className="font-mono text-[11px] text-text-muted leading-tight truncate">
                   {authSession
-                    ? `${authSession.user.role.charAt(0).toUpperCase() + authSession.user.role.slice(1)} role`
-                    : 'Not signed in'}
+                    ? `${authSession.user.role.toUpperCase()} · ${isConnected ? 'Backend Live' : 'Offline'}`
+                    : isConnected
+                      ? 'Not signed in · Read-only'
+                      : 'Not signed in · Offline'}
                 </span>
               </div>
             </div>
-            <span className="material-symbols-outlined text-text-muted text-[18px] shrink-0">
-              chevron_right
+            <span className="material-symbols-outlined text-text-muted text-[18px]">
+              more_vert
             </span>
           </button>
         </div>

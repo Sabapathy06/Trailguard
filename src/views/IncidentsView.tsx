@@ -1,18 +1,8 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import {
-  AlertEvent,
-  DataOrigin,
-  Incident,
-  IncidentStatus,
-  Severity,
-  SystemStatus,
-} from '../types/soc';
-import { formatDatabaseLabel } from '../utils/socAnalytics';
-import { SEVERITY_GUIDES } from '../utils/uxHelpers';
+import React, { useMemo, useState } from 'react';
+import { DataOrigin, Incident, IncidentStatus, Severity, SystemStatus } from '../types/soc';
 
 interface IncidentsViewProps {
   incidents: Incident[];
-  alerts?: AlertEvent[];
   selectedIncidentId: string;
   systemStatus: SystemStatus;
   dataOrigin: DataOrigin;
@@ -25,8 +15,6 @@ interface IncidentsViewProps {
     severity: Severity;
     tactic: string;
     description?: string;
-    linked_event_id?: string;
-    linked_alert_id?: string;
   }) => void;
   onUpdateIncidentStatus: (id: string, status: IncidentStatus) => void;
   onAddNote?: (incidentId: string, content: string) => Promise<void> | void;
@@ -44,7 +32,6 @@ const HOT_VECTORS = ['#Ransomware', '#CredentialAccess', '#LateralMovement', '#C
 
 export const IncidentsView: React.FC<IncidentsViewProps> = ({
   incidents,
-  alerts = [],
   selectedIncidentId,
   systemStatus,
   dataOrigin,
@@ -70,73 +57,21 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
   const [activeVector, setActiveVector] = useState<string | null>(null);
   const [showRawJsonModal, setShowRawJsonModal] = useState(false);
   const [showCreateModal, setShowCreateModal] = useState(false);
-  const [wizardStep, setWizardStep] = useState<1 | 2 | 3 | 4>(1);
-  const [wizardError, setWizardError] = useState<string | null>(null);
 
   const [newTitle, setNewTitle] = useState('');
   const [newHost, setNewHost] = useState('');
   const [newSeverity, setNewSeverity] = useState<Severity>('high');
   const [newTactic, setNewTactic] = useState('TA0006 Credential Access');
   const [newDescription, setNewDescription] = useState('');
-  const [selectedLinkedEventId, setSelectedLinkedEventId] = useState<string>('');
   const [noteDraft, setNoteDraft] = useState('');
   const [postingNote, setPostingNote] = useState(false);
-
-  useEffect(() => {
-    if (!showRawJsonModal && !showCreateModal) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setShowRawJsonModal(false);
-        setShowCreateModal(false);
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [showRawJsonModal, showCreateModal]);
-
-  const assigneeOptions = useMemo(() => {
-    const map = new Map<string, string>();
-    for (const inc of incidents) {
-      if (!inc.hasAssignee || !inc.assignee || inc.assignee === 'Unavailable') {
-        map.set('unassigned', 'Unassigned / Unavailable');
-      } else {
-        const key = inc.assignee;
-        map.set(key, inc.assignee);
-      }
-    }
-    return Array.from(map.entries());
-  }, [incidents]);
-
-  const openCreateWizard = () => {
-    setWizardStep(1);
-    setWizardError(null);
-    setShowCreateModal(true);
-  };
-
-  const resetWizard = () => {
-    setNewTitle('');
-    setNewHost('');
-    setNewSeverity('high');
-    setNewTactic('TA0006 Credential Access');
-    setNewDescription('');
-    setSelectedLinkedEventId('');
-    setWizardStep(1);
-    setWizardError(null);
-    setShowCreateModal(false);
-  };
 
   const filteredIncidents = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return incidents.filter((inc) => {
       if (statusFilter !== 'all' && inc.status !== statusFilter) return false;
       if (severityFilter !== 'all' && inc.severity !== severityFilter) return false;
-      if (assigneeFilter !== 'all') {
-        if (assigneeFilter === 'unassigned') {
-          if (inc.hasAssignee && inc.assignee && inc.assignee !== 'Unavailable') return false;
-        } else if (inc.assignee !== assigneeFilter) {
-          return false;
-        }
-      }
+      if (assigneeFilter !== 'all' && inc.assigneeType !== assigneeFilter) return false;
       if (activeVector && !inc.vectors.includes(activeVector)) return false;
       if (q) {
         const hay = `${inc.incident_id} ${inc.id} ${inc.title} ${inc.description} ${inc.primaryHost} ${inc.tactics.join(' ')}`.toLowerCase();
@@ -166,54 +101,23 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
     onToast(`Evidence package TG-${activeIncident.id}.json exported.`, 'primary');
   };
 
-  const selectedAlert = useMemo(
-    () => alerts.find((a) => a.event_id === selectedLinkedEventId) ?? null,
-    [alerts, selectedLinkedEventId]
-  );
-
-  const handleWizardNext = () => {
-    if (wizardStep === 1) {
-      if (!newTitle.trim()) {
-        setWizardError('Please enter a short incident summary before continuing.');
-        return;
-      }
-      if (!newHost.trim()) {
-        setWizardError('Please enter the primary affected host or asset.');
-        return;
-      }
-    }
-    setWizardError(null);
-    setWizardStep((prev) => (prev < 4 ? ((prev + 1) as 1 | 2 | 3 | 4) : 4));
-  };
-
   const handleCreateSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (wizardStep < 4) {
-      handleWizardNext();
-      return;
-    }
-    if (!newTitle.trim() || !newHost.trim()) {
-      setWizardStep(1);
-      setWizardError('Incident summary and target host are required.');
-      return;
-    }
+    if (!newTitle.trim()) return;
     onCreateIncident({
       shortTitle: newTitle.trim(),
       primaryHost: newHost.trim(),
       severity: newSeverity,
-      tactic: newTactic.trim() || 'TA0006 Credential Access',
+      tactic: newTactic,
       description: newDescription.trim() || undefined,
-      linked_event_id: selectedAlert?.event_id,
-      linked_alert_id: selectedAlert?.alert_id,
     });
-    resetWizard();
+    setNewTitle('');
+    setNewDescription('');
+    setShowCreateModal(false);
   };
 
   const isBackendConnected = systemStatus.connectionState === 'connected';
   const isReadOnlyBackend = !canMutateBackend;
-  const isAuthError = Boolean(
-    apiError && /\b401\b|auth_required|invalid_token|unauthorized/i.test(apiError)
-  );
 
   const counts = {
     all: incidents.length,
@@ -224,16 +128,21 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
   };
 
   return (
-    <div className="flex flex-col w-full px-4 sm:px-6 pb-8 max-w-[1720px] mx-auto">
+    <div className="flex flex-col w-full px-6 pb-8 max-w-[1720px] mx-auto">
       {/* Top Subheader */}
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-3 pt-5 pb-5">
-        <div className="flex flex-col gap-1">
-          <h1 className="text-[28px] sm:text-[32px] leading-[36px] sm:leading-[40px] tracking-[-0.02em] font-semibold text-text-primary">
-            Incidents
+        <div className="flex flex-col">
+          <div className="flex items-center gap-1.5">
+            <span className="inline-block w-2 h-2 rounded-full bg-primary shadow-[0_0_8px_rgba(70,239,207,0.6)]" />
+            <span className="font-mono text-[10px] font-semibold text-text-muted uppercase tracking-wider">
+              SECURITY OPERATIONS CENTER &nbsp;/&nbsp; INCIDENT RESPONSE
+            </span>
+          </div>
+          <h1 className="text-[32px] leading-[40px] tracking-[-0.02em] font-semibold text-text-primary mt-1">
+            Incident Management & Triage
           </h1>
-          <p className="text-[14px] leading-[21px] text-text-secondary max-w-2xl">
-            Track related security alerts as organized cases. Review the event timeline, add
-            analyst notes, and follow containment steps in one place.
+          <p className="text-[14px] leading-[20px] text-text-secondary mt-1 max-w-3xl">
+            Correlated security events prioritized by severity, investigation progress, and asset criticality.
           </p>
         </div>
 
@@ -246,14 +155,14 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
                   : 'bg-severity-medium'
               }`}
             />
-            <span className="text-[12px] text-text-secondary">
+            <span className="font-mono text-[11px] text-text-secondary">
               {dataOrigin === 'backend' && isBackendConnected
                 ? !authSupported
-                  ? 'Backend connected (read-only)'
+                  ? 'Live FastAPI Incidents (Read-Only API)'
                   : canMutateBackend
-                    ? 'Backend connected'
-                    : 'Sign in to edit incidents'
-                : 'Backend disconnected'}
+                    ? 'Live FastAPI Incidents (Authenticated)'
+                    : 'Live FastAPI Incidents (Sign In to Mutate)'
+                : 'Disconnected · No Live Incidents'}
             </span>
           </div>
           <button
@@ -265,23 +174,25 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
                   ? 'Sign in with an Analyst or Admin session to create live incidents.'
                   : 'Unavailable: connected backend does not expose /api/auth or incident creation endpoints.'
                 : isBackendConnected
-                  ? 'Open the 4-step guided incident creation wizard'
+                  ? 'Create a persistent FastAPI incident dossier'
                   : 'Connect the backend to create a persistent incident'
             }
             onClick={() => {
-              if (!isBackendConnected) return;
+              if (!isBackendConnected) {
+                return;
+              }
               if (isReadOnlyBackend) {
                 if (authSupported) onOpenAuth?.();
               } else {
-                openCreateWizard();
+                setShowCreateModal(true);
               }
             }}
-            className={`flex items-center gap-1.5 px-3.5 py-2 min-h-[38px] text-[13px] font-semibold rounded-lg transition-colors whitespace-nowrap ${
+            className={`flex items-center gap-1.5 px-3 py-2 text-[12px] font-semibold rounded-lg transition-all whitespace-nowrap ${
               isReadOnlyBackend && !authSupported
                 ? 'bg-surface-container text-text-muted border border-border-subtle opacity-60 cursor-not-allowed'
                 : isReadOnlyBackend
                   ? 'bg-surface-container text-primary border border-primary/40 hover:bg-surface-hover'
-                  : 'bg-primary text-on-primary hover:bg-secondary'
+                  : 'bg-primary text-on-primary shadow-[0_0_12px_rgba(70,239,207,0.2)] hover:bg-secondary'
             }`}
           >
             <span className="material-symbols-outlined text-[18px]">
@@ -290,9 +201,11 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
             <span>
               {isReadOnlyBackend
                 ? authSupported
-                  ? 'Sign in to create incident'
-                  : 'Read-only backend'
-                : 'Create incident'}
+                  ? 'Sign In to Create Incident'
+                  : 'Read-Only Backend'
+                : isBackendConnected
+                  ? 'Create Live Incident'
+                  : 'Create Manual Incident'}
             </span>
           </button>
         </div>
@@ -312,26 +225,14 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
               Live /api/incidents request failed: {apiError}
             </span>
           </div>
-          <div className="flex items-center gap-2 self-start sm:self-auto shrink-0">
-            {isAuthError && authSupported && onOpenAuth && (
-              <button
-                type="button"
-                onClick={onOpenAuth}
-                className="flex items-center gap-1 px-2.5 py-1 rounded bg-primary text-on-primary font-mono text-[11px] font-semibold hover:bg-secondary transition-colors"
-              >
-                <span className="material-symbols-outlined text-[14px]">login</span>
-                <span>Sign In</span>
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={onRefreshIncidents}
-              className="flex items-center gap-1 px-2.5 py-1 rounded bg-primary text-on-primary font-mono text-[11px] font-semibold hover:bg-secondary transition-colors"
-            >
-              <span className="material-symbols-outlined text-[14px]">refresh</span>
-              <span>Retry</span>
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={onRefreshIncidents}
+            className="flex items-center gap-1 px-2.5 py-1 rounded bg-primary text-on-primary font-mono text-[11px] font-semibold hover:bg-secondary transition-colors self-start sm:self-auto shrink-0"
+          >
+            <span className="material-symbols-outlined text-[14px]">refresh</span>
+            <span>Retry</span>
+          </button>
         </div>
       ) : !isBackendConnected ? (
         <div className="mb-4 p-3 rounded-lg bg-surface-card border border-severity-medium/25 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
@@ -345,26 +246,14 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
                 : 'FastAPI backend disconnected — no live incident records are displayed.'}
             </span>
           </div>
-          <div className="flex items-center gap-2 self-start sm:self-auto shrink-0">
-            {isAuthError && authSupported && onOpenAuth && (
-              <button
-                type="button"
-                onClick={onOpenAuth}
-                className="flex items-center gap-1 px-2.5 py-1 rounded bg-primary text-on-primary font-mono text-[11px] font-semibold hover:bg-secondary transition-colors"
-              >
-                <span className="material-symbols-outlined text-[14px]">login</span>
-                <span>Sign In</span>
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={onRefreshIncidents}
-              className="flex items-center gap-1 px-2.5 py-1 rounded bg-primary text-on-primary font-mono text-[11px] font-semibold hover:bg-secondary transition-colors"
-            >
-              <span className="material-symbols-outlined text-[14px]">refresh</span>
-              <span>Retry</span>
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={onRefreshIncidents}
+            className="flex items-center gap-1 px-2.5 py-1 rounded bg-primary text-on-primary font-mono text-[11px] font-semibold hover:bg-secondary transition-colors self-start sm:self-auto shrink-0"
+          >
+            <span className="material-symbols-outlined text-[14px]">refresh</span>
+            <span>Retry</span>
+          </button>
         </div>
       ) : null}
 
@@ -391,7 +280,7 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
                 }`}
               >
                 {btn.liveDot && (
-                  <span className="w-1.5 h-1.5 rounded-full bg-primary" />
+                  <span className="w-1.5 h-1.5 rounded-full bg-primary animate-pulse" />
                 )}
                 <span>{btn.label}</span>
                 <span
@@ -432,12 +321,11 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
               onChange={(e) => setAssigneeFilter(e.target.value)}
               className="appearance-none bg-surface-container-low hover:bg-surface-hover text-text-primary text-[12px] pl-3 pr-8 py-1.5 rounded-lg cursor-pointer focus:outline-none focus:ring-1 focus:ring-primary transition-all"
             >
-              <option value="all">Owner: All</option>
-              {assigneeOptions.map(([value, label]) => (
-                <option key={value} value={value}>
-                  {label}
-                </option>
-              ))}
+              <option value="all">Assignee: Any / All</option>
+              <option value="sa">Assigned: SA (Tier 1)</option>
+              <option value="unassigned">Unassigned / Unavailable</option>
+              <option value="mk">M. Kova (SecOps)</option>
+              <option value="automation">Automated SOAR Bot</option>
             </select>
             <span className="material-symbols-outlined absolute right-2 top-1/2 -translate-y-1/2 text-text-muted text-[16px] pointer-events-none">
               expand_more
@@ -542,10 +430,10 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
                   {!isReadOnlyBackend && (
                     <button
                       type="button"
-                      onClick={openCreateWizard}
-                      className="px-3 py-1.5 rounded-lg bg-surface-container text-text-primary text-[12px] font-medium hover:bg-surface-hover"
+                      onClick={() => setShowCreateModal(true)}
+                      className="px-3 py-1 rounded bg-surface-container text-text-primary font-mono text-[11px] hover:bg-surface-hover"
                     >
-                      Create incident
+                      Create Manual Incident
                     </button>
                   )}
                 </div>
@@ -597,12 +485,12 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
                     key={inc.id}
                     type="button"
                     onClick={() => onSelectIncident(inc.id)}
-                    className={`text-left rounded-xl p-3.5 transition-colors border ${
+                    className={`text-left rounded-lg p-3.5 relative overflow-hidden transition-all duration-150 border ${
                       isSelected
-                        ? 'bg-surface-hover border-primary/50'
+                        ? 'bg-gradient-to-r from-severity-critical/5 via-surface-card to-surface-card shadow-[inset_3px_0_0_0_var(--tg-severity-critical),0_4px_16px_rgba(0,0,0,0.14)] border-border-active'
                         : inc.status === 'resolved'
-                          ? 'bg-surface-card border-border-subtle/70 opacity-85 hover:opacity-100 hover:bg-surface-hover'
-                          : 'bg-surface-card border-border-subtle/70 hover:bg-surface-hover'
+                          ? 'bg-surface-card border-border-subtle/70 opacity-85 hover:opacity-100 hover:bg-surface-hover shadow-[inset_2px_0_0_0_var(--tg-severity-low)]'
+                          : 'bg-surface-card border-border-subtle/70 hover:bg-surface-hover shadow-[inset_2px_0_0_0_var(--tg-severity-high)]'
                     }`}
                   >
                     <div className="flex items-start justify-between gap-2 mb-1">
@@ -616,7 +504,7 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
                           className={`px-1.5 py-0.5 rounded font-mono text-[11px] uppercase flex items-center gap-1 ${statusBadgeClass}`}
                         >
                           {inc.status === 'investigating' && (
-                            <span className="w-1.5 h-1.5 rounded-full bg-primary" />
+                            <span className="w-1.5 h-1.5 rounded-full bg-primary animate-pulse" />
                           )}
                           {inc.statusLabel}
                         </span>
@@ -1159,7 +1047,7 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
                           ? 'Sign in with an Analyst or Admin account to update incident status or stage SOAR containment dry-runs.'
                           : 'Connected FastAPI deployment does not expose incident mutation, /api/auth, or /api/soar endpoints.'
                         : isBackendConnected
-                          ? `Incident status patches persist to ${formatDatabaseLabel(systemStatus.databaseBackend)}; containment actions stage safely in /api/soar/queue.`
+                          ? 'Incident status patches persist to SQLite; containment actions stage safely as dry-run proposals in /api/soar/queue.'
                           : 'Connect the backend to save incident and response actions.'}
                     </span>
                   </div>
@@ -1315,323 +1203,136 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
       {/* Raw JSON Modal */}
       {showRawJsonModal && activeIncident && (
         <div
-          className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4"
           onClick={() => setShowRawJsonModal(false)}
-          role="dialog"
-          aria-modal="true"
-          aria-label={`Raw telemetry dossier for ${activeIncident.id}`}
         >
           <div
-            className="w-full max-w-2xl rounded-xl bg-surface-card border border-border-active shadow-2xl overflow-hidden max-h-[85vh] flex flex-col"
+            className="w-full max-w-2xl rounded-xl bg-surface-card border border-border-active shadow-2xl overflow-hidden"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between px-4 py-3 bg-surface-container-low border-b border-border-subtle">
-              <span className="text-[13px] text-text-primary font-semibold">
-                Raw JSON evidence · {activeIncident.id}
+              <span className="font-mono text-[12px] text-primary font-semibold">
+                Raw Telemetry Dossier · {activeIncident.id}
               </span>
               <button
                 type="button"
-                aria-label="Close raw JSON dialog"
                 onClick={() => setShowRawJsonModal(false)}
-                className="p-1.5 rounded text-text-muted hover:text-text-primary"
+                className="p-1 rounded text-text-muted hover:text-text-primary"
               >
                 <span className="material-symbols-outlined text-[18px]">close</span>
               </button>
             </div>
-            <pre className="p-4 font-mono text-[11px] text-text-secondary overflow-auto flex-1">
+            <pre className="p-4 font-mono text-[11px] text-text-secondary overflow-auto max-h-[60vh]">
               {JSON.stringify(activeIncident, null, 2)}
             </pre>
           </div>
         </div>
       )}
 
-      {/* 4-Step Guided Create Incident Wizard */}
+      {/* Create Manual Incident Modal */}
       {showCreateModal && (
         <div
-          className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4"
-          onClick={resetWizard}
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="create-incident-wizard-title"
+          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setShowCreateModal(false)}
         >
           <form
             onSubmit={handleCreateSubmit}
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-xl rounded-xl bg-surface-card border border-border-active shadow-2xl overflow-hidden max-h-[90vh] flex flex-col"
+            className="w-full max-w-lg rounded-xl bg-surface-card border border-border-active shadow-2xl overflow-hidden"
           >
-            {/* Wizard Header */}
-            <div className="px-5 py-4 bg-surface-container-low border-b border-border-subtle flex flex-col gap-3">
-              <div className="flex items-center justify-between gap-2">
-                <div>
-                  <h2
-                    id="create-incident-wizard-title"
-                    className="text-[16px] font-semibold text-text-primary"
-                  >
-                    Create security incident
-                  </h2>
-                  <p className="text-[12px] text-text-secondary">
-                    Step {wizardStep} of 4 ·{' '}
-                    {wizardStep === 1
-                      ? 'Incident info'
-                      : wizardStep === 2
-                        ? 'Severity & classification'
-                        : wizardStep === 3
-                          ? 'Related alerts & evidence'
-                          : 'Review & create'}
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  aria-label="Close create incident wizard"
-                  onClick={resetWizard}
-                  className="p-1.5 rounded text-text-muted hover:text-text-primary"
-                >
-                  <span className="material-symbols-outlined text-[18px]">close</span>
-                </button>
-              </div>
-              <div className="grid grid-cols-4 gap-1.5" aria-hidden="true">
-                {[1, 2, 3, 4].map((step) => (
-                  <div
-                    key={step}
-                    className={`h-1.5 rounded-full transition-colors ${
-                      step <= wizardStep ? 'bg-primary' : 'bg-surface-container-high'
-                    }`}
-                  />
-                ))}
-              </div>
-            </div>
-
-            {/* Wizard Body */}
-            <div className="p-5 overflow-y-auto flex-1 flex flex-col gap-4">
-              {wizardError && (
-                <div
-                  role="alert"
-                  className="p-3 rounded-lg bg-severity-critical/10 border border-severity-critical/30 text-[12px] text-severity-critical"
-                >
-                  {wizardError}
-                </div>
-              )}
-
-              {wizardStep === 1 && (
-                <>
-                  <label className="flex flex-col gap-1.5">
-                    <span className="text-[13px] font-medium text-text-primary">
-                      Incident summary <span className="text-severity-critical">*</span>
-                    </span>
-                    <input
-                      type="text"
-                      required
-                      value={newTitle}
-                      onChange={(e) => setNewTitle(e.target.value)}
-                      placeholder="e.g., Suspicious SSH login burst from staging runner"
-                      className="px-3 py-2.5 rounded-lg bg-surface-container-low text-text-primary text-[13px] border border-border-subtle focus:outline-none focus:border-primary"
-                    />
-                  </label>
-
-                  <label className="flex flex-col gap-1.5">
-                    <span className="text-[13px] font-medium text-text-primary">
-                      Primary affected host <span className="text-severity-critical">*</span>
-                    </span>
-                    <input
-                      type="text"
-                      required
-                      value={newHost}
-                      onChange={(e) => setNewHost(e.target.value)}
-                      placeholder="e.g., prod-web-01 or auth-server"
-                      className="px-3 py-2.5 rounded-lg bg-surface-container-low text-text-primary font-mono text-[13px] border border-border-subtle focus:outline-none focus:border-primary"
-                    />
-                  </label>
-
-                  <label className="flex flex-col gap-1.5">
-                    <span className="text-[13px] font-medium text-text-primary">
-                      Context / notes (optional)
-                    </span>
-                    <textarea
-                      rows={3}
-                      value={newDescription}
-                      onChange={(e) => setNewDescription(e.target.value)}
-                      placeholder="Briefly describe what you noticed and why this case needs tracking..."
-                      className="px-3 py-2.5 rounded-lg bg-surface-container-low text-text-primary text-[13px] border border-border-subtle focus:outline-none focus:border-primary resize-none"
-                    />
-                  </label>
-                </>
-              )}
-
-              {wizardStep === 2 && (
-                <>
-                  <fieldset className="flex flex-col gap-2">
-                    <legend className="text-[13px] font-medium text-text-primary mb-1">
-                      Select severity level
-                    </legend>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                      {SEVERITY_GUIDES.map((g) => {
-                        const selected = newSeverity === g.severity;
-                        return (
-                          <button
-                            key={g.severity}
-                            type="button"
-                            onClick={() => setNewSeverity(g.severity)}
-                            className={`p-3 rounded-lg border text-left transition-colors ${
-                              selected
-                                ? 'bg-surface-hover border-primary/60'
-                                : 'bg-surface-container-low border-border-subtle hover:bg-surface-hover'
-                            }`}
-                          >
-                            <div className={`text-[13px] font-semibold ${g.toneClass}`}>
-                              {g.label}
-                            </div>
-                            <div className="text-[12px] text-text-primary font-medium mt-0.5">
-                              {g.actionSummary}
-                            </div>
-                            <div className="text-[11px] text-text-secondary mt-0.5 leading-snug">
-                              {g.plainDescription}
-                            </div>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </fieldset>
-
-                  <label className="flex flex-col gap-1.5">
-                    <span className="text-[13px] font-medium text-text-primary">
-                      MITRE ATT&amp;CK tactic (optional)
-                    </span>
-                    <input
-                      type="text"
-                      value={newTactic}
-                      onChange={(e) => setNewTactic(e.target.value)}
-                      placeholder="e.g., TA0006 Credential Access"
-                      className="px-3 py-2.5 rounded-lg bg-surface-container-low text-text-primary font-mono text-[12px] border border-border-subtle focus:outline-none focus:border-primary"
-                    />
-                  </label>
-                </>
-              )}
-
-              {wizardStep === 3 && (
-                <div className="flex flex-col gap-2.5">
-                  <div>
-                    <h3 className="text-[13px] font-medium text-text-primary">
-                      Link a related alert (optional)
-                    </h3>
-                    <p className="text-[12px] text-text-secondary">
-                      Attaching an alert connects this incident directly to its event evidence and
-                      AI Investigation view.
-                    </p>
-                  </div>
-
-                  {alerts.length === 0 ? (
-                    <div className="p-4 rounded-lg bg-surface-container-low text-[12px] text-text-muted">
-                      No alerts are currently loaded. You can still create the incident now and add
-                      notes later.
-                    </div>
-                  ) : (
-                    <div className="flex flex-col gap-1.5 max-h-64 overflow-y-auto pr-1">
-                      <button
-                        type="button"
-                        onClick={() => setSelectedLinkedEventId('')}
-                        className={`p-2.5 rounded-lg border text-left text-[12px] transition-colors ${
-                          selectedLinkedEventId === ''
-                            ? 'bg-surface-hover border-primary/50 text-text-primary font-medium'
-                            : 'bg-surface-container-low border-border-subtle text-text-secondary hover:bg-surface-hover'
-                        }`}
-                      >
-                        No linked alert — create standalone incident
-                      </button>
-                      {alerts.slice(0, 20).map((alert) => {
-                        const selected = selectedLinkedEventId === alert.event_id;
-                        return (
-                          <button
-                            key={alert.event_id}
-                            type="button"
-                            onClick={() => setSelectedLinkedEventId(alert.event_id)}
-                            className={`p-2.5 rounded-lg border text-left transition-colors ${
-                              selected
-                                ? 'bg-surface-hover border-primary/60'
-                                : 'bg-surface-container-low border-border-subtle hover:bg-surface-hover'
-                            }`}
-                          >
-                            <div className="flex items-center justify-between gap-2 text-[12px]">
-                              <span className="font-semibold text-text-primary truncate">
-                                {alert.event_type}
-                              </span>
-                              <span className="uppercase text-[11px] font-medium text-text-secondary shrink-0">
-                                {alert.severity}
-                              </span>
-                            </div>
-                            <div className="text-[11px] text-text-muted font-mono truncate mt-0.5">
-                              {alert.event_id} · {alert.hasHost === false ? 'No host' : alert.host}
-                            </div>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {wizardStep === 4 && (
-                <div className="flex flex-col gap-3">
-                  <p className="text-[13px] text-text-secondary">
-                    Review the details below before opening this incident case.
-                  </p>
-                  <div className="rounded-lg bg-surface-container-low border border-border-subtle p-4 flex flex-col gap-2.5 text-[13px]">
-                    <div className="flex justify-between gap-3">
-                      <span className="text-text-muted">Summary</span>
-                      <span className="text-text-primary font-medium text-right">{newTitle}</span>
-                    </div>
-                    <div className="flex justify-between gap-3">
-                      <span className="text-text-muted">Target host</span>
-                      <span className="font-mono text-text-primary text-right">{newHost}</span>
-                    </div>
-                    <div className="flex justify-between gap-3">
-                      <span className="text-text-muted">Severity</span>
-                      <span className="capitalize font-semibold text-text-primary text-right">
-                        {newSeverity}
-                      </span>
-                    </div>
-                    <div className="flex justify-between gap-3">
-                      <span className="text-text-muted">MITRE tactic</span>
-                      <span className="font-mono text-[12px] text-text-primary text-right">
-                        {newTactic || 'None'}
-                      </span>
-                    </div>
-                    <div className="flex justify-between gap-3">
-                      <span className="text-text-muted">Linked alert</span>
-                      <span className="font-mono text-[12px] text-text-primary text-right">
-                        {selectedAlert ? selectedAlert.event_id : 'None'}
-                      </span>
-                    </div>
-                    {newDescription && (
-                      <div className="pt-2 border-t border-border-subtle/50">
-                        <span className="text-[12px] text-text-muted block mb-1">Context</span>
-                        <p className="text-[12px] text-text-secondary leading-relaxed">
-                          {newDescription}
-                        </p>
-                      </div>
-                    )}
-                  </div>
-                </div>
-              )}
-            </div>
-
-            {/* Wizard Footer */}
-            <div className="px-5 py-3.5 bg-surface-container-low border-t border-border-subtle flex items-center justify-between gap-2">
+            <div className="flex items-center justify-between px-5 py-3.5 bg-surface-container-low border-b border-border-subtle">
+              <span className="font-mono text-[12px] text-primary font-semibold">
+                Create Manual Security Incident
+              </span>
               <button
                 type="button"
-                onClick={
-                  wizardStep === 1
-                    ? resetWizard
-                    : () => setWizardStep((prev) => (prev > 1 ? ((prev - 1) as 1 | 2 | 3 | 4) : 1))
-                }
-                className="px-3.5 py-2 rounded-lg bg-surface-card border border-border-subtle text-text-secondary hover:text-text-primary text-[13px]"
+                onClick={() => setShowCreateModal(false)}
+                className="p-1 rounded text-text-muted hover:text-text-primary"
               >
-                {wizardStep === 1 ? 'Cancel' : 'Back'}
+                <span className="material-symbols-outlined text-[18px]">close</span>
+              </button>
+            </div>
+            <div className="p-5 flex flex-col gap-3">
+              <label className="flex flex-col gap-1">
+                <span className="font-mono text-[11px] text-text-secondary">Incident Summary</span>
+                <input
+                  type="text"
+                  required
+                  value={newTitle}
+                  onChange={(e) => setNewTitle(e.target.value)}
+                  placeholder="e.g., Suspicious SSH lateral hop from staging runner"
+                  className="px-3 py-2 rounded-lg bg-surface-container-low text-text-primary text-[13px] border border-border-subtle focus:outline-none focus:border-primary"
+                />
+              </label>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className="flex flex-col gap-1">
+                  <span className="font-mono text-[11px] text-text-secondary">
+                    Primary Target Host
+                  </span>
+                  <input
+                    type="text"
+                    required
+                    value={newHost}
+                    onChange={(e) => setNewHost(e.target.value)}
+                    placeholder="Enter the affected host"
+                    className="px-3 py-2 rounded-lg bg-surface-container-low text-text-primary font-mono text-[12px] border border-border-subtle focus:outline-none focus:border-primary"
+                  />
+                </label>
+
+                <label className="flex flex-col gap-1">
+                  <span className="font-mono text-[11px] text-text-secondary">Severity Level</span>
+                  <select
+                    value={newSeverity}
+                    onChange={(e) => setNewSeverity(e.target.value as Severity)}
+                    className="px-3 py-2 rounded-lg bg-surface-container-low text-text-primary text-[12px] border border-border-subtle focus:outline-none focus:border-primary"
+                  >
+                    <option value="critical">Critical P1</option>
+                    <option value="high">High P2</option>
+                    <option value="medium">Medium P3</option>
+                    <option value="low">Low P4</option>
+                  </select>
+                </label>
+              </div>
+
+              <label className="flex flex-col gap-1">
+                <span className="font-mono text-[11px] text-text-secondary">
+                  MITRE ATT&CK Primary Tactic
+                </span>
+                <input
+                  type="text"
+                  value={newTactic}
+                  onChange={(e) => setNewTactic(e.target.value)}
+                  className="px-3 py-2 rounded-lg bg-surface-container-low text-text-primary font-mono text-[12px] border border-border-subtle focus:outline-none focus:border-primary"
+                />
+              </label>
+
+              <label className="flex flex-col gap-1">
+                <span className="font-mono text-[11px] text-text-secondary">
+                  Details / Context (Optional)
+                </span>
+                <textarea
+                  rows={2}
+                  value={newDescription}
+                  onChange={(e) => setNewDescription(e.target.value)}
+                  placeholder="Initial triage summary or affected service details..."
+                  className="px-3 py-2 rounded-lg bg-surface-container-low text-text-primary text-[12px] border border-border-subtle focus:outline-none focus:border-primary resize-none"
+                />
+              </label>
+            </div>
+            <div className="px-5 py-3 bg-surface-container-low border-t border-border-subtle flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShowCreateModal(false)}
+                className="px-3 py-1.5 rounded-lg bg-surface-card text-text-secondary hover:text-text-primary text-[12px]"
+              >
+                Cancel
               </button>
               <button
                 type="submit"
-                className="px-4 py-2 rounded-lg bg-primary text-on-primary font-semibold text-[13px] hover:bg-secondary transition-colors"
+                className="px-4 py-1.5 rounded-lg bg-primary text-on-primary font-semibold text-[12px] hover:bg-secondary transition-colors"
               >
-                {wizardStep < 4 ? 'Next step' : 'Create incident'}
+                Open Incident Dossier
               </button>
             </div>
           </form>

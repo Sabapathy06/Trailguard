@@ -4,15 +4,11 @@ import http from 'node:http';
 import { INITIAL_ALERTS, INITIAL_INCIDENTS } from '../src/data/mockSocData';
 import {
   buildAlertsCsvContent,
-  buildCapabilityMatrix,
   buildSystemEndpointStatuses,
   computeDashboardMetrics,
-  computeRbacPermissions,
   computeRelativeTime,
-  deduplicateAlerts,
   filterAlerts,
   filterAlertsByTimeRange,
-  formatDatabaseLabel,
   formatDisplayTimestamp,
   pruneStaleInvestigationCache,
   sanitizeApiUrlForDisplay,
@@ -20,24 +16,14 @@ import {
 } from '../src/utils/socAnalytics';
 import { buildGlobalSearchResults } from '../src/components/TopHeader';
 import {
-  getOnboardingStorageKey,
-  getSeverityGuide,
-  ONBOARDING_STEPS,
-  partitionResponseQueue,
-  SEVERITY_GUIDES,
-} from '../src/utils/uxHelpers';
-import type { NavSection, ResponseQueueItem } from '../src/types/soc';
-import {
   addIncidentNoteApi,
   analyzeEvent,
   approveSoarActionApi,
   bootstrapAdmin,
   checkHealth,
   clearAuthSession,
-  COLD_START_API_TIMEOUT_MS,
   createIncidentApi,
   createSoarProposalApi,
-  DEFAULT_API_TIMEOUT_MS,
   fetchAlerts,
   fetchAllAlerts,
   fetchAuditLogsApi,
@@ -45,7 +31,6 @@ import {
   fetchIncidents,
   fetchMetrics,
   fetchSoarQueueApi,
-  getApiBaseUrl,
   getAuthSession,
   ingestEvent,
   ingestLiveEventAndRefresh,
@@ -56,7 +41,6 @@ import {
   normalizeThreatAnalysisFromApi,
   setAuthSession,
   setRuntimeApiBaseUrl,
-  subscribeToLiveEvents,
   trainMlModelApi,
   updateAlertStatusApi,
   updateIncidentApi,
@@ -1834,124 +1818,57 @@ test('Final Capability Honesty: connected API without /api/auth, /api/soar, or /
   }
 });
 
-test('fetchAllAlerts paginates past 50-alert cap, respects maxAlerts/offset, and reports hasMore accurately', async () => {
+test('fetchAllAlerts paginates beyond default 50 alerts and verifyAuthSession checks /api/auth/me', async () => {
   const allRows = Array.from({ length: 135 }, (_, idx) => ({
-    alert_id: `ALT-${String(idx + 1).padStart(3, '0')}`,
-    event_id: `EVT-${String(idx + 1).padStart(3, '0')}`,
-    title: `Alert #${idx + 1}`,
+    alert_id: `ALT-PG-${idx + 1}`,
+    event_id: `EVT-PG-${idx + 1}`,
+    title: `Paginated Alert ${idx + 1}`,
     severity: idx % 2 === 0 ? 'high' : 'medium',
-    description: `Telemetry record ${idx + 1}`,
+    description: `Alert number ${idx + 1}`,
     status: 'open',
-    created_at: '2026-12-14T10:00:00Z',
-    host: 'DominusVictus',
-    source_tool: 'Wazuh',
+    created_at: '2026-01-15T15:00:00Z',
   }));
 
-  const seenRequests: string[] = [];
   const server = http.createServer((req, res) => {
-    const parsed = new URL(req.url ?? '/', 'http://127.0.0.1');
-    seenRequests.push(`${parsed.pathname}${parsed.search}`);
+    const parsedUrl = new URL(req.url ?? '/', 'http://127.0.0.1');
     res.setHeader('Content-Type', 'application/json');
-    if (parsed.pathname === '/api/alerts') {
-      const limit = Number(parsed.searchParams.get('limit') ?? '50');
-      const offset = Number(parsed.searchParams.get('offset') ?? '0');
-      res.setHeader('X-Total-Count', String(allRows.length));
-      res.writeHead(200);
-      res.end(JSON.stringify(allRows.slice(offset, offset + limit)));
+
+    if (parsedUrl.pathname === '/api/alerts' && req.method === 'GET') {
+      const limit = Number(parsedUrl.searchParams.get('limit') ?? '50');
+      const offset = Number(parsedUrl.searchParams.get('offset') ?? '0');
+      const slice = allRows.slice(offset, offset + limit);
+      res.writeHead(200, {
+        'X-Total-Count': String(allRows.length),
+        'X-Limit': String(limit),
+        'X-Offset': String(offset),
+      });
+      res.end(JSON.stringify(slice));
       return;
     }
-    res.writeHead(404);
-    res.end(JSON.stringify({ detail: 'Not found' }));
-  });
 
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const addr = server.address();
-  assert.ok(addr && typeof addr !== 'string');
-  setRuntimeApiBaseUrl(`http://127.0.0.1:${addr.port}`);
-
-  try {
-    // Full paginated fetch across 2 pages (100 + 35)
-    const fullRes = await fetchAllAlerts({ pageSize: 100, maxAlerts: 500 });
-    assert.equal(fullRes.dataOrigin, 'backend');
-    assert.equal(fullRes.data.length, 135);
-    assert.equal(fullRes.totalCount, 135);
-    assert.equal(fullRes.hasMore, false);
-    assert.deepEqual(seenRequests, [
-      '/api/alerts?limit=100&offset=0',
-      '/api/alerts?limit=100&offset=100',
-    ]);
-
-    // Capped fetch sets hasMore=true and resumes cleanly with offset
-    seenRequests.length = 0;
-    const cappedRes = await fetchAllAlerts({ pageSize: 50, maxAlerts: 100 });
-    assert.equal(cappedRes.data.length, 100);
-    assert.equal(cappedRes.totalCount, 135);
-    assert.equal(cappedRes.hasMore, true);
-    assert.equal(cappedRes.data[0]?.event_id, 'EVT-001');
-    assert.equal(cappedRes.data[99]?.event_id, 'EVT-100');
-
-    const olderRes = await fetchAllAlerts({ pageSize: 50, offset: 100, maxAlerts: 100 });
-    assert.equal(olderRes.data.length, 35);
-    assert.equal(olderRes.data[0]?.event_id, 'EVT-101');
-    assert.equal(olderRes.data[34]?.event_id, 'EVT-135');
-    assert.equal(olderRes.hasMore, false);
-  } finally {
-    setRuntimeApiBaseUrl('');
-    await new Promise<void>((resolve) => server.close(() => resolve()));
-  }
-});
-
-test('verifyAuthSession validates with /api/auth/me, clears on 401, preserves on transient 503, and timeout constants match Render cold-start thresholds', async () => {
-  assert.equal(DEFAULT_API_TIMEOUT_MS, 15_000);
-  assert.equal(COLD_START_API_TIMEOUT_MS, 25_000);
-
-  // Mock Web Storage globals to test sessionStorage & localStorage persistence
-  const sessionStore = new Map<string, string>();
-  const localStore = new Map<string, string>();
-  const prevSessionStorage = (globalThis as Record<string, unknown>).sessionStorage;
-  const prevLocalStorage = (globalThis as Record<string, unknown>).localStorage;
-  (globalThis as Record<string, unknown>).sessionStorage = {
-    getItem: (k: string) => sessionStore.get(k) ?? null,
-    setItem: (k: string, v: string) => sessionStore.set(k, v),
-    removeItem: (k: string) => sessionStore.delete(k),
-  };
-  (globalThis as Record<string, unknown>).localStorage = {
-    getItem: (k: string) => localStore.get(k) ?? null,
-    setItem: (k: string, v: string) => localStore.set(k, v),
-    removeItem: (k: string) => localStore.delete(k),
-  };
-
-  let authMode: 'valid' | 'transient_503' | 'expired_401' = 'valid';
-  const server = http.createServer((req, res) => {
-    res.setHeader('Content-Type', 'application/json');
-    if (req.url === '/api/auth/me' && req.method === 'GET') {
-      if (authMode === 'valid') {
-        assert.equal(req.headers.authorization, 'Bearer tok-valid-1');
+    if (parsedUrl.pathname === '/api/auth/me' && req.method === 'GET') {
+      if (req.headers.authorization === 'Bearer valid-session-token') {
         res.writeHead(200);
         res.end(
           JSON.stringify({
             user_id: 'USR-1',
-            username: 'pavan-soc',
+            username: 'admin',
             role: 'admin',
-            display_name: 'Pavan Admin',
+            display_name: 'SOC Admin',
           })
         );
-        return;
-      }
-      if (authMode === 'transient_503') {
-        res.writeHead(503);
-        res.end(JSON.stringify({ detail: 'Waking up' }));
         return;
       }
       res.writeHead(401);
       res.end(
         JSON.stringify({
           status: 'error',
-          error: { code: 'invalid_token', message: 'Token expired' },
+          error: { code: 'invalid_token', message: 'Invalid or expired bearer token.' },
         })
       );
       return;
     }
+
     res.writeHead(404);
     res.end();
   });
@@ -1959,584 +1876,30 @@ test('verifyAuthSession validates with /api/auth/me, clears on 401, preserves on
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const addr = server.address();
   assert.ok(addr && typeof addr !== 'string');
-  const testUrl = `http://127.0.0.1:${addr.port}`;
+  setRuntimeApiBaseUrl(`http://127.0.0.1:${addr.port}`);
 
   try {
-    setRuntimeApiBaseUrl(testUrl);
-    assert.equal(localStore.get('trailguard.api_base_url'), testUrl);
-    assert.equal(getApiBaseUrl(), testUrl);
+    const pagedRes = await fetchAllAlerts({ pageSize: 100, maxAlerts: 500 });
+    assert.equal(pagedRes.dataOrigin, 'backend');
+    assert.equal(pagedRes.data.length, 135);
+    assert.equal(pagedRes.totalCount, 135);
+    assert.equal(pagedRes.data[134]?.event_id, 'EVT-PG-135');
 
     setAuthSession({
-      token: 'tok-valid-1',
-      user: {
-        user_id: 'USR-1',
-        username: 'pavan-soc',
-        role: 'analyst',
-        display_name: 'Old Name',
-      },
+      token: 'valid-session-token',
+      user: { user_id: 'USR-1', username: 'admin', role: 'admin', display_name: 'SOC Admin' },
     });
-    assert.ok(sessionStore.has('trailguard.auth_session'));
+    const validMe = await verifyAuthSession();
+    assert.equal(validMe.dataOrigin, 'backend');
+    assert.equal(validMe.data?.username, 'admin');
 
-    // 1. Valid /api/auth/me refreshes user metadata
-    const validRes = await verifyAuthSession();
-    assert.equal(validRes.dataOrigin, 'backend');
-    assert.equal(validRes.data?.role, 'admin');
-    assert.equal(getAuthSession()?.user.display_name, 'Pavan Admin');
-
-    // 2. Transient 503 preserves active session
-    authMode = 'transient_503';
-    const transientRes = await verifyAuthSession();
-    assert.equal(transientRes.statusCode, 503);
-    assert.equal(getAuthSession()?.token, 'tok-valid-1');
-    assert.ok(sessionStore.has('trailguard.auth_session'));
-
-    // 3. Explicit 401 clears session from memory and sessionStorage
-    authMode = 'expired_401';
-    const expiredRes = await verifyAuthSession();
-    assert.equal(expiredRes.statusCode, 401);
-    assert.equal(getAuthSession(), null);
-    assert.equal(sessionStore.has('trailguard.auth_session'), false);
-  } finally {
-    clearAuthSession();
-    setRuntimeApiBaseUrl('');
-    (globalThis as Record<string, unknown>).sessionStorage = prevSessionStorage;
-    (globalThis as Record<string, unknown>).localStorage = prevLocalStorage;
-    await new Promise<void>((resolve) => server.close(() => resolve()));
-  }
-});
-
-test('Production Readiness: formatDatabaseLabel returns accurate engine name or neutral fallback', () => {
-  assert.equal(formatDatabaseLabel('postgresql'), 'PostgreSQL');
-  assert.equal(formatDatabaseLabel('PostgreSQL 16'), 'PostgreSQL');
-  assert.equal(formatDatabaseLabel('postgres'), 'PostgreSQL');
-  assert.equal(formatDatabaseLabel('sqlite'), 'SQLite');
-  assert.equal(formatDatabaseLabel('SQLite3'), 'SQLite');
-  assert.equal(formatDatabaseLabel(''), 'Backend Database');
-  assert.equal(formatDatabaseLabel(undefined), 'Backend Database');
-  assert.equal(formatDatabaseLabel(null), 'Backend Database');
-  assert.equal(formatDatabaseLabel('unknown_engine'), 'Backend Database');
-});
-
-test('Production Readiness: computeRbacPermissions enforces strict backend Analyst vs Admin separation', () => {
-  const mkSession = (role: 'admin' | 'analyst' | 'viewer') => ({
-    token: 'tok-test',
-    user: { user_id: 'U-1', username: role, display_name: role, role },
-  });
-
-  // Anonymous
-  const anon = computeRbacPermissions({ session: null, authSupported: true, backendConnected: true });
-  assert.equal(anon.isAuthenticated, false);
-  assert.equal(anon.canAnalystMutate, false);
-  assert.equal(anon.canAdminMutate, false);
-  assert.equal(anon.canReadAudit, false);
-  assert.equal(anon.canReadSoar, false);
-  assert.equal(anon.canApproveOrRejectSoar, false);
-  assert.equal(anon.canRollbackSoar, false);
-  assert.equal(anon.canTrainMl, false);
-
-  // Viewer
-  const viewer = computeRbacPermissions({ session: mkSession('viewer'), authSupported: true, backendConnected: true });
-  assert.equal(viewer.isAuthenticated, true);
-  assert.equal(viewer.canAnalystMutate, false);
-  assert.equal(viewer.canReadAudit, false);
-  assert.equal(viewer.canReadSoar, false);
-  assert.equal(viewer.canApproveOrRejectSoar, false);
-  assert.equal(viewer.canRollbackSoar, false);
-  assert.equal(viewer.canTrainMl, false);
-
-  // Analyst: can triage, read audit/SOAR, run benchmarks — CANNOT approve/reject/rollback SOAR or train ML
-  const analyst = computeRbacPermissions({ session: mkSession('analyst'), authSupported: true, backendConnected: true });
-  assert.equal(analyst.canAnalystMutate, true);
-  assert.equal(analyst.canReadAudit, true);
-  assert.equal(analyst.canReadSoar, true);
-  assert.equal(analyst.canRunBenchmarks, true);
-  assert.equal(analyst.canAdminMutate, false);
-  assert.equal(analyst.canApproveOrRejectSoar, false);
-  assert.equal(analyst.canRollbackSoar, false);
-  assert.equal(analyst.canTrainMl, false);
-
-  // Admin: full permissions when connected & authSupported
-  const admin = computeRbacPermissions({ session: mkSession('admin'), authSupported: true, backendConnected: true });
-  assert.equal(admin.canAnalystMutate, true);
-  assert.equal(admin.canAdminMutate, true);
-  assert.equal(admin.canApproveOrRejectSoar, true);
-  assert.equal(admin.canRollbackSoar, true);
-  assert.equal(admin.canTrainMl, true);
-
-  // Admin while disconnected: all mutations locked
-  const offlineAdmin = computeRbacPermissions({ session: mkSession('admin'), authSupported: true, backendConnected: false });
-  assert.equal(offlineAdmin.canAnalystMutate, false);
-  assert.equal(offlineAdmin.canApproveOrRejectSoar, false);
-  assert.equal(offlineAdmin.canRollbackSoar, false);
-  assert.equal(offlineAdmin.canTrainMl, false);
-
-  // Admin while auth unsupported: locked
-  const unsupported = computeRbacPermissions({ session: mkSession('admin'), authSupported: false, backendConnected: true });
-  assert.equal(unsupported.isAuthenticated, false);
-  assert.equal(unsupported.canAdminMutate, false);
-});
-
-test('Production Readiness: buildCapabilityMatrix reports all 10 capabilities honestly across states', () => {
-  // Unconfigured offline
-  const unconfigured = buildCapabilityMatrix({
-    health: {
-      connectionState: 'disconnected',
-      database: undefined,
-      databaseBackend: undefined,
-      latencyMs: null,
-      error: 'VITE_API_BASE_URL unset',
-      apiBaseUrl: 'Not configured',
-    },
-    authSupported: false,
-    isAuthenticated: false,
-    alertsOk: null,
-    incidentsOk: null,
-    soarSupported: false,
-    streamState: 'disconnected',
-  });
-  assert.equal(unconfigured.length, 10);
-  assert.ok(unconfigured.every((c) => c.state === 'not_configured'));
-  assert.ok(unconfigured.some((c) => c.label === 'Backend Database Connectivity'));
-
-  // Connected PostgreSQL, provisional ML, no external LLM, unauthenticated, polling fallback
-  const partial = buildCapabilityMatrix({
-    health: {
-      connectionState: 'connected',
-      database: 'connected',
-      databaseBackend: 'postgresql',
-      latencyMs: 18,
-      error: null,
-      apiBaseUrl: 'https://api.example.com',
-      ml: { model_version: 'iforest-v1', is_provisional: true, training_samples: 0 },
-      ai: { configured: false, provider: 'local', model: 'local' },
-      auth: { configured: true, persistent_secret: true },
-    },
-    authSupported: true,
-    isAuthenticated: false,
-    alertsOk: true,
-    incidentsOk: true,
-    soarSupported: true,
-    streamState: 'polling',
-  });
-  const byId = Object.fromEntries(partial.map((c) => [c.id, c]));
-  assert.equal(byId.database.label, 'PostgreSQL Connectivity');
-  assert.equal(byId.database.state, 'operational');
-  assert.equal(byId.auth.state, 'auth_required');
-  assert.equal(byId.soar.state, 'auth_required');
-  assert.equal(byId.anomaly.state, 'degraded');
-  assert.equal(byId.ai.state, 'degraded');
-  assert.equal(byId.sse.state, 'degraded');
-  assert.equal(byId.ingestion.state, 'operational');
-  assert.equal(byId.normalization.state, 'operational');
-  assert.equal(byId.detection.state, 'operational');
-  assert.equal(byId.correlation.state, 'operational');
-
-  // Connected live SSE + trained ML + configured AI + authenticated live Wazuh SOAR
-  const full = buildCapabilityMatrix({
-    health: {
-      connectionState: 'connected',
-      database: 'connected',
-      databaseBackend: 'postgresql',
-      latencyMs: 12,
-      error: null,
-      apiBaseUrl: 'https://api.example.com',
-      ml: { model_version: 'iforest-v2', is_provisional: false, training_samples: 2500 },
-      ai: { configured: true, provider: 'gemini', model: 'gemini-2.5-flash' },
-      auth: { configured: true, persistent_secret: true },
-    },
-    authSupported: true,
-    isAuthenticated: true,
-    userRole: 'admin',
-    alertsOk: true,
-    incidentsOk: true,
-    soarSupported: true,
-    soarConfig: {
-      mode: 'live',
-      wazuh_api_configured: true,
-      default_agent_id_set: true,
-      verify_ssl: true,
-      supported_actions: ['firewall-drop'],
-      allowlist_counts: { ips: 2, users: 1, hosts: 1 },
-      allow_private_ip_block: false,
-    },
-    streamState: 'connected',
-  });
-  assert.ok(full.every((c) => c.state === 'operational'));
-});
-
-test('Production Readiness: deduplicateAlerts merges records without duplicates and preserves latest state', () => {
-  const existing = INITIAL_ALERTS.slice(0, 2);
-  const updatedFirst = { ...existing[0], status: 'triaged' as const };
-  const brandNew = INITIAL_ALERTS[2];
-  const merged = deduplicateAlerts(existing, [updatedFirst, brandNew]);
-  assert.equal(merged.length, 3);
-  const foundUpdated = merged.find((a) => a.event_id === existing[0].event_id);
-  assert.equal(foundUpdated?.status, 'triaged');
-});
-
-test('Production Readiness: checkHealth reads database_backend dynamically without hardcoded SQLite label', async () => {
-  let backendField: string | undefined = 'postgresql';
-  const server = http.createServer((req, res) => {
-    res.setHeader('Content-Type', 'application/json');
-    if (req.url === '/health') {
-      res.writeHead(200);
-      res.end(
-        JSON.stringify({
-          status: 'ok',
-          database: 'connected',
-          ...(backendField ? { database_backend: backendField } : {}),
-        })
-      );
-      return;
-    }
-    res.writeHead(404);
-    res.end();
-  });
-
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const addr = server.address();
-  assert.ok(addr && typeof addr !== 'string');
-  setRuntimeApiBaseUrl(`http://127.0.0.1:${addr.port}`);
-
-  try {
-    const pgHealth = await checkHealth();
-    assert.equal(pgHealth.databaseBackend, 'postgresql');
-    assert.ok(pgHealth.message.includes('PostgreSQL'));
-    assert.ok(pgHealth.tools.some((t) => t.name === 'PostgreSQL'));
-
-    backendField = undefined;
-    const unknownHealth = await checkHealth();
-    assert.ok(unknownHealth.message.includes('Backend Database'));
-    assert.ok(unknownHealth.tools.some((t) => t.name === 'Backend Database'));
-  } finally {
-    setRuntimeApiBaseUrl('');
-    await new Promise<void>((resolve) => server.close(() => resolve()));
-  }
-});
-
-test('Production Readiness (Mocked SSE): subscribeToLiveEvents handles connected, Bearer header, 401 expiry, 404 fallback, reconnect recovery, and cleanup', async () => {
-  let mode: 'stream' | '401' | '404' | 'flaky_503' = 'stream';
-  let requestCount = 0;
-  let seenAuthHeader = '';
-  let seenUrl = '';
-  let flakyHits = 0;
-
-  const server = http.createServer((req, res) => {
-    requestCount += 1;
-    seenUrl = req.url || '';
-    seenAuthHeader = String(req.headers.authorization || '');
-
-    if (mode === '401') {
-      res.writeHead(401, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ detail: 'Unauthorized' }));
-      return;
-    }
-    if (mode === '404') {
-      res.writeHead(404, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ detail: 'Not Found' }));
-      return;
-    }
-    if (mode === 'flaky_503') {
-      flakyHits += 1;
-      if (flakyHits === 1) {
-        res.writeHead(503, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ detail: 'Temporary restart' }));
-        return;
-      }
-    }
-
-    res.writeHead(200, {
-      'Content-Type': 'text/event-stream',
-      'Cache-Control': 'no-cache',
-      Connection: 'keep-alive',
+    setAuthSession({
+      token: 'expired-token',
+      user: { user_id: 'USR-1', username: 'admin', role: 'admin', display_name: 'SOC Admin' },
     });
-    res.write(`data: ${JSON.stringify({ type: 'alert_created', data: { event_id: 'EVT-SSE-1' } })}\n\n`);
-  });
-
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const addr = server.address();
-  assert.ok(addr && typeof addr !== 'string');
-  setRuntimeApiBaseUrl(`http://127.0.0.1:${addr.port}`);
-  setAuthSession({
-    token: 'secret-bearer-token-sse',
-    user: { user_id: 'U-9', username: 'admin', display_name: 'Admin', role: 'admin' },
-  });
-
-  const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
-  try {
-    // 1. Connected SSE receives event and sends Bearer token in header (not query string)
-    const states1: string[] = [];
-    const events1: string[] = [];
-    const unsub1 = subscribeToLiveEvents(
-      (msg) => events1.push(msg.type),
-      undefined,
-      { onStateChange: (s) => states1.push(s), initialRetryDelayMs: 50, maxBackoffMs: 120 }
-    );
-    await wait(120);
-    unsub1();
-    assert.equal(seenUrl, '/api/stream');
-    assert.equal(seenUrl.includes('token='), false);
-    assert.equal(seenAuthHeader, 'Bearer secret-bearer-token-sse');
-    assert.ok(states1.includes('connected'));
-    assert.equal(states1[states1.length - 1], 'disconnected');
-    assert.deepEqual(events1, ['alert_created']);
-
-    // 2. 401 triggers onUnauthorized, enters polling fallback, and stops retrying
-    mode = '401';
-    requestCount = 0;
-    let unauthorizedCalled = false;
-    const states2: string[] = [];
-    const unsub2 = subscribeToLiveEvents(
-      () => {},
-      undefined,
-      {
-        onStateChange: (s) => states2.push(s),
-        onUnauthorized: () => {
-          unauthorizedCalled = true;
-        },
-        initialRetryDelayMs: 40,
-        maxBackoffMs: 80,
-      }
-    );
-    await wait(180);
-    unsub2();
-    assert.equal(unauthorizedCalled, true);
-    assert.equal(requestCount, 1);
-    assert.ok(states2.includes('polling'));
-
-    // 3. 404 enters polling fallback without retrying
-    mode = '404';
-    requestCount = 0;
-    const states3: string[] = [];
-    const unsub3 = subscribeToLiveEvents(
-      () => {},
-      undefined,
-      { onStateChange: (s) => states3.push(s), initialRetryDelayMs: 40, maxBackoffMs: 80 }
-    );
-    await wait(180);
-    unsub3();
-    assert.equal(requestCount, 1);
-    assert.ok(states3.includes('polling'));
-
-    // 4. Transient 503 emits reconnecting then recovers to connected
-    mode = 'flaky_503';
-    flakyHits = 0;
-    const states4: string[] = [];
-    const unsub4 = subscribeToLiveEvents(
-      () => {},
-      undefined,
-      { onStateChange: (s) => states4.push(s), initialRetryDelayMs: 50, maxBackoffMs: 120 }
-    );
-    await wait(240);
-    unsub4();
-    assert.ok(states4.includes('reconnecting'));
-    assert.ok(states4.includes('connected'));
-    assert.equal(states4[states4.length - 1], 'disconnected');
-  } finally {
-    clearAuthSession();
-    setRuntimeApiBaseUrl('');
-    await new Promise<void>((resolve) => server.close(() => resolve()));
-  }
-});
-
-test('UX helpers: SEVERITY_GUIDES and getSeverityGuide return static Tailwind classes and plain-language summaries', () => {
-  const severities = ['critical', 'high', 'medium', 'low'] as const;
-  assert.equal(SEVERITY_GUIDES.length, 4);
-
-  for (const sev of severities) {
-    const guide = getSeverityGuide(sev);
-    assert.equal(guide.severity, sev);
-    assert.ok(guide.label.length > 0);
-    assert.ok(guide.actionSummary.length > 0);
-    assert.ok(guide.plainDescription.length > 10);
-    assert.equal(guide.toneClass, `text-severity-${sev}`);
-    assert.equal(guide.bgClass, `bg-severity-${sev}/10`);
-    assert.equal(guide.dotClass, `bg-severity-${sev}`);
-  }
-
-  // Fallback for unexpected severity returns medium guide
-  const fallback = getSeverityGuide('unknown' as 'medium');
-  assert.equal(fallback.severity, 'medium');
-});
-
-test('UX helpers: ONBOARDING_STEPS defines 7 sequential steps mapped to valid NavSection routes', () => {
-  const validRoutes = new Set<NavSection>([
-    'dashboard',
-    'threat-detection',
-    'incidents',
-    'ai-investigation',
-    'response-queue',
-    'log-management',
-    'performance',
-    'audit-trail',
-    'settings',
-  ]);
-
-  assert.equal(ONBOARDING_STEPS.length, 7);
-  ONBOARDING_STEPS.forEach((step, idx) => {
-    assert.equal(step.stepNumber, idx + 1);
-    assert.ok(step.title.length > 0);
-    assert.ok(step.description.length > 15);
-    assert.ok(step.tip.length > 5);
-    assert.ok(validRoutes.has(step.section), `Invalid route section: ${step.section}`);
-  });
-});
-
-test('UX helpers: partitionResponseQueue separates pending approval, high-impact Tier 2, and history accurately', () => {
-  const sampleQueue: ResponseQueueItem[] = [
-    {
-      id: 'RQ-1',
-      action: 'Block IP 203.0.113.9',
-      target: 'edge-gw-01',
-      risk: 'HIGH',
-      status: 'PENDING BACKEND SOAR',
-      sourceRef: 'EVT-101',
-      requestedBy: 'analyst@trailguard',
-      timestamp: '2026-01-15T15:00:00Z',
-    },
-    {
-      id: 'RQ-2',
-      action: 'Revoke temporary token',
-      target: 'user:deploy',
-      risk: 'MEDIUM',
-      status: 'PENDING BACKEND SOAR',
-      sourceRef: 'EVT-102',
-      requestedBy: 'analyst@trailguard',
-      timestamp: '2026-01-15T15:01:00Z',
-    },
-    {
-      id: 'RQ-3',
-      action: 'Isolate workstation',
-      target: 'ws-04',
-      risk: 'HIGH',
-      status: 'EXECUTED',
-      sourceRef: 'EVT-103',
-      requestedBy: 'admin@trailguard',
-      timestamp: '2026-01-15T14:55:00Z',
-    },
-    {
-      id: 'RQ-4',
-      action: 'Quarantine file',
-      target: 'app-02',
-      risk: 'LOW',
-      status: 'REJECTED',
-      sourceRef: 'EVT-104',
-      requestedBy: 'analyst@trailguard',
-      timestamp: '2026-01-15T14:50:00Z',
-    },
-  ];
-
-  const buckets = partitionResponseQueue(sampleQueue);
-  assert.deepEqual(
-    buckets.pendingApproval.map((i) => i.id),
-    ['RQ-1', 'RQ-2']
-  );
-  assert.deepEqual(
-    buckets.highImpactTier2.map((i) => i.id),
-    ['RQ-1']
-  );
-  assert.deepEqual(
-    buckets.actionHistory.map((i) => i.id),
-    ['RQ-3', 'RQ-4']
-  );
-});
-
-test('UX helpers: getOnboardingStorageKey scopes onboarding completion per user id', () => {
-  assert.equal(getOnboardingStorageKey('user-42'), 'trailguard-onboarding-done:user-42');
-  assert.equal(getOnboardingStorageKey(null), 'trailguard-onboarding-done:default');
-  assert.equal(getOnboardingStorageKey(undefined), 'trailguard-onboarding-done:default');
-});
-
-test('SSE 403 emits forbidden + onForbidden distinctly from 405 polling fallback and surfaces access-denied capability copy', async () => {
-  let mode: '403' | '405' = '403';
-  let hits = 0;
-
-  const server = http.createServer((req, res) => {
-    if (req.url === '/api/stream') {
-      hits += 1;
-      res.writeHead(mode === '403' ? 403 : 405, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ detail: mode === '403' ? 'Forbidden' : 'Method Not Allowed' }));
-      return;
-    }
-    res.writeHead(404);
-    res.end();
-  });
-
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const addr = server.address();
-  assert.ok(addr && typeof addr !== 'string');
-  setRuntimeApiBaseUrl(`http://127.0.0.1:${addr.port}`);
-  setAuthSession({
-    token: 'role-limited-token',
-    user: {
-      user_id: 'u-1',
-      username: 'analyst1',
-      display_name: 'Analyst One',
-      role: 'analyst',
-    },
-  });
-
-  const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
-  try {
-    const states403: string[] = [];
-    let forbiddenCalls = 0;
-    const unsub403 = subscribeToLiveEvents(
-      () => {},
-      undefined,
-      {
-        onStateChange: (s) => states403.push(s),
-        onForbidden: () => {
-          forbiddenCalls += 1;
-        },
-        initialRetryDelayMs: 40,
-        maxBackoffMs: 80,
-      }
-    );
-    await wait(160);
-    unsub403();
-    assert.equal(hits, 1);
-    assert.equal(forbiddenCalls, 1);
-    assert.ok(states403.includes('forbidden'));
-    assert.equal(states403.includes('polling'), false);
-
-    mode = '405';
-    hits = 0;
-    const states405: string[] = [];
-    const unsub405 = subscribeToLiveEvents(
-      () => {},
-      undefined,
-      {
-        onStateChange: (s) => states405.push(s),
-        initialRetryDelayMs: 40,
-        maxBackoffMs: 80,
-      }
-    );
-    await wait(160);
-    unsub405();
-    assert.equal(hits, 1);
-    assert.ok(states405.includes('polling'));
-
-    const caps = buildCapabilityMatrix({
-      health: {
-        connectionState: 'connected',
-        database: 'connected',
-        databaseBackend: 'postgresql',
-        latencyMs: 12,
-        apiBaseUrl: `http://127.0.0.1:${addr.port}`,
-      },
-      authSupported: true,
-      isAuthenticated: true,
-      userRole: 'analyst',
-      alertsOk: true,
-      incidentsOk: true,
-      soarSupported: true,
-      streamState: 'forbidden',
-    });
-    const sseCap = caps.find((c) => c.id === 'sse');
-    assert.equal(sseCap?.state, 'unavailable');
-    assert.ok(sseCap?.detail.includes('403'));
+    const expiredMe = await verifyAuthSession();
+    assert.equal(expiredMe.dataOrigin, 'none');
+    assert.equal(expiredMe.statusCode, 401);
   } finally {
     clearAuthSession();
     setRuntimeApiBaseUrl('');

@@ -15,16 +15,12 @@ import {
   SortDirection,
   sortAlerts,
 } from '../utils/socAnalytics';
-import { getSeverityGuide } from '../utils/uxHelpers';
 
 interface AlertsViewProps {
   alerts: AlertEvent[];
   systemStatus: SystemStatus;
   dataOrigin: DataOrigin;
   totalCount?: number | null;
-  hasMoreAlerts?: boolean;
-  loadingOlderAlerts?: boolean;
-  onLoadOlderAlerts?: () => void;
   isLoading: boolean;
   apiError: string | null;
   initialSeverityFilter: Severity | 'all';
@@ -34,6 +30,8 @@ interface AlertsViewProps {
   onInspectAlert: (alertId: string) => void;
   onQuickAction: (alertId: string, action: 'isolate' | 'revoke' | 'false_positive') => void;
   onRetry?: () => void;
+  onLoadMoreAlerts?: () => void;
+  loadingMoreAlerts?: boolean;
   authSupported?: boolean;
   canMutateBackend?: boolean;
   onOpenAuth?: () => void;
@@ -45,9 +43,6 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
   systemStatus,
   dataOrigin,
   totalCount = null,
-  hasMoreAlerts = false,
-  loadingOlderAlerts = false,
-  onLoadOlderAlerts,
   isLoading,
   apiError,
   initialSeverityFilter,
@@ -57,6 +52,8 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
   onInspectAlert,
   onQuickAction,
   onRetry,
+  onLoadMoreAlerts,
+  loadingMoreAlerts = false,
   authSupported = false,
   canMutateBackend = false,
   onOpenAuth,
@@ -164,7 +161,7 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
 
     setTimeout(() => {
       setExporting(false);
-      onToast(`Exported ${filteredAlerts.length} alert records to CSV.`, 'primary');
+      onToast(`Exported ${filteredAlerts.length} detection records to CSV.`, 'primary');
     }, 350);
   };
 
@@ -203,42 +200,55 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
   }, [alerts]);
 
   const isBackendConnected = systemStatus.connectionState === 'connected';
-  const isAuthError = Boolean(
-    apiError && /\b401\b|auth_required|invalid_token|unauthorized/i.test(apiError)
-  );
 
   return (
-    <div className="flex flex-col w-full px-4 sm:px-6 pb-8 max-w-[1720px] mx-auto">
-      {/* Header */}
-      <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-3 pt-5 pb-3">
-        <div className="flex flex-col gap-1">
-          <h1 className="text-[28px] sm:text-[32px] leading-[36px] sm:leading-[40px] tracking-[-0.02em] font-semibold text-text-primary">
-            Alerts
+    <div className="flex flex-col w-full px-6 pb-8 max-w-[1720px] mx-auto">
+      {/* Eyebrow & Connection Status */}
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pt-5 pb-2">
+        <div className="flex flex-col">
+          <div className="flex items-center gap-1.5 font-mono text-[10px] font-semibold text-text-muted tracking-widest uppercase">
+            <span className="w-1.5 h-1.5 rounded-full bg-primary inline-block" />
+            <span>SECURITY OPERATIONS CENTER</span>
+            <span className="text-text-muted">/</span>
+            <span className="text-primary font-semibold">SECURITY ALERTS</span>
+          </div>
+          <h1 className="text-[32px] leading-[40px] tracking-[-0.02em] font-semibold text-text-primary mt-1">
+            Security Alerts & Detection Stream
           </h1>
-          <p className="text-[14px] text-text-secondary max-w-2xl">
-            Review detected security events, filter by severity or host, and expand any row for a
-            plain-language 8-question checklist before taking action.
+          <p className="text-[12px] text-text-secondary mt-0.5">
+            Normalized SecurityEvent telemetry with severity classification, source tool attribution, sorting, and triage staging.
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={onToggleAutoRefresh}
-            className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[36px] bg-surface-card border border-border-subtle rounded-lg text-[12px] font-medium text-text-secondary hover:text-text-primary transition-colors whitespace-nowrap"
-          >
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center gap-1.5 px-3 py-1.5 bg-surface-container rounded-full shadow-sm">
+            <span className="relative flex h-2 w-2">
+              {isBackendConnected && (
+                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-status-operational opacity-75" />
+              )}
+              <span
+                className={`relative inline-flex rounded-full h-2 w-2 ${
+                  isBackendConnected ? 'bg-status-operational' : 'bg-severity-medium'
+                }`}
+              />
+            </span>
+            <span className="font-mono text-[11px] text-text-secondary">FastAPI API:</span>
             <span
-              className={`w-2 h-2 rounded-full ${
-                autoRefresh && isBackendConnected ? 'bg-status-operational' : 'bg-text-muted'
+              className={`font-mono text-[11px] font-semibold uppercase ${
+                isBackendConnected ? 'text-status-operational' : 'text-severity-medium'
               }`}
-            />
-            <span>{autoRefresh ? 'Auto-refresh on (10s)' : 'Auto-refresh paused'}</span>
-          </button>
+            >
+              {isBackendConnected ? 'connected' : 'disconnected'}
+            </span>
+            <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-surface-card text-severity-medium uppercase">
+              {dataOrigin === 'backend' ? 'Backend' : 'No Data'}
+            </span>
+          </div>
 
           <button
             type="button"
             onClick={handleExportCsv}
-            className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[36px] bg-surface-card border border-border-subtle text-text-primary rounded-lg text-[12px] font-medium hover:bg-surface-hover transition-colors whitespace-nowrap"
+            className="flex items-center gap-1.5 px-3 py-2 bg-surface-card border border-border-subtle text-text-primary rounded-lg text-[12px] hover:bg-surface-hover transition-all shadow-sm whitespace-nowrap"
           >
             <span className="material-symbols-outlined text-[18px] text-text-secondary">
               {exporting ? 'downloading' : 'download'}
@@ -248,160 +258,207 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
         </div>
       </div>
 
-      {/* Data Provenance / Error Notice */}
+      {/* Data Provenance / Error */}
       <div
         role={apiError ? 'alert' : undefined}
-        className={`p-3 rounded-lg flex flex-col sm:flex-row sm:items-center justify-between gap-3 border ${
+        className={`mt-2 p-3 rounded-lg flex items-center justify-between gap-3 shadow-sm border ${
           apiError
             ? 'bg-severity-high/10 border-severity-high/30'
             : 'bg-surface-card border-border-subtle/70'
         }`}
       >
-        <div className="flex items-start sm:items-center gap-2.5 min-w-0">
-          <span
-            className={`material-symbols-outlined text-[20px] shrink-0 ${
-              apiError ? 'text-severity-high' : 'text-secondary'
-            }`}
-          >
-            {apiError ? 'error_outline' : 'info'}
-          </span>
-          <p className="text-[13px] text-text-secondary min-w-0">
-            <strong className={apiError ? 'text-severity-high' : 'text-text-primary'}>
-              {apiError
-                ? dataOrigin === 'backend'
-                  ? 'Alerts request failed:'
-                  : 'Backend alerts unavailable:'
-                : dataOrigin === 'backend'
-                  ? 'Live alert stream:'
-                  : 'No live data:'}
-            </strong>{' '}
-            {apiError
-              ? apiError
-              : dataOrigin === 'backend'
-                ? 'Fields not supplied by the backend (such as host, source tool, or evidence reference) are clearly labeled Unavailable.'
-                : 'Connect the FastAPI backend to load real security alerts.'}
-          </p>
+        <div className="flex items-center gap-3 min-w-0">
+          <div className="w-8 h-8 rounded-lg bg-surface-container flex items-center justify-center shrink-0">
+            <span
+              className={`material-symbols-outlined text-[20px] ${
+                apiError ? 'text-severity-high' : 'text-secondary'
+              }`}
+            >
+              {apiError ? 'error_outline' : 'info'}
+            </span>
+          </div>
+          <div className="flex flex-col min-w-0">
+            <div className="flex items-center gap-2 flex-wrap">
+              <span
+                className={`font-mono text-[11px] uppercase font-semibold ${
+                  apiError ? 'text-severity-high' : 'text-secondary'
+                }`}
+              >
+                {apiError
+                  ? dataOrigin === 'backend'
+                    ? 'Backend Alerts Request Failed'
+                        : 'Backend Alerts Unavailable'
+                  : dataOrigin === 'backend'
+                    ? 'Live FastAPI Alert Stream (/api/alerts)'
+                        : 'No Live Alert Data'}
+              </span>
+              <span className="font-mono text-[11px] text-text-muted">·</span>
+              <span className="font-mono text-[11px] text-text-muted">
+                {apiError
+                  ? apiError
+                  : dataOrigin === 'backend'
+                    ? 'Fields omitted by /api/alerts (host, source_tool, raw_reference) are marked Unavailable'
+                    : 'No backend alerts are being displayed'}
+              </span>
+            </div>
+          </div>
         </div>
         <div className="flex items-center gap-2 shrink-0">
-          {isAuthError && authSupported && onOpenAuth && (
-            <button
-              type="button"
-              onClick={onOpenAuth}
-              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-primary text-on-primary text-[12px] font-semibold hover:bg-secondary transition-colors"
-            >
-              <span className="material-symbols-outlined text-[15px]">login</span>
-              <span>Sign in</span>
-            </button>
-          )}
+          {apiError &&
+            /sign in|401|auth_required/i.test(apiError) &&
+            authSupported &&
+            onOpenAuth && (
+              <button
+                type="button"
+                onClick={onOpenAuth}
+                className="flex items-center gap-1 px-2.5 py-1 rounded bg-primary text-on-primary font-mono text-[11px] font-semibold hover:bg-secondary transition-colors"
+              >
+                <span className="material-symbols-outlined text-[14px]">login</span>
+                <span>Sign In</span>
+              </button>
+            )}
           {onRetry && (apiError || dataOrigin !== 'backend') && (
             <button
               type="button"
               onClick={onRetry}
               disabled={isLoading}
-              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-primary text-on-primary text-[12px] font-semibold hover:bg-secondary transition-colors disabled:opacity-60"
+              className="flex items-center gap-1 px-2.5 py-1 rounded bg-primary text-on-primary font-mono text-[11px] font-semibold hover:bg-secondary transition-colors disabled:opacity-60"
             >
-              <span className={`material-symbols-outlined text-[15px] ${isLoading ? 'animate-spin' : ''}`}>
+              <span className={`material-symbols-outlined text-[14px] ${isLoading ? 'animate-spin' : ''}`}>
                 refresh
               </span>
               <span>{isLoading ? 'Retrying...' : 'Retry'}</span>
             </button>
           )}
+          <button
+            type="button"
+            onClick={onToggleAutoRefresh}
+            className="hidden sm:flex items-center gap-1.5 font-mono text-[11px] text-text-muted hover:text-text-primary px-2 py-1 rounded bg-surface-container-low shrink-0"
+          >
+            <span>Polling:</span>
+            <span className={`font-semibold ${autoRefresh ? 'text-primary' : 'text-text-muted'}`}>
+              {autoRefresh ? 'ACTIVE (10s)' : 'PAUSED'}
+            </span>
+          </button>
         </div>
       </div>
 
-      {/* KPI Summary Cards */}
+      {/* KPI Metric Cluster (Calculated from live alerts state) */}
       {(() => {
-        const kpiUnavailable =
-          (isLoading || (Boolean(apiError) && isBackendConnected)) && alerts.length === 0;
+        const kpiUnavailable = isLoading || (Boolean(apiError) && alerts.length === 0);
         return (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5 mt-3">
-            <div className="bg-surface-card border border-border-subtle/70 p-4 rounded-xl flex flex-col gap-1">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mt-3">
+            <div className="bg-surface-card border border-border-subtle/70 p-3.5 rounded-lg flex flex-col justify-between shadow-sm">
               <div className="flex items-center justify-between">
-                <span className="text-[12px] font-medium text-text-secondary">
-                  Total alerts loaded
+                <span className="font-mono text-[11px] text-text-secondary uppercase">
+                  Total Alerts Loaded
                 </span>
-                <span className="material-symbols-outlined text-secondary text-[18px]">
-                  dynamic_feed
-                </span>
+                <div className="w-7 h-7 rounded bg-surface-container flex items-center justify-center">
+                  <span className="material-symbols-outlined text-secondary text-[16px]">
+                    dynamic_feed
+                  </span>
+                </div>
               </div>
-              <div className="flex items-baseline gap-2">
-                <span className="text-[24px] font-bold text-text-primary tabular-nums">
+              <div className="mt-2 flex items-baseline gap-2">
+                <span className="font-mono text-[20px] font-bold text-text-primary tracking-tight tabular-nums">
                   {kpiUnavailable ? '—' : alerts.length.toLocaleString()}
                 </span>
-                <span className="text-[12px] text-text-muted">
-                  {dataOrigin === 'backend' ? 'live backend' : 'no live data'}
+                <span className="font-mono text-[11px] text-severity-medium">
+                  ({dataOrigin === 'backend' ? 'backend' : 'demo sample'})
                 </span>
               </div>
-              <span className="text-[12px] text-text-muted">
+              <div className="mt-1 text-[12px] text-text-muted">
                 {kpiUnavailable
-                  ? 'Unavailable while loading or on error'
+                  ? 'Alerts unavailable during load/error'
                   : totalCount !== null && dataOrigin === 'backend' && totalCount > alerts.length
                     ? `${timeScopedAlerts.length} visible · ${totalCount.toLocaleString()} total in API`
-                    : `${timeScopedAlerts.length} visible in last ${timeRange}`}
-              </span>
+                    : `${timeScopedAlerts.length} visible in ${timeRange} window`}
+              </div>
             </div>
 
-            <div className="bg-surface-card border border-border-subtle/70 p-4 rounded-xl flex flex-col gap-1">
+            <div className="bg-surface-card border border-border-subtle/70 p-3.5 rounded-lg flex flex-col justify-between shadow-sm">
               <div className="flex items-center justify-between">
-                <span className="text-[12px] font-medium text-text-secondary">
-                  Critical &amp; high priority
+                <span className="font-mono text-[11px] text-text-secondary uppercase">
+                  Critical & High Alerts
                 </span>
-                <span className="material-symbols-outlined text-severity-critical text-[18px]">
-                  crisis_alert
+                <div className="w-7 h-7 rounded bg-surface-container flex items-center justify-center">
+                  <span className="material-symbols-outlined text-severity-critical text-[16px]">
+                    crisis_alert
+                  </span>
+                </div>
+              </div>
+              <div className="mt-2 flex items-baseline gap-2">
+                <span className="font-mono text-[20px] font-bold text-severity-critical tracking-tight tabular-nums">
+                  {kpiUnavailable ? '—' : criticalCount + highCount}
+                </span>
+                <span className="font-mono text-[11px] text-text-muted">priority</span>
+              </div>
+              <div className="mt-1 flex items-center gap-1 font-mono text-[11px] text-severity-high flex-wrap">
+                <span className="whitespace-nowrap">
+                  {kpiUnavailable ? '—' : criticalCount} Critical
+                </span>
+                <span className="text-text-muted whitespace-nowrap">
+                  · {kpiUnavailable ? '—' : highCount} High
                 </span>
               </div>
-              <div className="text-[24px] font-bold text-severity-critical tabular-nums">
-                {kpiUnavailable ? '—' : criticalCount + highCount}
-              </div>
-              <span className="text-[12px] text-text-secondary tabular-nums">
-                {kpiUnavailable ? '—' : criticalCount} critical · {kpiUnavailable ? '—' : highCount} high
-              </span>
             </div>
 
-            <div className="bg-surface-card border border-border-subtle/70 p-4 rounded-xl flex flex-col gap-1">
+            <div className="bg-surface-card border border-border-subtle/70 p-3.5 rounded-lg flex flex-col justify-between shadow-sm">
               <div className="flex items-center justify-between">
-                <span className="text-[12px] font-medium text-text-secondary">
-                  High anomaly score (&ge;70)
+                <span className="font-mono text-[11px] text-text-secondary uppercase">
+                  Anomalies Scored (&ge;70)
                 </span>
-                <span className="material-symbols-outlined text-secondary text-[18px]">
-                  psychology
+                <div className="w-7 h-7 rounded bg-surface-container flex items-center justify-center">
+                  <span className="material-symbols-outlined text-secondary text-[16px]">
+                    psychology
+                  </span>
+                </div>
+              </div>
+              <div className="mt-2 flex items-baseline gap-2">
+                <span className="font-mono text-[20px] font-bold text-text-primary tracking-tight tabular-nums">
+                  {kpiUnavailable ? '—' : anomaliesScoredCount}
                 </span>
+                <span className="font-mono text-[11px] text-text-muted">divergent</span>
               </div>
-              <div className="text-[24px] font-bold text-text-primary tabular-nums">
-                {kpiUnavailable ? '—' : anomaliesScoredCount}
+              <div className="mt-1 text-[12px] text-text-muted">
+                Deviation metric · requires analyst triage
               </div>
-              <span className="text-[12px] text-text-muted">
-                Unusual deviation signal — verify before acting
-              </span>
             </div>
 
-            <div className="bg-surface-card border border-border-subtle/70 p-4 rounded-xl flex flex-col gap-1">
+            <div className="bg-surface-card border border-border-subtle/70 p-3.5 rounded-lg flex flex-col justify-between shadow-sm">
               <div className="flex items-center justify-between">
-                <span className="text-[12px] font-medium text-text-secondary">
-                  Suppressed / false positive
+                <span className="font-mono text-[11px] text-text-secondary uppercase">
+                  Suppressed / Nominal
                 </span>
-                <span className="material-symbols-outlined text-status-operational text-[18px]">
-                  filter_alt_off
+                <div className="w-7 h-7 rounded bg-surface-container flex items-center justify-center">
+                  <span className="material-symbols-outlined text-status-operational text-[16px]">
+                    filter_alt_off
+                  </span>
+                </div>
+              </div>
+              <div className="mt-2 flex items-baseline gap-2">
+                <span className="font-mono text-[20px] font-bold text-status-operational tracking-tight tabular-nums">
+                  {kpiUnavailable ? '—' : `${suppressedRatePct}%`}
+                </span>
+                <span className="font-mono text-[11px] text-text-muted">
+                  ({kpiUnavailable ? '—' : suppressedCount} events)
                 </span>
               </div>
-              <div className="text-[24px] font-bold text-status-operational tabular-nums">
-                {kpiUnavailable ? '—' : `${suppressedRatePct}%`}
+              <div className="mt-1 text-[12px] text-text-muted">
+                False positives & verified routine noise
               </div>
-              <span className="text-[12px] text-text-muted tabular-nums">
-                {kpiUnavailable ? '—' : suppressedCount} events marked noise
-              </span>
             </div>
           </div>
         );
       })()}
 
-      {/* Tabs */}
-      <div className="mt-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="flex items-center gap-1.5 overflow-x-auto pb-1 sm:pb-0">
+      {/* State Tabs / Filter Strip */}
+      <div className="mt-5 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+        <div className="flex items-center gap-1 overflow-x-auto pb-1 lg:pb-0">
           {[
-            { id: 'all' as AlertTab, label: 'All alerts', count: alerts.length },
-            { id: 'review' as AlertTab, label: 'Needs review', count: reviewCount },
-            { id: 'suppressed' as AlertTab, label: 'Suppressed', count: suppressedCount },
+            { id: 'all' as AlertTab, label: 'All Events', count: `${alerts.length}` },
+            { id: 'review' as AlertTab, label: 'Requires Review', count: `${reviewCount}` },
+            { id: 'suppressed' as AlertTab, label: 'Suppressed / Noise', count: `${suppressedCount}` },
           ].map((tab) => {
             const active = activeTab === tab.id;
             return (
@@ -412,14 +469,22 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
                   setActiveTab(tab.id);
                   setCurrentPage(1);
                 }}
-                className={`px-3.5 py-2 min-h-[38px] rounded-lg text-[13px] transition-colors inline-flex items-center gap-2 whitespace-nowrap ${
+                className={`px-3 py-2 rounded-lg text-[12px] transition-all flex items-center gap-1.5 whitespace-nowrap ${
                   active
-                    ? 'font-semibold bg-surface-hover text-primary border border-primary/30'
-                    : 'text-text-secondary hover:text-text-primary hover:bg-surface-card border border-transparent'
+                    ? 'font-semibold bg-surface-hover text-primary shadow-sm'
+                    : 'text-text-secondary hover:text-text-primary hover:bg-surface-card'
                 }`}
               >
                 <span>{tab.label}</span>
-                <span className="font-mono text-[12px] text-text-muted tabular-nums">
+                <span
+                  className={`px-1.5 py-0.5 rounded text-[10px] font-mono font-bold leading-none ${
+                    active
+                      ? 'bg-primary text-on-primary'
+                      : tab.id === 'review'
+                        ? 'bg-surface-container text-severity-high'
+                        : 'bg-surface-container text-text-muted'
+                  }`}
+                >
                   {tab.count}
                 </span>
               </button>
@@ -427,33 +492,35 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
           })}
         </div>
 
-        <span className="text-[12px] text-text-muted">
-          Sorted by <strong className="text-text-primary capitalize">{sortField}</strong> (
-          {sortDirection === 'asc' ? 'ascending' : 'descending'})
-        </span>
+        <div className="flex items-center gap-2 font-mono text-[11px] text-text-muted">
+          <span>Sorted by:</span>
+          <span className="text-primary font-semibold uppercase">
+            {sortField} ({sortDirection})
+          </span>
+        </div>
       </div>
 
-      {/* Search & Filters */}
-      <div className="mt-2 p-3 bg-surface-card border border-border-subtle/70 rounded-xl flex flex-col md:flex-row gap-2.5 items-stretch md:items-center justify-between">
-        <div className="relative flex-1 min-w-[220px]">
+      {/* Search & Modular Filters Toolbar */}
+      <div className="mt-2 p-3 bg-surface-card border border-border-subtle/70 rounded-lg flex flex-col md:flex-row gap-2 items-stretch md:items-center justify-between shadow-sm">
+        <div className="relative flex-1 min-w-[240px]">
           <span className="material-symbols-outlined absolute left-3 top-1/2 -translate-y-1/2 text-text-muted text-[18px]">
             search
           </span>
           <input
             ref={searchInputRef}
             type="text"
-            aria-label="Search alerts by ID, host, source tool, or description"
+            aria-label="Filter alerts by event_id, host, source_tool, description, or raw_reference"
             value={searchQuery}
             onChange={(e) => {
               setSearchQuery(e.target.value);
               setCurrentPage(1);
             }}
-            placeholder="Search by alert ID, host, source tool, description..."
-            className="w-full pl-9 pr-4 py-2 min-h-[38px] bg-surface-container-low text-text-primary placeholder:text-text-muted text-[13px] rounded-lg border border-transparent focus:border-primary/40 focus:outline-none"
+            placeholder="Filter by event_id, host, source_tool, raw_reference, CVE..."
+            className="w-full pl-9 pr-4 py-2 bg-surface-container-low text-text-primary placeholder:text-text-muted text-[12px] rounded-lg focus:outline-none focus:bg-surface-hover transition-all"
           />
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
           <div className="relative">
             <select
               aria-label="Filter by severity"
@@ -462,7 +529,7 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
                 setSeverityFilter(e.target.value as Severity | 'all');
                 setCurrentPage(1);
               }}
-              className="appearance-none pl-3 pr-8 py-2 min-h-[38px] bg-surface-container-low text-text-primary rounded-lg text-[12px] focus:outline-none cursor-pointer"
+              className="appearance-none pl-3 pr-8 py-2 bg-surface-container-low text-text-secondary hover:text-text-primary rounded-lg text-[12px] focus:outline-none cursor-pointer"
             >
               <option value="all">Severity: All</option>
               <option value="critical">Critical</option>
@@ -483,9 +550,9 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
                 setSourceFilter(e.target.value);
                 setCurrentPage(1);
               }}
-              className="appearance-none pl-3 pr-8 py-2 min-h-[38px] bg-surface-container-low text-text-primary rounded-lg text-[12px] focus:outline-none cursor-pointer"
+              className="appearance-none pl-3 pr-8 py-2 bg-surface-container-low text-text-secondary hover:text-text-primary rounded-lg text-[12px] focus:outline-none cursor-pointer"
             >
-              <option value="all">Source: All</option>
+              <option value="all">Source: All Tools</option>
               {sourceOptions.map(([key, label]) => (
                 <option key={key} value={key}>
                   {label}
@@ -505,9 +572,9 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
                 setHostFilter(e.target.value);
                 setCurrentPage(1);
               }}
-              className="appearance-none pl-3 pr-8 py-2 min-h-[38px] bg-surface-container-low text-text-primary rounded-lg text-[12px] focus:outline-none cursor-pointer"
+              className="appearance-none pl-3 pr-8 py-2 bg-surface-container-low text-text-secondary hover:text-text-primary rounded-lg text-[12px] focus:outline-none cursor-pointer"
             >
-              <option value="all">Host: All</option>
+              <option value="all">Host: All Hosts</option>
               {hostOptions.map(([key, label]) => (
                 <option key={key} value={key}>
                   {label}
@@ -527,11 +594,11 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
                 setTimeRange(e.target.value as TimeRangeFilter);
                 setCurrentPage(1);
               }}
-              className="appearance-none pl-3 pr-8 py-2 min-h-[38px] bg-surface-container-low text-text-primary rounded-lg text-[12px] focus:outline-none cursor-pointer"
+              className="appearance-none pl-3 pr-8 py-2 bg-surface-container-low text-text-secondary hover:text-text-primary rounded-lg text-[12px] focus:outline-none cursor-pointer"
             >
-              <option value="7d">Last 7 days</option>
-              <option value="24h">Last 24 hours</option>
-              <option value="1h">Last 1 hour</option>
+              <option value="7d">Last 7 Days</option>
+              <option value="24h">Last 24 Hours</option>
+              <option value="1h">Last 1 Hour</option>
             </select>
             <span className="material-symbols-outlined pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-text-muted text-[16px]">
               schedule
@@ -542,25 +609,23 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
             type="button"
             onClick={handleResetFilters}
             aria-label="Reset filters"
-            className="inline-flex items-center gap-1 px-2.5 py-2 min-h-[38px] bg-surface-container-low text-text-secondary hover:text-text-primary rounded-lg text-[12px] transition-colors"
+            title="Reset Filters"
+            className="p-2 bg-surface-container-low text-text-muted hover:text-text-primary rounded-lg transition-colors"
           >
-            <span className="material-symbols-outlined text-[16px]">replay</span>
-            <span>Reset</span>
+            <span className="material-symbols-outlined text-[18px]">replay</span>
           </button>
         </div>
       </div>
 
-      {/* Alerts Data Table */}
-      <div className="mt-3 bg-surface-card border border-border-subtle/70 rounded-xl overflow-hidden">
+      {/* Primary Interactive Security Alerts Data Table */}
+      <div className="mt-3 bg-surface-card border border-border-subtle/70 rounded-lg overflow-hidden shadow-sm">
         <div className="overflow-x-auto">
-          <table className="w-full text-left text-[13px] min-w-[760px]">
+          <table className="w-full text-left text-[12px]">
             <thead>
-              <tr className="bg-surface-container-low text-[12px] text-text-secondary font-medium select-none">
-                <th className="py-3 px-2 w-10 text-center">
-                  <span className="sr-only">Expand row</span>
-                </th>
+              <tr className="bg-surface-container-low font-mono text-[10px] text-text-muted uppercase select-none">
+                <th className="py-3 px-1.5 w-8 text-center">#</th>
                 <th
-                  className="py-3 px-3"
+                  className="py-3 px-2"
                   aria-sort={
                     sortField === 'severity'
                       ? sortDirection === 'asc'
@@ -572,14 +637,14 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
                   <button
                     type="button"
                     onClick={() => toggleSort('severity')}
-                    className="inline-flex items-center gap-1 hover:text-text-primary font-medium whitespace-nowrap"
+                    className="inline-flex items-center gap-1 hover:text-text-primary uppercase font-semibold whitespace-nowrap"
                   >
                     <span>Severity</span>
                     {renderSortIcon('severity')}
                   </button>
                 </th>
                 <th
-                  className="py-3 px-3"
+                  className="py-3 px-2"
                   aria-sort={
                     sortField === 'id'
                       ? sortDirection === 'asc'
@@ -591,14 +656,14 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
                   <button
                     type="button"
                     onClick={() => toggleSort('id')}
-                    className="inline-flex items-center gap-1 hover:text-text-primary font-medium whitespace-nowrap"
+                    className="inline-flex items-center gap-1 hover:text-text-primary uppercase font-semibold whitespace-nowrap"
                   >
-                    <span>Alert ID</span>
+                    <span>Event ID</span>
                     {renderSortIcon('id')}
                   </button>
                 </th>
                 <th
-                  className="py-3 px-3"
+                  className="py-3 px-2"
                   aria-sort={
                     sortField === 'timestamp'
                       ? sortDirection === 'asc'
@@ -610,15 +675,15 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
                   <button
                     type="button"
                     onClick={() => toggleSort('timestamp')}
-                    className="inline-flex items-center gap-1 hover:text-text-primary font-medium whitespace-nowrap"
+                    className="inline-flex items-center gap-1 hover:text-text-primary uppercase font-semibold whitespace-nowrap"
                   >
-                    <span>Time</span>
+                    <span>Timestamp</span>
                     {renderSortIcon('timestamp')}
                   </button>
                 </th>
-                <th className="py-3 px-3">Summary</th>
+                <th className="py-3 px-2">Event Type & Description</th>
                 <th
-                  className="py-3 px-3"
+                  className="py-3 px-2"
                   aria-sort={
                     sortField === 'host'
                       ? sortDirection === 'asc'
@@ -630,14 +695,14 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
                   <button
                     type="button"
                     onClick={() => toggleSort('host')}
-                    className="inline-flex items-center gap-1 hover:text-text-primary font-medium whitespace-nowrap"
+                    className="inline-flex items-center gap-1 hover:text-text-primary uppercase font-semibold whitespace-nowrap"
                   >
-                    <span>Host / source</span>
+                    <span>Host / Source</span>
                     {renderSortIcon('host')}
                   </button>
                 </th>
                 <th
-                  className="py-3 px-3"
+                  className="py-3 px-2"
                   aria-sort={
                     sortField === 'anomalyScore'
                       ? sortDirection === 'asc'
@@ -649,20 +714,20 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
                   <button
                     type="button"
                     onClick={() => toggleSort('anomalyScore')}
-                    className="inline-flex items-center gap-1 hover:text-text-primary font-medium whitespace-nowrap"
+                    className="inline-flex items-center gap-1 hover:text-text-primary uppercase font-semibold whitespace-nowrap"
                   >
                     <span>Score</span>
                     {renderSortIcon('anomalyScore')}
                   </button>
                 </th>
-                <th className="py-3 px-3 text-right">Actions</th>
+                <th className="py-3 px-2 text-right">Actions</th>
               </tr>
             </thead>
             <tbody
               aria-busy={isLoading ? 'true' : undefined}
-              className="divide-y divide-border-subtle/50"
+              className="divide-y divide-border-subtle/40"
             >
-              {isLoading && alerts.length === 0 ? (
+              {isLoading ? (
                 [0, 1, 2, 3].map((idx) => (
                   <tr key={idx} className="animate-pulse">
                     <td colSpan={8} className="py-4 px-4">
@@ -675,33 +740,37 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
                   <td colSpan={8} className="py-12 px-6 text-center">
                     <div role="alert" className="flex flex-col items-center gap-2">
                       <span className="material-symbols-outlined text-[32px] text-severity-high">
-                        error_outline
+                        {/sign in|401|auth_required/i.test(apiError) ? 'lock' : 'error_outline'}
                       </span>
                       <p className="text-[14px] font-semibold text-text-primary">
-                        Unable to load security alerts
+                        {/sign in|401|auth_required/i.test(apiError)
+                          ? 'Sign in required to load live security alerts'
+                          : 'Unable to load security alerts from backend'}
                       </p>
-                      <p className="text-[13px] text-text-secondary max-w-md break-words">
+                      <p className="font-mono text-[12px] text-text-secondary max-w-md break-words">
                         {apiError}
                       </p>
                       <div className="flex items-center gap-2 mt-2">
-                        {isAuthError && authSupported && onOpenAuth && (
-                          <button
-                            type="button"
-                            onClick={onOpenAuth}
-                            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-primary text-on-primary text-[12px] font-semibold hover:bg-secondary transition-colors"
-                          >
-                            <span className="material-symbols-outlined text-[16px]">login</span>
-                            <span>Sign in</span>
-                          </button>
-                        )}
+                        {/sign in|401|auth_required/i.test(apiError) &&
+                          authSupported &&
+                          onOpenAuth && (
+                            <button
+                              type="button"
+                              onClick={onOpenAuth}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-primary text-on-primary font-mono text-[11px] font-semibold hover:bg-secondary transition-colors"
+                            >
+                              <span className="material-symbols-outlined text-[14px]">login</span>
+                              <span>Sign In</span>
+                            </button>
+                          )}
                         {onRetry && (
                           <button
                             type="button"
                             onClick={onRetry}
-                            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-surface-container text-text-primary hover:bg-surface-hover text-[12px] font-semibold transition-colors"
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-surface-container text-text-primary hover:bg-surface-hover font-mono text-[11px] font-semibold transition-colors"
                           >
-                            <span className="material-symbols-outlined text-[16px]">refresh</span>
-                            <span>Retry</span>
+                            <span className="material-symbols-outlined text-[14px]">refresh</span>
+                            <span>Retry Alerts</span>
                           </button>
                         )}
                       </div>
@@ -715,25 +784,27 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
                       <span className="material-symbols-outlined text-[32px] text-text-muted">
                         verified_user
                       </span>
-                      <p className="text-[14px] font-semibold text-text-primary">
+                      <p className="text-[14px] font-medium text-text-primary">
                         {dataOrigin === 'backend'
-                          ? 'No security alerts returned yet'
-                          : 'No live alert records available'}
+                          ? 'No security alerts reported by the backend'
+                          : 'No security alerts available'}
                       </p>
-                      <p className="text-[13px] text-text-secondary max-w-md">
+                      <p className="text-[12px] text-text-muted max-w-md">
                         {dataOrigin === 'backend'
-                          ? 'The backend connected cleanly and returned 0 stored alerts.'
-                          : 'Connect the FastAPI backend to inspect live security alerts.'}
+                          ? 'FastAPI /api/alerts returned an empty list (0 stored alerts). Ingest real telemetry or refresh.'
+                          : 'No alert records are currently available.'}
                       </p>
-                      {onRetry && (
-                        <button
-                          type="button"
-                          onClick={onRetry}
-                          className="mt-1 px-3.5 py-2 rounded-lg bg-surface-container text-text-primary hover:bg-surface-hover text-[12px] font-semibold"
-                        >
-                          Refresh alerts
-                        </button>
-                      )}
+                      <div className="flex items-center gap-2 mt-1">
+                        {onRetry && (
+                          <button
+                            type="button"
+                            onClick={onRetry}
+                            className="px-3 py-1.5 rounded-lg bg-surface-container text-text-primary hover:bg-surface-hover font-mono text-[11px] font-semibold"
+                          >
+                            Refresh Alerts
+                          </button>
+                        )}
+                      </div>
                     </div>
                   </td>
                 </tr>
@@ -744,15 +815,15 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
                       <span className="material-symbols-outlined text-[32px] text-text-muted">
                         search_off
                       </span>
-                      <p className="text-[14px] font-semibold text-text-primary">
-                        No alerts match your current filters
+                      <p className="text-[14px] font-medium text-text-primary">
+                        No telemetry events match current filters
                       </p>
                       <button
                         type="button"
                         onClick={handleResetFilters}
-                        className="mt-1 px-3.5 py-2 rounded-lg bg-primary text-on-primary text-[12px] font-semibold"
+                        className="mt-1 px-3 py-1.5 rounded-lg bg-primary text-on-primary font-mono text-[11px] font-semibold"
                       >
-                        Reset filters
+                        Reset Filters
                       </button>
                     </div>
                   </td>
@@ -760,26 +831,32 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
               ) : (
                 pagedAlerts.map((row) => {
                   const isExpanded = expandedId === row.event_id;
-                  const guide = getSeverityGuide(row.severity);
-                  const mitreText = row.tag || 'Not mapped';
-                  const userText =
-                    row.attributes?.userTarget && !/not provided/i.test(row.attributes.userTarget)
-                      ? row.attributes.userTarget
-                      : 'Not provided';
-                  const ipText =
-                    row.attributes?.originIp && !/not provided/i.test(row.attributes.originIp)
-                      ? row.attributes.originIp
-                      : 'Not provided';
-                  const hostText = row.hasHost === false ? 'Not provided' : row.host;
-                  const sourceText = row.hasSourceTool === false ? 'Not provided' : row.source_tool;
-                  const evidenceText =
-                    row.hasRawReference === false ? 'Not provided' : row.raw_reference;
-                  const statusLabel =
-                    row.status === 'proposal_staged'
-                      ? 'Action staged'
-                      : row.status === 'false_positive'
-                        ? 'Suppressed'
-                        : (row.apiStatus ?? row.status);
+                  const sevStyles = {
+                    critical: {
+                      badge: 'bg-severity-critical/10 text-severity-critical',
+                      icon: 'error',
+                      dot: 'bg-severity-critical',
+                      scoreText: 'text-severity-critical',
+                    },
+                    high: {
+                      badge: 'bg-severity-high/10 text-severity-high',
+                      icon: 'warning',
+                      dot: 'bg-severity-high',
+                      scoreText: 'text-severity-high',
+                    },
+                    medium: {
+                      badge: 'bg-severity-medium/10 text-severity-medium',
+                      icon: 'report',
+                      dot: 'bg-severity-medium',
+                      scoreText: 'text-severity-medium',
+                    },
+                    low: {
+                      badge: 'bg-severity-low/10 text-severity-low',
+                      icon: 'check_circle',
+                      dot: 'bg-severity-low',
+                      scoreText: 'text-severity-low',
+                    },
+                  }[row.severity];
 
                   return (
                     <React.Fragment key={row.event_id}>
@@ -788,306 +865,453 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
                         className={`transition-colors group cursor-pointer ${
                           isExpanded
                             ? 'bg-surface-container-low'
-                            : 'bg-surface-card hover:bg-surface-hover/70'
+                            : 'bg-surface-card hover:bg-surface-hover/80'
                         }`}
                       >
-                        <td className="py-3 px-2 text-center">
+                        <td className="py-3 px-1.5 text-center">
                           <button
                             type="button"
                             aria-expanded={isExpanded}
-                            aria-label={`Toggle checklist details for ${row.event_id}`}
-                            className="text-text-muted group-hover:text-primary"
+                            aria-label={`Toggle details for ${row.event_id}`}
+                            className="text-text-muted group-hover:text-primary transition-transform"
                           >
                             <span className="material-symbols-outlined text-[18px]">
                               {isExpanded ? 'expand_more' : 'chevron_right'}
                             </span>
                           </button>
                         </td>
-                        <td className="py-3 px-3 whitespace-nowrap">
-                          <span className={`inline-flex items-center gap-1.5 text-[12px] font-semibold ${guide.toneClass}`}>
-                            <span className={`w-2 h-2 rounded-full ${guide.dotClass}`} />
-                            {guide.label}
-                          </span>
+                        <td className="py-3 px-2">
+                          <div
+                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-mono text-[10px] font-semibold uppercase ${sevStyles.badge}`}
+                          >
+                            <span className="material-symbols-outlined text-[13px]">
+                              {sevStyles.icon}
+                            </span>
+                            <span>{row.severity}</span>
+                          </div>
                         </td>
-                        <td className="py-3 px-3 font-mono text-[12px] text-primary whitespace-nowrap max-w-[160px]">
+                        <td className="py-3 px-2 font-mono text-[11px] text-primary font-medium tracking-tight whitespace-nowrap max-w-[160px]">
                           <div className="truncate" title={row.alert_id ?? row.event_id}>
                             {row.alert_id ?? row.event_id}
                           </div>
-                          <div className="text-[11px] text-text-muted truncate">
-                            {row.alert_id ? row.event_id : evidenceText}
+                          <div
+                            className="text-[10px] text-text-muted truncate"
+                            title={row.alert_id ? row.event_id : row.raw_reference}
+                          >
+                            {row.alert_id
+                              ? row.event_id
+                              : row.hasRawReference === false
+                                ? 'Ref unavailable'
+                                : row.raw_reference}
                           </div>
                         </td>
-                        <td className="py-3 px-3 text-[12px] text-text-secondary whitespace-nowrap tabular-nums">
+                        <td className="py-3 px-2 font-mono text-[11px] text-text-secondary whitespace-nowrap tabular-nums">
                           <div>{row.timestamp}</div>
-                          <div className="text-[11px] text-text-muted">{row.relativeTime}</div>
+                          <div className="text-[10px] text-text-muted max-w-[145px] truncate">
+                            {row.streamSeq && row.streamSeq !== `#${row.alert_id}`
+                              ? `${row.relativeTime} · ${row.streamSeq}`
+                              : row.relativeTime}
+                          </div>
                         </td>
-                        <td className="py-3 px-3 min-w-[200px] max-w-[300px]">
-                          <div className="flex items-center gap-2">
-                            <span className="text-[13px] font-semibold text-text-primary truncate">
-                              {row.event_type}
+                        <td className="py-3 px-2 min-w-[180px] max-w-[245px]">
+                          <div
+                            className="text-[13px] text-text-primary font-semibold truncate"
+                            title={row.event_type}
+                          >
+                            {row.event_type}
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1 mt-0.5">
+                            <span
+                              className="px-1.5 py-0.5 bg-surface-container text-secondary text-[10px] font-mono rounded max-w-[130px] truncate"
+                              title={row.tag}
+                            >
+                              {row.tag}
                             </span>
                             {row.isSimulated && (
-                              <span className="text-[11px] text-secondary font-medium shrink-0">
-                                Simulated
+                              <span className="px-1.5 py-0.5 bg-secondary/15 text-secondary text-[10px] font-mono rounded shrink-0">
+                                SIMULATED
+                              </span>
+                            )}
+                            {row.status === 'proposal_staged' ? (
+                              <span className="px-1.5 py-0.5 bg-severity-high/20 text-severity-high text-[10px] font-mono rounded shrink-0">
+                                SOAR STAGED
+                              </span>
+                            ) : row.status === 'false_positive' ? (
+                              <span className="px-1.5 py-0.5 bg-surface-container-high text-text-muted text-[10px] font-mono rounded shrink-0">
+                                SUPPRESSED
+                              </span>
+                            ) : (
+                              <span className="px-1.5 py-0.5 bg-surface-container text-text-secondary text-[10px] font-mono rounded shrink-0 uppercase">
+                                {row.apiStatus ?? row.status}
                               </span>
                             )}
                           </div>
-                          <p className="text-[12px] text-text-secondary line-clamp-1 mt-0.5">
+                          <p className="text-text-secondary text-[12px] line-clamp-1 mt-0.5">
                             {row.description}
                           </p>
-                          <span className="text-[11px] text-text-muted">
-                            {row.tag} · {statusLabel}
-                          </span>
                         </td>
-                        <td className="py-3 px-3 whitespace-nowrap max-w-[150px]">
-                          <div className="font-mono text-[12px] text-text-primary truncate">
-                            {hostText}
-                          </div>
-                          <div className="text-[11px] text-text-muted truncate">{sourceText}</div>
-                        </td>
-                        <td className="py-3 px-3 whitespace-nowrap tabular-nums font-mono text-[12px] text-text-primary">
-                          {row.hasAnomalyScore === false ? 'Unscored' : `${row.anomalyScore}/100`}
-                        </td>
-                        <td
-                          className="py-3 px-3 text-right whitespace-nowrap"
-                          onClick={(e) => e.stopPropagation()}
-                        >
-                          <button
-                            type="button"
-                            onClick={() => onInspectAlert(row.event_id)}
-                            className={`px-3 py-1.5 rounded-lg text-[12px] font-semibold transition-colors ${
-                              row.severity === 'critical'
-                                ? 'bg-primary text-on-primary hover:bg-secondary'
-                                : 'bg-surface-container text-text-primary hover:bg-primary hover:text-on-primary'
+                        <td className="py-3 px-2 whitespace-nowrap max-w-[140px]">
+                          <div
+                            className={`font-mono text-[11px] truncate ${
+                              row.hasHost === false ? 'text-text-muted' : 'text-text-primary'
                             }`}
                           >
-                            Investigate
-                          </button>
+                            {row.hasHost === false ? 'Host unavailable' : row.host}
+                          </div>
+                          <div className="font-mono text-[10px] text-text-muted flex items-center gap-1 truncate">
+                            <span className="material-symbols-outlined text-[12px] text-secondary shrink-0">
+                              terminal
+                            </span>
+                            <span className="truncate">
+                              {row.hasSourceTool === false ? 'Source unavailable' : row.source_tool}
+                            </span>
+                          </div>
+                        </td>
+                        <td className="py-3 px-2 whitespace-nowrap tabular-nums">
+                          <div className="inline-flex items-center gap-1.5 px-2 py-1 rounded bg-surface-container font-mono text-[11px]">
+                            <span className={`w-2 h-2 rounded-full ${sevStyles.dot}`} />
+                            <span className="text-text-primary font-bold">
+                              {row.hasAnomalyScore === false ? 'Unscored' : `${row.anomalyScore}/100`}
+                            </span>
+                          </div>
+                        </td>
+                        <td
+                          className="py-3 px-2 text-right whitespace-nowrap"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <div className="flex items-center justify-end gap-1">
+                            <button
+                              type="button"
+                              onClick={() => onInspectAlert(row.event_id)}
+                              className={`px-2 py-1 rounded font-mono text-[11px] font-semibold transition-colors ${
+                                row.severity === 'critical'
+                                  ? 'bg-primary text-on-primary hover:bg-secondary-container'
+                                  : 'bg-surface-container text-text-primary hover:bg-primary hover:text-on-primary'
+                              }`}
+                            >
+                              Investigate
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setExpandedId(isExpanded ? null : row.event_id)}
+                              aria-label={`Quick triage ${row.event_id}`}
+                              title="Quick Triage"
+                              className="p-1 rounded text-text-muted hover:text-text-primary hover:bg-surface-container"
+                            >
+                              <span className="material-symbols-outlined text-[17px]">
+                                verified_user
+                              </span>
+                            </button>
+                          </div>
                         </td>
                       </tr>
 
-                      {/* 8-Question Analyst Checklist Detail Panel */}
                       {isExpanded && (
                         <tr className="bg-surface-container-lowest">
-                          <td className="p-4 sm:p-5" colSpan={8}>
-                            <div className="bg-surface-card p-4 sm:p-5 rounded-xl border border-border-subtle/70 flex flex-col gap-4">
-                              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-border-subtle/60">
-                                <div>
-                                  <div className="flex items-center gap-2 flex-wrap">
-                                    <h3 className="text-[15px] font-semibold text-text-primary">
-                                      Alert checklist: {row.event_type}
-                                    </h3>
-                                    <span className={`text-[12px] font-semibold ${guide.toneClass}`}>
-                                      {guide.label} · {guide.actionSummary}
+                          <td className="p-4" colSpan={8}>
+                            <div className="bg-surface-card p-4 rounded-lg border border-border-subtle/60 flex flex-col gap-4">
+                              {/* Threat Detail Panel Header */}
+                              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-border-subtle/50">
+                                <div className="flex items-center gap-2 flex-wrap">
+                                  <span className="font-mono text-[11px] font-bold uppercase tracking-wider text-primary">
+                                    Threat Detail Panel
+                                  </span>
+                                  <span className="font-mono text-[11px] text-text-primary font-semibold">
+                                    {row.event_id}
+                                  </span>
+                                  {row.alert_id && (
+                                    <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-surface-container text-text-secondary">
+                                      Alert ID: {row.alert_id}
                                     </span>
-                                  </div>
-                                  <p className="text-[12px] text-text-muted mt-0.5 font-mono">
-                                    Event {row.event_id}
-                                    {row.alert_id ? ` · Alert ${row.alert_id}` : ''} ·{' '}
-                                    {row.dataOrigin === 'backend' ? 'Live backend record' : 'No live event data'}
-                                  </p>
+                                  )}
+                                  <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-surface-container text-text-muted uppercase">
+                                    {row.dataOrigin === 'backend'
+                                      ? 'Live Backend Event'
+                                      : 'No Live Event Data'}
+                                  </span>
                                 </div>
                                 <button
                                   type="button"
                                   onClick={() => onInspectAlert(row.event_id)}
-                                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-primary text-on-primary text-[12px] font-semibold hover:bg-secondary transition-colors self-start sm:self-auto"
+                                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-primary text-on-primary font-mono text-[11px] font-semibold hover:bg-secondary transition-colors self-start sm:self-auto"
                                 >
-                                  <span className="material-symbols-outlined text-[16px]">
+                                  <span className="material-symbols-outlined text-[15px]">
                                     psychology
                                   </span>
-                                  <span>Open AI Investigation</span>
+                                  <span>Open Full Investigation</span>
                                 </button>
                               </div>
 
-                              {/* 8-Question Grid */}
-                              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3">
-                                {/* 1. What happened? */}
-                                <div className="p-3.5 rounded-lg bg-surface-container-low flex flex-col gap-1">
-                                  <span className="text-[12px] font-semibold text-primary">
-                                    1. What happened?
+                              <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+                                {/* Left (4 cols): Event Identity, Host/Source, Type/Description & Raw Evidence */}
+                                <div className="lg:col-span-4 min-w-0 flex flex-col gap-2.5">
+                                  <span className="font-mono text-[10px] font-semibold tracking-wider text-text-muted uppercase">
+                                    Event Telemetry & Raw Reference
                                   </span>
-                                  <p className="text-[13px] text-text-primary font-medium">
-                                    {row.event_type}
-                                  </p>
-                                  <p className="text-[12px] text-text-secondary leading-relaxed">
-                                    {row.description}
-                                  </p>
-                                </div>
-
-                                {/* 2. Why was it detected? */}
-                                <div className="p-3.5 rounded-lg bg-surface-container-low flex flex-col gap-1">
-                                  <span className="text-[12px] font-semibold text-primary">
-                                    2. Why was it detected?
-                                  </span>
-                                  <p className="text-[12px] text-text-primary">
-                                    Rule / tag: <strong className="font-mono">{row.tag}</strong>
-                                  </p>
-                                  <p className="text-[12px] text-text-secondary leading-relaxed">
-                                    {row.hasAnomalyScore === false
-                                      ? 'Triggered by detection rules (no ML anomaly score provided).'
-                                      : `ML anomaly score ${row.anomalyScore}/100 (${row.modelVersion ?? 'model version not provided'}). A high score means unusual activity, not a confirmed attack.`}
-                                  </p>
-                                </div>
-
-                                {/* 3. How severe is it? */}
-                                <div className="p-3.5 rounded-lg bg-surface-container-low flex flex-col gap-1">
-                                  <span className="text-[12px] font-semibold text-primary">
-                                    3. How severe is it?
-                                  </span>
-                                  <p className={`text-[13px] font-semibold ${guide.toneClass}`}>
-                                    {guide.label} — {guide.actionSummary}
-                                  </p>
-                                  <p className="text-[12px] text-text-secondary leading-relaxed">
-                                    {guide.plainDescription}
-                                  </p>
-                                </div>
-
-                                {/* 4. Host, user, or IP involved */}
-                                <div className="p-3.5 rounded-lg bg-surface-container-low flex flex-col gap-1.5 text-[12px]">
-                                  <span className="font-semibold text-primary">
-                                    4. Host, user, or IP involved
-                                  </span>
-                                  <div className="flex justify-between gap-2">
-                                    <span className="text-text-muted">Host:</span>
-                                    <span className="font-mono text-text-primary break-all text-right">
-                                      {hostText}
-                                    </span>
-                                  </div>
-                                  <div className="flex justify-between gap-2">
-                                    <span className="text-text-muted">User:</span>
-                                    <span className="font-mono text-text-primary break-all text-right">
-                                      {userText}
-                                    </span>
-                                  </div>
-                                  <div className="flex justify-between gap-2">
-                                    <span className="text-text-muted">Source IP:</span>
-                                    <span className="font-mono text-text-primary break-all text-right">
-                                      {ipText}
-                                    </span>
-                                  </div>
-                                  <div className="flex justify-between gap-2">
-                                    <span className="text-text-muted">Source tool:</span>
-                                    <span className="text-text-primary text-right">{sourceText}</span>
-                                  </div>
-                                </div>
-
-                                {/* 5. Evidence available */}
-                                <div className="p-3.5 rounded-lg bg-surface-container-low flex flex-col gap-1">
-                                  <span className="text-[12px] font-semibold text-primary">
-                                    5. What evidence is available?
-                                  </span>
-                                  <p className="text-[12px] text-text-secondary">
-                                    Reference:{' '}
-                                    <span className="font-mono text-text-primary break-all">
-                                      {evidenceText}
-                                    </span>
-                                  </p>
-                                  <p className="text-[12px] text-text-secondary tabular-nums">
-                                    Recorded: {row.timestamp}
-                                  </p>
-                                  <p className="text-[12px] text-text-muted leading-snug">
-                                    {row.aiExplanation
-                                      ? row.aiExplanation
-                                      : 'Open AI Investigation to request full correlation and evidence notes.'}
-                                  </p>
-                                </div>
-
-                                {/* 6. MITRE ATT&CK technique */}
-                                <div className="p-3.5 rounded-lg bg-surface-container-low flex flex-col gap-1">
-                                  <span className="text-[12px] font-semibold text-primary">
-                                    6. Associated MITRE ATT&amp;CK technique
-                                  </span>
-                                  <p className="text-[13px] font-mono text-text-primary break-words">
-                                    {mitreText}
-                                  </p>
-                                  <p className="text-[12px] text-text-muted leading-relaxed">
-                                    Maps observed behavior to common adversary tactics for faster
-                                    investigation.
-                                  </p>
-                                </div>
-
-                                {/* 7. Next steps */}
-                                <div className="p-3.5 rounded-lg bg-surface-container-low flex flex-col gap-1">
-                                  <span className="text-[12px] font-semibold text-primary">
-                                    7. What to investigate next
-                                  </span>
-                                  {row.recommendedSteps && row.recommendedSteps.length > 0 ? (
-                                    <ul className="list-disc pl-4 text-[12px] text-text-secondary space-y-1">
-                                      {row.recommendedSteps.map((step, idx) => (
-                                        <li key={idx}>{step}</li>
-                                      ))}
-                                    </ul>
-                                  ) : (
-                                    <p className="text-[12px] text-text-secondary leading-relaxed">
-                                      Check the host&apos;s recent events, open AI Investigation for
-                                      correlation, and escalate to an Incident if suspicious activity
-                                      is confirmed.
-                                    </p>
-                                  )}
-                                </div>
-
-                                {/* 8. Permitted actions */}
-                                <div className="p-3.5 rounded-lg bg-surface-container-low flex flex-col gap-2">
-                                  <span className="text-[12px] font-semibold text-primary">
-                                    8. Permitted actions
-                                  </span>
-                                  {canMutateBackend ? (
-                                    <div className="flex flex-col gap-1.5">
-                                      <button
-                                        type="button"
-                                        onClick={() => onQuickAction(row.event_id, 'isolate')}
-                                        className="w-full py-1.5 px-2.5 bg-error-container text-on-error-container rounded-lg text-[12px] font-semibold hover:opacity-90 transition-opacity flex items-center justify-between gap-2"
-                                      >
-                                        <span className="truncate">Stage host isolation</span>
-                                        <span className="text-[11px] shrink-0">Dry-run</span>
-                                      </button>
-                                      <button
-                                        type="button"
-                                        onClick={() => onQuickAction(row.event_id, 'revoke')}
-                                        className="w-full py-1.5 px-2.5 bg-surface-container text-text-primary rounded-lg text-[12px] hover:bg-surface-hover transition-colors text-left"
-                                      >
-                                        Stage session review
-                                      </button>
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          onQuickAction(row.event_id, 'false_positive')
-                                        }
-                                        className="w-full py-1.5 px-2.5 bg-surface-container text-text-secondary rounded-lg text-[12px] hover:text-text-primary hover:bg-surface-hover transition-colors text-left"
-                                      >
-                                        Mark as false positive
-                                      </button>
+                                  <div className="p-3 bg-surface-container-low rounded font-mono text-[11px] text-text-secondary flex flex-col gap-2">
+                                    <div className="flex justify-between gap-2">
+                                      <span className="text-text-muted shrink-0">Event ID:</span>
+                                      <span className="text-text-primary text-right break-all">
+                                        {row.event_id}
+                                      </span>
                                     </div>
-                                  ) : (
-                                    <div className="flex flex-col gap-2">
-                                      <p className="text-[12px] text-text-secondary leading-relaxed">
-                                        {authSupported
-                                          ? 'Sign in with an Analyst or Admin account to stage response actions or mark false positives.'
-                                          : 'Backend connection is read-only. You can still inspect the alert and export CSV.'}
+                                    <div className="flex justify-between gap-2">
+                                      <span className="text-text-muted shrink-0">Timestamp:</span>
+                                      <span className="text-text-primary text-right tabular-nums">
+                                        {row.timestamp}
+                                      </span>
+                                    </div>
+                                    <div className="flex justify-between gap-2">
+                                      <span className="text-text-muted shrink-0">Host:</span>
+                                      <span className="text-text-primary text-right break-all">
+                                        {row.hasHost === false ? 'Unavailable' : row.host}
+                                      </span>
+                                    </div>
+                                    <div className="flex justify-between gap-2">
+                                      <span className="text-text-muted shrink-0">Source Tool:</span>
+                                      <span className="text-text-primary text-right">
+                                        {row.hasSourceTool === false ? 'Unavailable' : row.source_tool}
+                                      </span>
+                                    </div>
+                                    <div className="flex justify-between gap-2">
+                                      <span className="text-text-muted shrink-0">Evidence Ref:</span>
+                                      <span className="text-secondary text-right break-all">
+                                        {row.hasRawReference === false
+                                          ? 'Unavailable'
+                                          : row.raw_reference}
+                                      </span>
+                                    </div>
+                                  </div>
+
+                                  <div className="p-3 bg-surface-container-low rounded flex flex-col gap-1">
+                                    <span className="font-mono text-[10px] text-text-muted uppercase">
+                                      Event Type & Description
+                                    </span>
+                                    <span className="text-[12px] font-semibold text-text-primary">
+                                      {row.event_type}
+                                    </span>
+                                    <p className="text-[12px] text-text-secondary leading-relaxed">
+                                      {row.description}
+                                    </p>
+                                  </div>
+
+                                  <div className="p-2.5 bg-surface-container-lowest rounded font-mono text-[10px] text-text-muted overflow-x-auto">
+                                    <div className="uppercase text-[9px] font-semibold mb-1">
+                                      Raw Event Payload
+                                    </div>
+                                    <code className="break-all text-text-secondary">
+                                      {JSON.stringify(row.rawPayload)}
+                                    </code>
+                                  </div>
+                                </div>
+
+                                {/* Center (5 cols): Strictly Separated Severity, ML Anomaly, Model Version, Status, AI Explanation & Next Steps */}
+                                <div className="lg:col-span-5 min-w-0 flex flex-col gap-2.5">
+                                  <span className="font-mono text-[10px] font-semibold tracking-wider text-text-muted uppercase">
+                                    Classification, ML Score & AI Assessment
+                                  </span>
+
+                                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                    <div className="p-2.5 rounded bg-surface-container-low flex flex-col gap-1">
+                                      <span className="font-mono text-[10px] text-text-muted uppercase">
+                                        Threat Severity
+                                      </span>
+                                      <span
+                                        className={`font-mono text-[12px] font-bold uppercase ${sevStyles.scoreText}`}
+                                      >
+                                        {row.severity}
+                                      </span>
+                                    </div>
+
+                                    <div className="p-2.5 rounded bg-surface-container-low flex flex-col gap-1">
+                                      <span className="font-mono text-[10px] text-text-muted uppercase">
+                                        ML Anomaly Score
+                                      </span>
+                                      <span className="font-mono text-[12px] font-bold text-text-primary tabular-nums">
+                                        {row.hasAnomalyScore === false
+                                          ? 'Unavailable (Not scored)'
+                                          : `${row.anomalyScore} / 100 (ML-Derived)`}
+                                      </span>
+                                      <span className="font-mono text-[10px] text-text-muted">
+                                        {row.hasAnomalyScore === false
+                                          ? 'Rule-based alert · no client fabrication'
+                                          : 'Deviation signal · not a confirmed attack'}
+                                      </span>
+                                    </div>
+
+                                    <div className="p-2.5 rounded bg-surface-container-low flex flex-col gap-1">
+                                      <span className="font-mono text-[10px] text-text-muted uppercase">
+                                        Model Version
+                                      </span>
+                                      <span className="font-mono text-[11px] text-text-primary break-all">
+                                        {row.modelVersion ?? 'Unavailable'}
+                                      </span>
+                                    </div>
+
+                                    <div className="p-2.5 rounded bg-surface-container-low flex flex-col gap-1">
+                                      <span className="font-mono text-[10px] text-text-muted uppercase">
+                                        Investigation Status
+                                      </span>
+                                      <span className="font-mono text-[11px] text-text-primary uppercase">
+                                        {row.investigationStatus ??
+                                          row.apiStatus ??
+                                          (row.status === 'false_positive'
+                                            ? 'suppressed'
+                                            : row.status)}
+                                      </span>
+                                    </div>
+                                  </div>
+
+                                  <div className="p-3 rounded bg-surface-container-low flex flex-col gap-1.5">
+                                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                                      <span className="font-mono text-[10px] font-semibold text-primary uppercase">
+                                        AI-Generated Explanation
+                                      </span>
+                                      <span className="px-1.5 py-0.5 rounded bg-primary/10 text-primary font-mono text-[9px] uppercase">
+                                        {row.aiExplanation
+                                          ? 'AI-Generated · Verify Evidence'
+                                          : row.dataOrigin === 'backend'
+                                            ? 'Unavailable on List Endpoint'
+                                              : 'Investigation Unavailable'}
+                                      </span>
+                                    </div>
+                                    <p className="text-[12px] text-text-secondary leading-relaxed">
+                                      {row.aiExplanation
+                                        ? row.aiExplanation
+                                        : row.dataOrigin === 'backend'
+                                          ? 'No AI explanation attached to /api/alerts payload. Select "Open Full Investigation" to query POST /api/events/{event_id}/analyze.'
+                                          : 'No live investigation result is available for this event.'}
+                                    </p>
+                                  </div>
+
+                                  <div className="p-3 rounded bg-surface-container-low flex flex-col gap-1">
+                                    <span className="font-mono text-[10px] font-semibold text-text-muted uppercase">
+                                      Recommended Next Steps
+                                    </span>
+                                    {row.recommendedSteps && row.recommendedSteps.length > 0 ? (
+                                      <ul className="list-disc pl-4 text-[12px] text-text-secondary space-y-1">
+                                        {row.recommendedSteps.map((step, idx) => (
+                                          <li key={idx}>{step}</li>
+                                        ))}
+                                      </ul>
+                                    ) : (
+                                      <p className="font-mono text-[11px] text-text-muted">
+                                        No backend next-step recommendations provided for this alert.
                                       </p>
-                                      {authSupported && onOpenAuth && (
+                                    )}
+                                  </div>
+                                </div>
+
+                                {/* Right (3 cols): Context-Aware Triage Actions */}
+                                <div className="lg:col-span-3 min-w-0 flex flex-col justify-between gap-2.5">
+                                  <div className="flex flex-col gap-1.5">
+                                    <span className="font-mono text-[10px] font-semibold tracking-wider text-text-muted uppercase">
+                                      Investigation Actions
+                                    </span>
+                                    {row.dataOrigin === 'backend' && !canMutateBackend ? (
+                                      <div className="p-3 rounded bg-surface-container-low border border-border-subtle/50 flex flex-col gap-2">
+                                        <div className="flex items-center gap-1.5 font-mono text-[10px] font-semibold text-severity-medium uppercase">
+                                          <span className="material-symbols-outlined text-[15px]">
+                                            {authSupported ? 'lock' : 'link_off'}
+                                          </span>
+                                          <span>
+                                            {authSupported
+                                              ? 'Analyst Sign-In Required'
+                                              : 'Read-Only Backend Stream'}
+                                          </span>
+                                        </div>
+                                        <p className="text-[11px] text-text-secondary leading-relaxed">
+                                          {authSupported
+                                            ? 'Sign in with an Analyst or Admin session to update alert status or stage dry-run SOAR containment proposals.'
+                                            : 'Connected FastAPI backend exposes read-only /api/alerts; /api/auth and SOAR write routes are unavailable.'}
+                                        </p>
+                                        {authSupported && onOpenAuth && (
+                                          <button
+                                            type="button"
+                                            onClick={onOpenAuth}
+                                            className="mt-1 px-2.5 py-1.5 rounded bg-primary text-on-primary font-mono text-[11px] font-semibold hover:bg-secondary transition-colors self-start"
+                                          >
+                                            Sign In to Triage
+                                          </button>
+                                        )}
+                                      </div>
+                                    ) : (
+                                      <p className="text-[12px] text-text-muted">
+                                        {row.dataOrigin === 'backend'
+                                          ? 'Authenticated FastAPI triage & dry-run SOAR staging:'
+                                          : 'Persistent triage is unavailable without a live backend.'}
+                                      </p>
+                                    )}
+                                  </div>
+
+                                  <div className="flex flex-col gap-1.5">
+                                    <button
+                                      type="button"
+                                      onClick={() => onInspectAlert(row.event_id)}
+                                      className="w-full py-2 px-3 bg-primary text-on-primary rounded text-[12px] font-semibold hover:bg-secondary transition-colors flex items-center justify-between"
+                                    >
+                                      <span className="flex items-center gap-1.5">
+                                        <span className="material-symbols-outlined text-[16px]">
+                                          manage_search
+                                        </span>
+                                        <span>Inspect Threat Dossier</span>
+                                      </span>
+                                      <span className="font-mono text-[10px]">VIEW</span>
+                                    </button>
+
+                                    {canMutateBackend && (
+                                      <>
                                         <button
                                           type="button"
-                                          onClick={onOpenAuth}
-                                          className="self-start px-3 py-1.5 rounded-lg bg-primary text-on-primary text-[12px] font-semibold hover:bg-secondary transition-colors"
+                                          onClick={() => onQuickAction(row.event_id, 'isolate')}
+                                          className="w-full py-2 px-3 bg-error-container text-on-error-container rounded text-[12px] font-semibold hover:bg-severity-critical hover:text-text-primary transition-colors flex items-center justify-between gap-2"
                                         >
-                                          Sign in to triage
+                                          <span className="flex items-center gap-1.5 min-w-0 flex-1">
+                                            <span className="material-symbols-outlined text-[16px] shrink-0">
+                                              block
+                                            </span>
+                                            <span className="truncate">Stage Isolation: {row.hostKey}</span>
+                                          </span>
+                                          <span className="font-mono text-[10px] shrink-0 whitespace-nowrap ml-1">
+                                            DRY-RUN
+                                          </span>
                                         </button>
-                                      )}
-                                    </div>
-                                  )}
+                                        <button
+                                          type="button"
+                                          onClick={() => onQuickAction(row.event_id, 'revoke')}
+                                          className="w-full py-2 px-3 bg-surface-container text-text-primary rounded text-[12px] hover:bg-surface-hover transition-colors flex items-center justify-between"
+                                        >
+                                          <span className="flex items-center gap-1.5">
+                                            <span className="material-symbols-outlined text-[16px] text-secondary">
+                                              badge
+                                            </span>
+                                            <span>
+                                              {row.attributes.sessionTty ===
+                                              'Not provided by /api/alerts'
+                                                ? 'Stage Session Review'
+                                                : `Stage Session Review (${row.attributes.sessionTty})`}
+                                            </span>
+                                          </span>
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            onQuickAction(row.event_id, 'false_positive')
+                                          }
+                                          className="w-full py-2 px-3 bg-surface-container text-text-secondary rounded text-[12px] hover:text-text-primary hover:bg-surface-hover transition-colors flex items-center justify-between"
+                                        >
+                                          <span className="flex items-center gap-1.5">
+                                            <span className="material-symbols-outlined text-[16px]">
+                                              visibility_off
+                                            </span>
+                                            <span>Mark False Positive</span>
+                                          </span>
+                                        </button>
+                                      </>
+                                    )}
+                                  </div>
                                 </div>
                               </div>
-
-                              {/* Technical details disclosure (raw JSON tucked away) */}
-                              <details className="rounded-lg bg-surface-container-lowest border border-border-subtle/50">
-                                <summary className="cursor-pointer px-3.5 py-2.5 text-[12px] font-medium text-text-secondary hover:text-text-primary select-none">
-                                  Technical details (raw JSON payload)
-                                </summary>
-                                <pre className="px-3.5 pb-3.5 pt-1 text-[11px] font-mono text-text-secondary overflow-x-auto max-h-60 whitespace-pre-wrap break-all">
-                                  {JSON.stringify(row.rawPayload, null, 2)}
-                                </pre>
-                              </details>
                             </div>
                           </td>
                         </tr>
@@ -1100,22 +1324,22 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
           </table>
         </div>
 
-        {/* Pagination */}
-        <div className="px-4 py-3 bg-surface-container-low flex flex-col sm:flex-row items-center justify-between gap-3 select-none">
+        {/* Pagination & View Controls */}
+        <div className="px-4 py-2.5 bg-surface-container-low flex flex-col sm:flex-row items-center justify-between gap-3 select-none">
           <div className="flex flex-wrap items-center gap-3">
-            <span className="text-[12px] text-text-secondary tabular-nums">
+            <span className="font-mono text-[11px] text-text-secondary tabular-nums">
               Showing{' '}
-              <strong className="text-text-primary">
-                {filteredAlerts.length === 0 ? 0 : (safePage - 1) * pageSize + 1}–
+              <span className="text-text-primary font-bold">
+                {filteredAlerts.length === 0 ? 0 : (safePage - 1) * pageSize + 1} -{' '}
                 {Math.min(safePage * pageSize, filteredAlerts.length)}
-              </strong>{' '}
-              of <strong className="text-text-primary">{filteredAlerts.length}</strong> alerts
-              {totalCount !== null && dataOrigin === 'backend' && totalCount > alerts.length
+              </span>{' '}
+              of <span className="text-text-primary font-bold">{filteredAlerts.length}</span> loaded
+              {totalCount !== null && totalCount > alerts.length
                 ? ` (${totalCount.toLocaleString()} total in API)`
-                : ''}
+                : ' alerts'}
             </span>
-            <label className="inline-flex items-center gap-1.5 text-[12px] text-text-muted">
-              <span>Per page</span>
+            <div className="flex items-center gap-1.5">
+              <span className="font-mono text-[11px] text-text-muted">Per page:</span>
               <select
                 aria-label="Rows per page"
                 value={pageSize}
@@ -1123,38 +1347,27 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
                   setPageSize(Number(e.target.value));
                   setCurrentPage(1);
                 }}
-                className="bg-surface-container text-text-primary rounded text-[12px] px-2 py-1 focus:outline-none"
+                className="bg-surface-container text-text-primary rounded font-mono text-[11px] px-1.5 py-0.5 focus:outline-none"
               >
                 <option value={5}>5</option>
                 <option value={10}>10</option>
                 <option value={25}>25</option>
                 <option value={50}>50</option>
-                <option value={100}>100</option>
               </select>
-            </label>
-            {(hasMoreAlerts ||
-              (totalCount !== null && dataOrigin === 'backend' && totalCount > alerts.length)) &&
-              onLoadOlderAlerts && (
+            </div>
+            {totalCount !== null &&
+              totalCount > alerts.length &&
+              dataOrigin === 'backend' &&
+              onLoadMoreAlerts && (
                 <button
                   type="button"
-                  disabled={loadingOlderAlerts}
-                  onClick={onLoadOlderAlerts}
-                  className="px-3 py-1.5 rounded-lg bg-surface-card border border-border-subtle text-primary hover:bg-surface-hover text-[12px] font-medium flex items-center gap-1.5 disabled:opacity-60"
+                  disabled={loadingMoreAlerts}
+                  onClick={onLoadMoreAlerts}
+                  className="px-2.5 py-1 rounded bg-primary/15 text-primary border border-primary/30 hover:bg-primary hover:text-on-primary font-mono text-[11px] font-semibold transition-colors disabled:opacity-50"
                 >
-                  <span
-                    className={`material-symbols-outlined text-[15px] ${
-                      loadingOlderAlerts ? 'animate-spin' : ''
-                    }`}
-                  >
-                    {loadingOlderAlerts ? 'sync' : 'history'}
-                  </span>
-                  <span>
-                    {loadingOlderAlerts
-                      ? 'Loading older alerts...'
-                      : totalCount !== null && totalCount > alerts.length
-                        ? `Load older (${(totalCount - alerts.length).toLocaleString()} more)`
-                        : 'Load older alerts'}
-                  </span>
+                  {loadingMoreAlerts
+                    ? 'Loading older alerts...'
+                    : `Load Older Alerts (+${Math.min(200, totalCount - alerts.length)})`}
                 </button>
               )}
           </div>
@@ -1164,22 +1377,55 @@ export const AlertsView: React.FC<AlertsViewProps> = ({
               type="button"
               disabled={safePage <= 1}
               onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
-              className="px-3 py-1.5 rounded-lg bg-surface-container text-text-secondary hover:text-text-primary hover:bg-surface-hover text-[12px] inline-flex items-center gap-1 disabled:opacity-40"
+              className="px-2.5 py-1 rounded bg-surface-container text-text-secondary hover:text-text-primary hover:bg-surface-hover font-mono text-[11px] flex items-center gap-1 disabled:opacity-40"
             >
-              <span className="material-symbols-outlined text-[15px]">arrow_back</span>
+              <span className="material-symbols-outlined text-[14px]">arrow_back</span>
               <span>Prev</span>
             </button>
-            <span className="text-[12px] text-text-secondary px-2 tabular-nums">
-              Page {safePage} of {totalPages}
-            </span>
+            <div className="flex items-center gap-1 font-mono text-[11px] px-1">
+              {(() => {
+                const pages: Array<number | 'ellipsis-left' | 'ellipsis-right'> = [];
+                if (totalPages <= 7) {
+                  for (let i = 1; i <= totalPages; i += 1) pages.push(i);
+                } else {
+                  pages.push(1);
+                  if (safePage > 3) pages.push('ellipsis-left');
+                  const start = Math.max(2, safePage - 1);
+                  const end = Math.min(totalPages - 1, safePage + 1);
+                  for (let i = start; i <= end; i += 1) pages.push(i);
+                  if (safePage < totalPages - 2) pages.push('ellipsis-right');
+                  pages.push(totalPages);
+                }
+                return pages.map((entry) =>
+                  typeof entry === 'number' ? (
+                    <button
+                      key={entry}
+                      type="button"
+                      onClick={() => setCurrentPage(entry)}
+                      className={`min-w-6 h-6 px-1.5 rounded flex items-center justify-center ${
+                        entry === safePage
+                          ? 'bg-primary text-on-primary font-bold'
+                          : 'bg-surface-container text-text-secondary hover:text-text-primary'
+                      }`}
+                    >
+                      {entry}
+                    </button>
+                  ) : (
+                    <span key={entry} className="px-1 text-text-muted">
+                      …
+                    </span>
+                  )
+                );
+              })()}
+            </div>
             <button
               type="button"
               disabled={safePage >= totalPages}
               onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
-              className="px-3 py-1.5 rounded-lg bg-surface-container text-text-secondary hover:text-text-primary hover:bg-surface-hover text-[12px] inline-flex items-center gap-1 disabled:opacity-40"
+              className="px-2.5 py-1 rounded bg-surface-container text-text-secondary hover:text-text-primary hover:bg-surface-hover font-mono text-[11px] flex items-center gap-1 disabled:opacity-40"
             >
               <span>Next</span>
-              <span className="material-symbols-outlined text-[15px]">arrow_forward</span>
+              <span className="material-symbols-outlined text-[14px]">arrow_forward</span>
             </button>
           </div>
         </div>

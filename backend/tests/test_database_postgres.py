@@ -1,332 +1,212 @@
-import importlib.util
 import os
 import sqlite3
-import tempfile
 import unittest
-from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
 
-from backend.app import database as db
+from backend.app.database import (
+    SCHEMA_STATEMENTS,
+    CompatRow,
+    PostgresConnectionAdapter,
+    _translate_qmark_to_pyformat,
+    configured_postgres_url,
+    database_backend_name,
+    is_postgres_configured,
+    is_unique_violation,
+)
 
 
-class _FakeOperationalError(Exception):
-    pass
-
-
-class _FakeUniqueViolation(Exception):
-    sqlstate = "23505"
-
-
-class _FakeCursor:
-    def __init__(self, rows=None, columns=None, rowcount=1) -> None:
+class _FakePgCursor:
+    def __init__(self, log: list[tuple[str, object]], rows: list[tuple[object, ...]] | None = None, columns: list[str] | None = None) -> None:
+        self._log = log
         self._rows = list(rows or [])
-        self._pos = 0
-        self.description = (
-            [SimpleNamespace(name=col) for col in columns] if columns else None
-        )
-        self.rowcount = rowcount
-
-    def fetchone(self):
-        if self._pos >= len(self._rows):
-            return None
-        row = self._rows[self._pos]
-        self._pos += 1
-        return row
-
-    def fetchall(self):
-        rest = self._rows[self._pos :]
-        self._pos = len(self._rows)
-        return rest
-
-    def fetchmany(self, size=None):
-        if size is None:
-            size = 1
-        chunk = self._rows[self._pos : self._pos + size]
-        self._pos += len(chunk)
-        return chunk
-
-    def __iter__(self):
-        return iter(self.fetchall())
-
-    def close(self) -> None:
-        pass
-
-
-class _FakeRawPgConnection:
-    def __init__(self) -> None:
-        self.executed: list[tuple[str, object]] = []
-        self.executed_many: list[tuple[str, list[object]]] = []
-        self.committed = 0
-        self.rolled_back = 0
+        self._columns = columns
+        self.description = [SimpleNamespace(name=c) for c in columns] if columns is not None else None
+        self.rowcount = len(self._rows) if rows is not None else 1
         self.closed = False
-        self.existing_pg_columns: dict[str, list[str]] = {}
+        self._row_factory = None
 
-    def execute(self, sql: str, params=None):
-        self.executed.append((sql, params))
-        if "FROM information_schema.columns" in sql:
-            table = params[0] if params else ""
-            cols = self.existing_pg_columns.get(table, [])
-            return _FakeCursor(rows=[(c,) for c in cols], columns=["column_name"])
-        if "FROM security_events" in sql and "SYNTHETIC SAMPLE ONLY" in sql:
-            return _FakeCursor(rows=[], columns=["event_id"])
-        if sql.strip().upper().startswith("SELECT 1"):
-            return _FakeCursor(rows=[(1,)], columns=["?column?"])
-        return _FakeCursor()
+    def execute(self, sql: str, params: object = None) -> None:
+        self._log.append((sql, params))
 
-    def cursor(self):
-        parent = self
+    def executemany(self, sql: str, seq: list[tuple[object, ...]]) -> None:
+        self._log.append((sql, seq))
+        self.rowcount = len(seq)
 
-        class _ManyCursor:
-            description = None
-            rowcount = 0
+    def fetchone(self) -> object:
+        if not self._rows:
+            return None
+        row = self._rows.pop(0)
+        return self._row_factory(self)(row) if self._row_factory else row
 
-            def executemany(self, sql, seq):
-                parent.executed_many.append((sql, list(seq)))
-                self.rowcount = len(parent.executed_many[-1][1])
-
-            def fetchone(self):
-                return None
-
-            def fetchall(self):
-                return []
-
-            def fetchmany(self, size=None):
-                return []
-
-            def __iter__(self):
-                return iter(())
-
-            def close(self):
-                pass
-
-        return _ManyCursor()
-
-    def commit(self) -> None:
-        self.committed += 1
-
-    def rollback(self) -> None:
-        self.rolled_back += 1
+    def fetchall(self) -> list[object]:
+        rows = list(self._rows)
+        self._rows.clear()
+        if self._row_factory:
+            factory = self._row_factory(self)
+            return [factory(r) for r in rows]
+        return rows
 
     def close(self) -> None:
         self.closed = True
 
 
-class DatabasePostgresCompatibilityTests(unittest.TestCase):
+class _FakePgConnection:
+    def __init__(self, next_rows: list[tuple[object, ...]] | None = None, next_columns: list[str] | None = None) -> None:
+        self.log: list[tuple[str, object]] = []
+        self.cursors: list[_FakePgCursor] = []
+        self._next_rows = next_rows
+        self._next_columns = next_columns
+        self.committed = False
+        self.rolled_back = False
+        self.closed = False
+
+    def cursor(self, row_factory: object = None) -> _FakePgCursor:
+        cur = _FakePgCursor(self.log, rows=self._next_rows, columns=self._next_columns)
+        cur._row_factory = row_factory  # type: ignore[assignment]
+        self.cursors.append(cur)
+        return cur
+
+    def commit(self) -> None:
+        self.committed = True
+
+    def rollback(self) -> None:
+        self.rolled_back = True
+
+    def close(self) -> None:
+        self.closed = True
+
+
+class DatabasePostgresCompatibilityTest(unittest.TestCase):
     def setUp(self) -> None:
-        self.prev_db_url = os.environ.get("DATABASE_URL")
-        self.prev_db_path = os.environ.get("TRAILGUARD_DB_PATH")
+        self._prev_db_url = os.environ.get("DATABASE_URL")
+        self._prev_db_path = os.environ.get("TRAILGUARD_DB_PATH")
 
     def tearDown(self) -> None:
-        if self.prev_db_url is None:
+        if self._prev_db_url is None:
             os.environ.pop("DATABASE_URL", None)
         else:
-            os.environ["DATABASE_URL"] = self.prev_db_url
-        if self.prev_db_path is None:
+            os.environ["DATABASE_URL"] = self._prev_db_url
+
+        if self._prev_db_path is None:
             os.environ.pop("TRAILGUARD_DB_PATH", None)
         else:
-            os.environ["TRAILGUARD_DB_PATH"] = self.prev_db_path
+            os.environ["TRAILGUARD_DB_PATH"] = self._prev_db_path
 
-    def test_database_url_overrides_trailguard_db_path(self) -> None:
-        os.environ["TRAILGUARD_DB_PATH"] = "/tmp/trailguard.db"
-        os.environ["DATABASE_URL"] = "postgresql://user:pass@ep-cool-123-pooler.us-east-2.aws.neon.tech/neondb"
-        self.assertTrue(db.is_postgres_url())
-        self.assertEqual(db.database_backend_name(), "postgresql")
-
-        os.environ["DATABASE_URL"] = "postgres://user:pass@localhost:5432/trailguard"
-        self.assertTrue(db.is_postgres_url())
-        self.assertEqual(db.database_backend_name(), "postgresql")
-
-        os.environ.pop("DATABASE_URL", None)
-        self.assertFalse(db.is_postgres_url())
-        self.assertEqual(db.database_backend_name(), "sqlite")
-        self.assertEqual(db.database_path(), Path("/tmp/trailguard.db"))
-
-    def test_translate_qmark_to_percent_s_and_escape_percent(self) -> None:
+    def test_translate_qmark_to_pyformat(self) -> None:
         sql = (
-            "SELECT * FROM alerts "
-            "WHERE host = ? AND title LIKE '%brute%' AND note = 'why?' "
-            "AND severity = ? -- comment ? %\n"
+            "DELETE FROM alerts WHERE event_id IN (?, ?) "
+            "AND description LIKE 'SYNTHETIC SAMPLE ONLY%' "
+            "AND note <> 'what? really?''s 100%'"
         )
-        translated = db.translate_sql_for_postgres(sql)
+        translated = _translate_qmark_to_pyformat(sql)
         self.assertEqual(
             translated,
-            "SELECT * FROM alerts "
-            "WHERE host = %s AND title LIKE '%%brute%%' AND note = 'why?' "
-            "AND severity = %s -- comment ? %\n",
+            "DELETE FROM alerts WHERE event_id IN (%s, %s) "
+            "AND description LIKE 'SYNTHETIC SAMPLE ONLY%%' "
+            "AND note <> 'what? really?''s 100%%'",
         )
 
-        # Without parameters, literal % is preserved while ? is translated
-        no_param_sql = "SELECT event_id FROM security_events WHERE description LIKE 'SYNTHETIC SAMPLE ONLY%'"
+        commented = "SELECT * FROM alerts -- ignore ? and %\n/* block ? % */ WHERE id = ?"
         self.assertEqual(
-            db.translate_sql_for_postgres(no_param_sql, escape_percent=False),
-            no_param_sql,
+            _translate_qmark_to_pyformat(commented),
+            "SELECT * FROM alerts -- ignore ? and %%\n/* block ? %% */ WHERE id = %s",
         )
 
-    def test_postgres_connect_kwargs_for_neon_and_local(self) -> None:
-        remote_url = "postgresql://u:p@ep-rough-123-pooler.us-east-1.aws.neon.tech/neondb"
-        remote_kwargs = db._postgres_connect_kwargs(remote_url)
-        self.assertEqual(remote_kwargs["connect_timeout"], 15)
-        self.assertIsNone(remote_kwargs["prepare_threshold"])
-        self.assertEqual(remote_kwargs["sslmode"], "require")
+    def test_compat_row_matches_sqlite_row_interface(self) -> None:
+        row = CompatRow(["alert_id", "severity", "count"], ["AL-1", "high", 42])
+        self.assertEqual(row["alert_id"], "AL-1")
+        self.assertEqual(row["severity"], "high")
+        self.assertEqual(row[0], "AL-1")
+        self.assertEqual(row[2], 42)
+        self.assertEqual(row[-1], 42)
+        self.assertEqual(len(row), 3)
+        self.assertIn("severity", row)
+        self.assertEqual(row.keys(), ("alert_id", "severity", "count"))
+        self.assertEqual(list(row), ["AL-1", "high", 42])
+        self.assertEqual(dict(row), {"alert_id": "AL-1", "severity": "high", "count": 42})
 
-        explicit_ssl = f"{remote_url}?sslmode=verify-full"
-        explicit_kwargs = db._postgres_connect_kwargs(explicit_ssl)
-        self.assertNotIn("sslmode", explicit_kwargs)
-
-        local_kwargs = db._postgres_connect_kwargs("postgresql://u:p@127.0.0.1:5432/tg")
-        self.assertEqual(local_kwargs["connect_timeout"], 15)
-        self.assertIsNone(local_kwargs["prepare_threshold"])
-        self.assertNotIn("sslmode", local_kwargs)
-
-    def test_compat_row_matches_sqlite_row_access_and_dict_conversion(self) -> None:
-        row = db.CompatRow(["event_id", "COUNT(*)", "severity"], ["EVT-1", 4, "high"])
-        self.assertEqual(row["event_id"], "EVT-1")
-        self.assertEqual(row["SEVERITY"], "high")
-        self.assertEqual(row[1], 4)
-        self.assertEqual(list(row), ["EVT-1", 4, "high"])
-        self.assertEqual(
-            dict(row),
-            {"event_id": "EVT-1", "COUNT(*)": 4, "severity": "high"},
-        )
-        with self.assertRaises(KeyError):
-            _ = row["missing"]
-
-    def test_postgres_adapter_retry_schema_and_additive_migrations(self) -> None:
-        fake_conn = _FakeRawPgConnection()
-        fake_conn.existing_pg_columns["alerts"] = ["alert_id", "event_id", "title", "severity", "description", "status", "created_at"]
-        fake_conn.existing_pg_columns["incidents"] = ["incident_id", "title", "description", "severity", "status", "created_at", "updated_at"]
-        fake_conn.existing_pg_columns["incident_events"] = ["incident_id", "event_id", "alert_id", "added_at"]
-        fake_conn.existing_pg_columns["event_analyses"] = ["event_id", "input_event_reference", "score", "severity", "model_version", "explanation", "recommendations_json", "analyzed_at"]
-        fake_conn.existing_pg_columns["security_events"] = ["event_id", "timestamp", "host", "source_tool", "event_type", "severity", "description", "raw_reference"]
-
-        attempts = {"count": 0}
-
-        def fake_connect(url, **kwargs):
-            attempts["count"] += 1
-            if attempts["count"] == 1:
-                raise _FakeOperationalError("Neon compute waking up")
-            self.assertTrue(url.startswith("postgresql://"))
-            self.assertEqual(kwargs["connect_timeout"], 15)
-            self.assertIsNone(kwargs["prepare_threshold"])
-            self.assertEqual(kwargs["sslmode"], "require")
-            return fake_conn
-
-        fake_psycopg = SimpleNamespace(
-            connect=fake_connect,
-            OperationalError=_FakeOperationalError,
-        )
-        os.environ["DATABASE_URL"] = "postgres://user:pass@ep-test-pooler.us-east-2.aws.neon.tech/neondb"
+    def test_postgres_url_takes_priority_over_sqlite_path(self) -> None:
         os.environ["TRAILGUARD_DB_PATH"] = "/tmp/trailguard.db"
+        os.environ["DATABASE_URL"] = "postgres://user:pass@ep-demo.us-east-2.aws.neon.tech/neondb?sslmode=require"
+        self.assertTrue(is_postgres_configured())
+        self.assertEqual(database_backend_name(), "postgresql")
+        self.assertTrue(configured_postgres_url() is not None)
+        self.assertTrue(configured_postgres_url().startswith("postgresql://"))  # type: ignore[union-attr]
 
-        with patch.object(db, "psycopg", fake_psycopg), patch.object(db.time, "sleep"):
-            db.initialize_database()
-
-        self.assertEqual(attempts["count"], 2)
-        self.assertEqual(fake_conn.committed, 1)
-        self.assertTrue(fake_conn.closed)
-
-        executed_sqls = [sql for sql, _ in fake_conn.executed]
-        self.assertTrue(any("SERIAL PRIMARY KEY" in s for s in executed_sqls))
-        self.assertFalse(any("AUTOINCREMENT" in s for s in executed_sqls))
-        self.assertTrue(any("CREATE INDEX IF NOT EXISTS idx_alerts_created_at" in s for s in executed_sqls))
-        self.assertTrue(any("FROM information_schema.columns" in s for s in executed_sqls))
-        self.assertTrue(any("ALTER TABLE alerts ADD COLUMN IF NOT EXISTS host TEXT" in s for s in executed_sqls))
-
-    def test_is_unique_violation_supports_sqlite_and_postgres(self) -> None:
-        pg_exc = _FakeUniqueViolation('duplicate key value violates unique constraint "security_events_pkey"')
-        sqlite_exc = sqlite3.IntegrityError("UNIQUE constraint failed: security_events.event_id")
-        other_exc = sqlite3.IntegrityError("FOREIGN KEY constraint failed")
-
-        self.assertTrue(db.is_unique_violation(pg_exc))
-        self.assertTrue(db.is_unique_violation(sqlite_exc))
-        self.assertFalse(db.is_unique_violation(other_exc))
-
-    def test_sqlite_initialization_and_on_conflict_queries(self) -> None:
         os.environ.pop("DATABASE_URL", None)
-        with tempfile.TemporaryDirectory() as tmpdir:
-            os.environ["TRAILGUARD_DB_PATH"] = str(Path(tmpdir) / "unit.db")
-            db.initialize_database()
+        self.assertFalse(is_postgres_configured())
+        self.assertEqual(database_backend_name(), "sqlite")
 
-            with db.database_connection() as conn:
-                conn.execute(
-                    """
-                    INSERT INTO security_events (
-                        event_id, timestamp, host, source_tool, event_type, severity, description, raw_reference
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    ("EVT-1", "2026-12-14T00:00:00Z", "host-1", "Wazuh", "Auth", "high", "desc", "ref:1"),
-                )
-                conn.execute(
-                    """
-                    INSERT INTO incidents (
-                        incident_id, title, description, severity, status, created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    ("INC-1", "Title", "Desc", "high", "open", "2026-12-14T00:00:00Z", "2026-12-14T00:00:00Z"),
-                )
-                # Verify ON CONFLICT DO NOTHING semantics work on SQLite too
-                for _ in range(2):
-                    conn.execute(
-                        """
-                        INSERT INTO incident_events (incident_id, event_id, alert_id, added_at)
-                        VALUES (?, ?, ?, ?)
-                        ON CONFLICT (incident_id, event_id) DO NOTHING
-                        """,
-                        ("INC-1", "EVT-1", None, "2026-12-14T00:00:00Z"),
-                    )
-                    conn.execute(
-                        """
-                        INSERT INTO users (user_id, username, password_hash, role, display_name, created_at, is_active)
-                        VALUES (?, ?, ?, 'admin', 'SOC Administrator', ?, 1)
-                        ON CONFLICT (username) DO NOTHING
-                        """,
-                        ("USR-1", "admin", "scrypt$00$00", "2026-12-14T00:00:00Z"),
-                    )
+    def test_is_unique_violation_handles_sqlite_and_postgres(self) -> None:
+        sqlite_err = sqlite3.IntegrityError("UNIQUE constraint failed: security_events.event_id")
+        self.assertTrue(is_unique_violation(sqlite_err))
+        self.assertTrue(is_unique_violation(sqlite_err, "security_events.event_id"))
+        self.assertFalse(is_unique_violation(sqlite_err, "users.username"))
 
-                event_count = conn.execute("SELECT COUNT(*) FROM incident_events").fetchone()[0]
-                user_count = conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]
-                self.assertEqual(event_count, 1)
-                self.assertEqual(user_count, 1)
+        pg_err = Exception(
+            'duplicate key value violates unique constraint "security_events_pkey"\n'
+            "DETAIL:  Key (event_id)=(EVT-1) already exists."
+        )
+        pg_err.sqlstate = "23505"  # type: ignore[attr-defined]
+        pg_err.diag = SimpleNamespace(table_name="security_events", constraint_name="security_events_pkey")  # type: ignore[attr-defined]
+        self.assertTrue(is_unique_violation(pg_err))
+        self.assertTrue(is_unique_violation(pg_err, "security_events.event_id"))
+        self.assertFalse(is_unique_violation(pg_err, "users.username"))
 
-    @unittest.skipUnless(importlib.util.find_spec("fastapi") is not None, "fastapi not installed")
-    def test_health_reports_database_backend(self) -> None:
-        from fastapi.testclient import TestClient
-        from backend.app.main import app
+        fk_err = Exception("insert or update on table violates foreign key constraint")
+        fk_err.sqlstate = "23503"  # type: ignore[attr-defined]
+        self.assertFalse(is_unique_violation(fk_err))
+
+    def test_postgres_adapter_select_and_dml_cursor_lifecycle(self) -> None:
+        select_conn = _FakePgConnection(next_rows=[("AL-9", "critical")], next_columns=["alert_id", "severity"])
+        adapter = PostgresConnectionAdapter(select_conn)
+        row = adapter.execute("SELECT alert_id, severity FROM alerts WHERE alert_id = ?", ("AL-9",)).fetchone()
+        self.assertIsNotNone(row)
+        self.assertEqual(dict(row), {"alert_id": "AL-9", "severity": "critical"})  # type: ignore[arg-type]
+        self.assertEqual(select_conn.log[0][0], "SELECT alert_id, severity FROM alerts WHERE alert_id = %s")
+        self.assertEqual(select_conn.log[0][1], ("AL-9",))
+        self.assertTrue(select_conn.cursors[0].closed)
+
+        dml_conn = _FakePgConnection(next_rows=None, next_columns=None)
+        dml_adapter = PostgresConnectionAdapter(dml_conn)
+        cursor = dml_adapter.execute("INSERT INTO alerts (alert_id) VALUES (?)", ("AL-10",))
+        self.assertTrue(dml_conn.cursors[0].closed)
+        self.assertEqual(cursor.rowcount, 1)
+
+    def test_postgres_schema_statements_are_valid_ddl(self) -> None:
+        pg_ddl = "\n".join(stmt.format(AUTO_PK="SERIAL PRIMARY KEY") for stmt in SCHEMA_STATEMENTS)
+        self.assertNotIn("AUTOINCREMENT", pg_ddl.upper())
+        self.assertNotIn("PRAGMA", pg_ddl.upper())
+        self.assertIn("SERIAL PRIMARY KEY", pg_ddl)
+
+    def test_sqlite_initialize_and_on_conflict_queries(self) -> None:
+        import tempfile
+        from backend.app.database import database_connection, initialize_database
 
         os.environ.pop("DATABASE_URL", None)
         with tempfile.TemporaryDirectory() as tmpdir:
-            os.environ["TRAILGUARD_DB_PATH"] = str(Path(tmpdir) / "health.db")
-            with TestClient(app) as client:
-                res = client.get("/health")
-                self.assertEqual(res.status_code, 200)
-                self.assertEqual(res.json()["database_backend"], "sqlite")
-
-
-
-    def test_postgres_adapter_iteration_and_executemany(self) -> None:
-        raw = _FakeRawPgConnection()
-        adapter = db.PostgresConnectionAdapter(raw)
-        cursor = adapter.execute(
-            "SELECT event_id FROM security_events WHERE host = ? AND description LIKE '%brute%'",
-            ("DominusVictus",),
-        )
-        self.assertEqual(
-            raw.executed[-1][0],
-            "SELECT event_id FROM security_events WHERE host = %s AND description LIKE '%%brute%%'",
-        )
-        self.assertEqual(raw.executed[-1][1], ("DominusVictus",))
-        self.assertEqual(list(cursor), [])
-
-        adapter.executemany(
-            "INSERT INTO incident_alerts (incident_id, alert_id) VALUES (?, ?)",
-            [("INC-1", "ALT-1"), ("INC-1", "ALT-2")],
-        )
-        self.assertEqual(
-            raw.executed_many[-1][0],
-            "INSERT INTO incident_alerts (incident_id, alert_id) VALUES (%s, %s)",
-        )
-        self.assertEqual(len(raw.executed_many[-1][1]), 2)
+            os.environ["TRAILGUARD_DB_PATH"] = os.path.join(tmpdir, "test.db")
+            initialize_database()
+            initialize_database()  # idempotent re-run
+            with database_connection() as conn:
+                conn.execute(
+                    """
+                    INSERT INTO users (user_id, username, password_hash, role, display_name, created_at, is_active)
+                    VALUES (?, ?, ?, 'admin', 'SOC Admin', ?, 1)
+                    ON CONFLICT (username) DO NOTHING
+                    """,
+                    ("USR-1", "admin", "hash1", "2026-01-01T00:00:00Z"),
+                )
+                conn.execute(
+                    """
+                    INSERT INTO users (user_id, username, password_hash, role, display_name, created_at, is_active)
+                    VALUES (?, ?, ?, 'admin', 'SOC Admin', ?, 1)
+                    ON CONFLICT (username) DO NOTHING
+                    """,
+                    ("USR-2", "admin", "hash2", "2026-01-01T00:00:00Z"),
+                )
+                count = conn.execute("SELECT COUNT(*) FROM users WHERE username = ?", ("admin",)).fetchone()[0]
+                self.assertEqual(count, 1)
 
 
 if __name__ == "__main__":

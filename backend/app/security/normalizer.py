@@ -92,6 +92,9 @@ def extract_username(text: str) -> str | None:
     return None
 
 
+_COMPACT_TZ_PATTERN = re.compile(r"([+-]\d{2})(\d{2})$")
+
+
 def _parse_iso_utc(raw_value: Any, *, field_name: str = "timestamp", allow_naive_utc: bool = False) -> datetime:
     if isinstance(raw_value, datetime):
         dt = raw_value
@@ -99,8 +102,11 @@ def _parse_iso_utc(raw_value: Any, *, field_name: str = "timestamp", allow_naive
         text = raw_value.strip()
         if not text:
             raise NormalizationError(f"{field_name} must not be blank")
+        normalized_text = text.replace("Z", "+00:00")
+        # Convert compact offsets used by Suricata eve.json (e.g. +0000 -> +00:00)
+        normalized_text = _COMPACT_TZ_PATTERN.sub(r"\1:\2", normalized_text)
         try:
-            dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+            dt = datetime.fromisoformat(normalized_text)
         except ValueError:
             if allow_naive_utc:
                 for fmt in ("%Y-%m-%d %H:%M:%S.%f", "%Y-%m-%d %H:%M:%S"):
@@ -278,13 +284,30 @@ def normalize_wazuh_alert(alert: WazuhAlertInput) -> NormalizedTelemetry:
 
 
 def _normalize_suricata_payload(payload: dict[str, Any]) -> NormalizedTelemetry:
+    if not isinstance(payload, dict):
+        raise NormalizationError("Suricata payload must be a JSON object")
+
     ts = _parse_iso_utc(payload.get("timestamp"), field_name="timestamp")
     alert_obj = payload.get("alert")
     if alert_obj is not None and not isinstance(alert_obj, dict):
         raise NormalizationError("Suricata 'alert' field must be an object when present")
     alert_dict = alert_obj if isinstance(alert_obj, dict) else {}
 
-    raw_sev = alert_dict.get("severity", 2)
+    eve_type = str(payload.get("event_type") or "").strip().lower()
+    has_alert = bool(alert_dict)
+    if has_alert:
+        raw_sev = alert_dict.get("severity", 2)
+    else:
+        # Non-alert eve.json telemetry (dns/http/tls/flow) defaults to low severity unless explicit
+        raw_sev = payload.get("severity")
+        if raw_sev is None:
+            raw_sev = 4
+        elif isinstance(raw_sev, str):
+            text_sev_map = {"critical": 1, "high": 2, "medium": 3, "low": 4}
+            if raw_sev.strip().lower() not in text_sev_map:
+                raise NormalizationError(f"Unsupported Suricata severity value: {raw_sev}")
+            raw_sev = text_sev_map[raw_sev.strip().lower()]
+
     if isinstance(raw_sev, bool) or not isinstance(raw_sev, int):
         raise NormalizationError("Suricata alert.severity must be an integer (1-4)")
     sev_map = {1: "critical", 2: "high", 3: "medium", 4: "low"}
@@ -292,13 +315,25 @@ def _normalize_suricata_payload(payload: dict[str, Any]) -> NormalizedTelemetry:
         raise NormalizationError(f"Unsupported Suricata alert.severity value: {raw_sev}")
     severity = sev_map[raw_sev]
 
-    event_id_raw = str(payload.get("event_id") or payload.get("flow_id") or "").strip()
+    event_id_raw = str(
+        payload.get("event_id") or payload.get("flow_id") or payload.get("community_id") or ""
+    ).strip()
     if not event_id_raw:
         raise NormalizationError("Suricata payload requires non-blank event_id or flow_id")
 
-    host_raw = str(payload.get("host") or payload.get("sensor") or payload.get("sensor_name") or "").strip()
+    in_iface = str(payload.get("in_iface") or "").strip()
+    host_raw = str(
+        payload.get("host")
+        or payload.get("sensor")
+        or payload.get("sensor_name")
+        or (f"suricata-{in_iface}" if in_iface else "")
+    ).strip()
     if not host_raw:
         raise NormalizationError("Suricata payload requires explicit host or sensor identifier")
+
+    dns_dict = payload.get("dns") if isinstance(payload.get("dns"), dict) else {}
+    http_dict = payload.get("http") if isinstance(payload.get("http"), dict) else {}
+    tls_dict = payload.get("tls") if isinstance(payload.get("tls"), dict) else {}
 
     signature = str(alert_dict.get("signature") or payload.get("event_type") or "").strip()
     if not signature:
@@ -312,11 +347,43 @@ def _normalize_suricata_payload(payload: dict[str, Any]) -> NormalizedTelemetry:
 
     src_ip = _normalize_optional_ip(payload.get("src_ip") or payload.get("source_ip"), "src_ip")
     dst_ip = _normalize_optional_ip(payload.get("dest_ip") or payload.get("destination_ip"), "dest_ip")
-    description = str(payload.get("description") or signature).strip()
+
+    if payload.get("description"):
+        description = str(payload["description"]).strip()
+    else:
+        desc_parts = [signature]
+        category = str(alert_dict.get("category") or "").strip()
+        if category:
+            desc_parts.append(f"category={category}")
+        action = str(alert_dict.get("action") or "").strip()
+        if action:
+            desc_parts.append(f"action={action}")
+        proto = str(payload.get("proto") or "").strip()
+        src_port = payload.get("src_port")
+        dest_port = payload.get("dest_port")
+        if src_ip or dst_ip:
+            src_endpoint = f"{src_ip}:{src_port}" if src_ip and src_port is not None else (src_ip or "unknown")
+            dst_endpoint = f"{dst_ip}:{dest_port}" if dst_ip and dest_port is not None else (dst_ip or "unknown")
+            flow_label = f"{proto} " if proto else ""
+            desc_parts.append(f"{flow_label}{src_endpoint} -> {dst_endpoint}".strip())
+        if dns_dict.get("rrname"):
+            desc_parts.append(f"dns_query={str(dns_dict['rrname']).strip()}")
+        if http_dict.get("hostname"):
+            http_url = str(http_dict.get("url") or "").strip()
+            desc_parts.append(f"http={str(http_dict['hostname']).strip()}{http_url}")
+        if tls_dict.get("sni"):
+            desc_parts.append(f"tls_sni={str(tls_dict['sni']).strip()}")
+        description = " | ".join(part for part in desc_parts if part)
 
     extra_refs = [f"flow:{payload['flow_id']}"] if payload.get("flow_id") else []
     if alert_dict.get("category"):
         extra_refs.append(f"category:{alert_dict['category']}")
+    if payload.get("community_id"):
+        extra_refs.append(f"community_id:{payload['community_id']}")
+    if dns_dict.get("rrname"):
+        extra_refs.append(f"dns:{str(dns_dict['rrname']).strip()}")
+    if tls_dict.get("sni"):
+        extra_refs.append(f"sni:{str(tls_dict['sni']).strip()}")
 
     return NormalizedTelemetry(
         event_id=event_id_raw if event_id_raw.startswith("SURICATA-") else f"SURICATA-{event_id_raw}",
@@ -331,13 +398,110 @@ def _normalize_suricata_payload(payload: dict[str, Any]) -> NormalizedTelemetry:
         destination_ip=dst_ip,
         username=extract_username(description),
         rule_id=str(sig_id).strip() if sig_id is not None else None,
-        rule_groups=[str(alert_dict["category"]).strip()] if alert_dict.get("category") else [],
+        rule_groups=[str(alert_dict["category"]).strip()]
+        if alert_dict.get("category")
+        else ([f"suricata_{eve_type}"] if eve_type else []),
         evidence_references=_build_evidence_references(raw_ref, description, extra_refs),
-        raw_metadata={"proto": payload.get("proto"), "dest_port": payload.get("dest_port")},
+        raw_metadata={
+            "proto": payload.get("proto"),
+            "src_port": payload.get("src_port"),
+            "dest_port": payload.get("dest_port"),
+            "in_iface": in_iface or None,
+            "action": alert_dict.get("action"),
+            "eve_type": eve_type or None,
+        },
     )
 
 
-def _normalize_sysmon_payload(payload: dict[str, Any]) -> NormalizedTelemetry:
+def normalize_suricata_payload(payload: dict[str, Any]) -> NormalizedTelemetry:
+    """Public normalizer for Suricata eve.json alerts and telemetry."""
+    return _normalize_suricata_payload(payload)
+
+
+def _flatten_sysmon_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    """Flatten Winlogbeat and Windows Event / Wazuh-forwarded Sysmon wrappers without fabricating fields."""
+    flat: dict[str, Any] = dict(payload)
+
+    # 1. Winlogbeat envelope: { "@timestamp": ..., "winlog": { "event_id", "record_id", "computer_name", "event_data": {...} } }
+    winlog = payload.get("winlog")
+    if isinstance(winlog, dict):
+        event_data = winlog.get("event_data") if isinstance(winlog.get("event_data"), dict) else {}
+        for k, v in event_data.items():
+            flat.setdefault(k, v)
+        if winlog.get("event_id") is not None:
+            flat.setdefault("EventID", winlog["event_id"])
+        if winlog.get("record_id") is not None:
+            flat.setdefault("EventRecordID", winlog["record_id"])
+        if winlog.get("computer_name"):
+            flat.setdefault("Computer", winlog["computer_name"])
+        if payload.get("@timestamp") and not flat.get("timestamp"):
+            flat["timestamp"] = payload["@timestamp"]
+
+    # 2. Windows Event / Wazuh-forwarded envelope: { "data": { "win": { "system": {...}, "eventdata": {...} } } }
+    data_block = payload.get("data")
+    win_block = data_block.get("win") if isinstance(data_block, dict) and isinstance(data_block.get("win"), dict) else None
+    sys_block = None
+    ed_block = None
+    if win_block is not None:
+        sys_block = win_block.get("system") if isinstance(win_block.get("system"), dict) else {}
+        ed_block = win_block.get("eventdata") if isinstance(win_block.get("eventdata"), dict) else {}
+    elif isinstance(payload.get("System"), dict) or isinstance(payload.get("EventData"), dict):
+        sys_block = payload.get("System") if isinstance(payload.get("System"), dict) else {}
+        ed_block = payload.get("EventData") if isinstance(payload.get("EventData"), dict) else {}
+
+    if isinstance(ed_block, dict):
+        for k, v in ed_block.items():
+            flat.setdefault(k, v)
+    if isinstance(sys_block, dict):
+        if sys_block.get("eventID") is not None:
+            flat.setdefault("EventID", sys_block["eventID"])
+        elif sys_block.get("EventID") is not None:
+            flat.setdefault("EventID", sys_block["EventID"])
+        if sys_block.get("eventRecordID") is not None:
+            flat.setdefault("EventRecordID", sys_block["eventRecordID"])
+        elif sys_block.get("EventRecordID") is not None:
+            flat.setdefault("EventRecordID", sys_block["EventRecordID"])
+        if sys_block.get("computer"):
+            flat.setdefault("Computer", sys_block["computer"])
+        elif sys_block.get("Computer"):
+            flat.setdefault("Computer", sys_block["Computer"])
+        if sys_block.get("systemTime") and not flat.get("timestamp") and not flat.get("UtcTime"):
+            flat["timestamp"] = sys_block["systemTime"]
+        elif sys_block.get("TimeCreated") and not flat.get("timestamp") and not flat.get("UtcTime"):
+            flat["timestamp"] = sys_block["TimeCreated"]
+
+    return flat
+
+
+_SYSMON_EID_TITLES: dict[str, str] = {
+    "1": "Sysmon Process Creation",
+    "2": "Sysmon File Creation Time Changed",
+    "3": "Sysmon Network Connection",
+    "5": "Sysmon Process Terminated",
+    "6": "Sysmon Driver Loaded",
+    "7": "Sysmon Image Loaded",
+    "8": "Sysmon CreateRemoteThread",
+    "9": "Sysmon RawAccessRead",
+    "10": "Sysmon Process Access",
+    "11": "Sysmon File Created",
+    "12": "Sysmon Registry Object Added/Deleted",
+    "13": "Sysmon Registry Value Set",
+    "14": "Sysmon Registry Key/Value Renamed",
+    "15": "Sysmon File Create Stream Hash",
+    "17": "Sysmon Pipe Created",
+    "18": "Sysmon Pipe Connected",
+    "22": "Sysmon DNS Query",
+    "23": "Sysmon File Delete",
+    "25": "Sysmon Process Tampering",
+    "26": "Sysmon File Delete Detected",
+}
+
+
+def _normalize_sysmon_payload(raw_payload: dict[str, Any]) -> NormalizedTelemetry:
+    if not isinstance(raw_payload, dict):
+        raise NormalizationError("Sysmon payload must be a JSON object")
+    payload = _flatten_sysmon_payload(raw_payload)
+
     event_id_raw = str(
         payload.get("event_id") or payload.get("RecordNumber") or payload.get("EventRecordID") or ""
     ).strip()
@@ -356,49 +520,68 @@ def _normalize_sysmon_payload(payload: dict[str, Any]) -> NormalizedTelemetry:
         raise NormalizationError("Sysmon payload requires non-blank host or Computer")
 
     sysmon_eid = str(payload.get("EventID") or "").strip()
-    eid_titles = {
-        "1": "Sysmon Process Creation",
-        "3": "Sysmon Network Connection",
-        "7": "Sysmon Image Loaded",
-        "8": "Sysmon CreateRemoteThread",
-        "10": "Sysmon Process Access",
-        "11": "Sysmon File Created",
-        "13": "Sysmon Registry Value Set",
-        "22": "Sysmon DNS Query",
-    }
     event_type = str(
-        payload.get("event_type") or eid_titles.get(sysmon_eid) or (f"Sysmon Event {sysmon_eid}" if sysmon_eid else "")
+        payload.get("event_type")
+        or _SYSMON_EID_TITLES.get(sysmon_eid)
+        or (f"Sysmon Event {sysmon_eid}" if sysmon_eid else "")
     ).strip()
     if not event_type:
         raise NormalizationError("Sysmon payload requires EventID or event_type")
 
     image = str(payload.get("Image") or payload.get("SourceImage") or "").strip()
     target_image = str(payload.get("TargetImage") or "").strip()
+    parent_image = str(payload.get("ParentImage") or "").strip()
     cmd = str(payload.get("CommandLine") or "").strip()
     query_name = str(payload.get("QueryName") or "").strip()
+    target_file = str(payload.get("TargetFilename") or "").strip()
+    target_object = str(payload.get("TargetObject") or "").strip()
+    details = str(payload.get("Details") or "").strip()
+    pipe_name = str(payload.get("PipeName") or "").strip()
+    dest_port = payload.get("DestinationPort")
 
     desc_parts = [str(payload.get("description") or "").strip()]
     if image:
         desc_parts.append(f"Image={image}")
+    if parent_image:
+        desc_parts.append(f"ParentImage={parent_image}")
     if target_image:
         desc_parts.append(f"TargetImage={target_image}")
     if cmd:
         desc_parts.append(f"CommandLine={cmd}")
     if query_name:
         desc_parts.append(f"QueryName={query_name}")
+    if target_file:
+        desc_parts.append(f"TargetFilename={target_file}")
+    if target_object:
+        desc_parts.append(f"TargetObject={target_object}")
+    if details:
+        desc_parts.append(f"Details={details}")
+    if pipe_name:
+        desc_parts.append(f"PipeName={pipe_name}")
+    if dest_port is not None and str(dest_port).strip():
+        desc_parts.append(f"DestinationPort={str(dest_port).strip()}")
     description = " | ".join(part for part in desc_parts if part)
     if not description:
         description = event_type
 
     sev_raw = str(payload.get("severity") or "").strip().lower()
+    lower_desc = description.lower()
     if sev_raw:
         if sev_raw not in {"low", "medium", "high", "critical"}:
             raise NormalizationError(f"Unsupported Sysmon severity: {sev_raw}")
         severity = sev_raw
-    elif sysmon_eid in {"8", "10"} or "lsass" in description.lower() or "encodedcommand" in description.lower():
+    elif (
+        sysmon_eid in {"8", "10", "25"}
+        or "lsass" in lower_desc
+        or "encodedcommand" in lower_desc
+        or "mimikatz" in lower_desc
+        or "vssadmin delete shadows" in lower_desc
+    ):
         severity = "high"
-    else:
+    elif sysmon_eid in {"1", "3", "6", "7", "11", "12", "13", "14", "15", "17", "18", "22"}:
         severity = "medium"
+    else:
+        severity = "low"
 
     raw_ref = str(
         payload.get("raw_reference")
@@ -415,6 +598,8 @@ def _normalize_sysmon_payload(payload: dict[str, Any]) -> NormalizedTelemetry:
         extra_refs.append(f"process:{image}")
     if payload.get("Hashes"):
         extra_refs.append(f"hashes:{payload['Hashes']}")
+    if query_name:
+        extra_refs.append(f"dns:{query_name}")
 
     return NormalizedTelemetry(
         event_id=event_id_raw if event_id_raw.startswith("SYSMON-") else f"SYSMON-{event_id_raw}",
@@ -431,8 +616,19 @@ def _normalize_sysmon_payload(payload: dict[str, Any]) -> NormalizedTelemetry:
         rule_id=rule_name or (f"Sysmon-EID-{sysmon_eid}" if sysmon_eid else None),
         rule_groups=[f"sysmon_eid_{sysmon_eid}"] if sysmon_eid else [],
         evidence_references=_build_evidence_references(raw_ref, description, extra_refs),
-        raw_metadata={"sysmon_event_id": sysmon_eid or None, "image": image or None},
+        raw_metadata={
+            "sysmon_event_id": sysmon_eid or None,
+            "image": image or None,
+            "parent_image": parent_image or None,
+            "process_id": payload.get("ProcessId"),
+            "destination_port": dest_port,
+        },
     )
+
+
+def normalize_sysmon_payload(payload: dict[str, Any]) -> NormalizedTelemetry:
+    """Public normalizer for flat, Winlogbeat, and Windows Event / Wazuh-forwarded Sysmon telemetry."""
+    return _normalize_sysmon_payload(payload)
 
 
 def normalize_generic_source_payload(payload: dict[str, Any]) -> NormalizedTelemetry:
@@ -444,8 +640,20 @@ def normalize_generic_source_payload(payload: dict[str, Any]) -> NormalizedTelem
     if "suricata" in source_raw or ("alert" in payload and ("src_ip" in payload or "flow_id" in payload)):
         return _normalize_suricata_payload(payload)
 
-    if "sysmon" in source_raw or (
-        "EventID" in payload and any(k in payload for k in ("Computer", "Image", "CommandLine", "UtcTime"))
+    is_winlog_sysmon = isinstance(payload.get("winlog"), dict) and "sysmon" in str(
+        payload["winlog"].get("channel") or ""
+    ).lower()
+    is_win_envelope_sysmon = isinstance(payload.get("data"), dict) and isinstance(payload["data"].get("win"), dict)
+    is_sysmon_xml = isinstance(payload.get("System"), dict) and isinstance(payload.get("EventData"), dict)
+    if (
+        "sysmon" in source_raw
+        or is_winlog_sysmon
+        or is_win_envelope_sysmon
+        or is_sysmon_xml
+        or (
+            "EventID" in payload
+            and any(k in payload for k in ("Computer", "Image", "CommandLine", "UtcTime", "TargetImage"))
+        )
     ):
         return _normalize_sysmon_payload(payload)
 

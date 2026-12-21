@@ -1,6 +1,8 @@
 {
-  "name": "TrailGuard SOC",
-  "description": "Security operations center platform for real-time threat detection, incident triage, and AI-assisted forensic investigation.",
+  "name": "Remix TrailGuard",
+  "description": "",
   "requestFramePermissions": [],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
 }

@@ -10,10 +10,9 @@ from typing import Any, AsyncIterator
 from fastapi import Body, Depends, FastAPI, Header, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse
 
 from .analysis import EventInvestigator, RuleBasedInvestigator
-from .realtime import realtime_hub
 from .auth import (
     auth_router,
     rate_limit_ingest,
@@ -32,15 +31,10 @@ from .database import (
 )
 from .ml.anomaly import anomaly_manager
 from .models import (
-    AgentHealthStatus,
-    AgentHeartbeatRequest,
     AuditLogEntry,
     Alert,
     AlertUpdate,
     EventAnalysis,
-    EvidenceClaim,
-    FileCaptureRecord,
-    FileCaptureRequest,
     Incident,
     IncidentCreate,
     IncidentDetail,
@@ -56,29 +50,19 @@ from .models import (
     WazuhIngestionResult,
     AuthUserPublic,
 )
-from .security.benchmark import get_latest_benchmark, run_comparison_benchmark
 from .security.correlation import correlate_event, link_or_create_correlated_incident
 from .security.detection_engine import evaluate_detection
-from .security.investigation import (
-    HybridThreatInvestigator,
-    ai_provider_status,
-    detect_prompt_injection,
-)
+from .security.investigation import HybridThreatInvestigator, ai_provider_status
+from .restricted_folders import restricted_router
 from .security.normalizer import (
     NormalizationError,
     NormalizedTelemetry,
     normalize_generic_source_payload,
     normalize_security_event,
+    normalize_suricata_payload,
+    normalize_sysmon_payload,
     normalize_wazuh_alert,
 )
-from .security.active_response import (
-    execute_active_response,
-    get_active_response_status,
-    rollback_active_response,
-)
-from .security.file_analyzer import analyze_captured_file
-from .security.response_tiers import execute_tier1_and_stage_tier2
-from .security.scenarios import build_scenario_events, list_scenarios
 
 
 @asynccontextmanager
@@ -117,13 +101,22 @@ def configured_cors_origins() -> list[str]:
 app.add_middleware(
     CORSMiddleware,
     allow_origins=configured_cors_origins(),
-    allow_methods=["GET", "POST", "PATCH"],
-    allow_headers=["Authorization", "Content-Type", "X-API-Key", "X-Ingest-Token", "X-Wazuh-Token"],
+    allow_methods=["GET", "POST", "PATCH", "DELETE"],
+    allow_headers=[
+        "Authorization",
+        "Content-Type",
+        "X-API-Key",
+        "X-Ingest-Token",
+        "X-Wazuh-Token",
+        "X-Suricata-Token",
+        "X-Sysmon-Token",
+    ],
     expose_headers=["X-Total-Count", "X-Limit", "X-Offset"],
 )
 
 event_investigator: EventInvestigator = HybridThreatInvestigator()
 app.include_router(auth_router)
+app.include_router(restricted_router)
 
 
 def error_response(status_code: int, code: str, message: str, details: Any = None) -> JSONResponse:
@@ -595,12 +588,7 @@ def update_alert_status(
 
 
 def _soar_action_from_row(row: sqlite3.Row) -> SoarAction:
-    data = dict(row)
-    rollback_raw = data.pop("rollback_payload_json", None)
-    data["can_rollback"] = bool(
-        data.get("status") == "EXECUTED" and rollback_raw and not data.get("rolled_back_at")
-    )
-    return SoarAction(**data)
+    return SoarAction(**dict(row))
 
 
 @app.get("/api/soar/queue", response_model=list[SoarAction])
@@ -673,115 +661,31 @@ def _decide_soar_action(
     approved: bool,
 ) -> SoarAction | JSONResponse:
     now = utc_now()
+    status_value = "APPROVED_DRY_RUN" if approved else "REJECTED"
     with database_connection() as connection:
         existing = connection.execute(
-            "SELECT * FROM soar_actions WHERE action_id = ?",
+            "SELECT status FROM soar_actions WHERE action_id = ?",
             (action_id,),
         ).fetchone()
         if existing is None:
             return error_response(404, "soar_action_not_found", "No SOAR proposal exists with this action_id.")
         if existing["status"] != "PENDING":
             return error_response(409, "soar_action_already_reviewed", "Only pending proposals can be reviewed.")
-
-        host_hint: str | None = None
-        if existing["incident_id"]:
-            inc_row = connection.execute(
-                "SELECT host FROM incidents WHERE incident_id = ?",
-                (existing["incident_id"],),
-            ).fetchone()
-            if inc_row and inc_row["host"]:
-                host_hint = str(inc_row["host"])
-        if not host_hint and existing["alert_id"]:
-            al_row = connection.execute(
-                "SELECT host FROM alerts WHERE alert_id = ?",
-                (existing["alert_id"],),
-            ).fetchone()
-            if al_row and al_row["host"]:
-                host_hint = str(al_row["host"])
-
-        if not approved:
-            status_value = "REJECTED"
-            execution_mode = "dry_run"
-            action_kind = None
-            execution_detail = "Proposal dismissed by reviewer without executing containment."
-            rollback_json = None
-        else:
-            ar = execute_active_response(
-                action_id=action_id,
-                action_text=str(existing["action"]),
-                target=str(existing["target"]),
-                host_hint=host_hint,
-                force_live=bool(payload.execute_live),
-            )
-            action_kind = ar.action_kind
-            execution_detail = ar.detail
-            if not ar.ok:
-                record_audit_log(
-                    connection,
-                    actor=reviewer.username,
-                    action="Active Response Blocked/Failed",
-                    target=f"soar:{action_id}",
-                    outcome="FLAGGED",
-                    details={"execution_mode": ar.execution_mode, "detail": ar.detail},
-                )
-                return error_response(
-                    409 if ar.execution_mode == "blocked_by_safety" else 502,
-                    "active_response_blocked" if ar.execution_mode == "blocked_by_safety" else "active_response_failed",
-                    ar.detail,
-                )
-            if ar.execution_mode == "wazuh_live":
-                status_value = "EXECUTED"
-                execution_mode = "wazuh_live"
-                rollback_json = json.dumps(ar.rollback_payload) if ar.rollback_payload else None
-            else:
-                status_value = "APPROVED_DRY_RUN"
-                execution_mode = "dry_run"
-                rollback_json = None
-
         connection.execute(
-            """
-            UPDATE soar_actions
-            SET status = ?, execution_mode = ?, reviewed_by = ?, review_note = ?,
-                action_kind = ?, execution_detail = ?, rollback_payload_json = ?, updated_at = ?
-            WHERE action_id = ?
-            """,
-            (
-                status_value,
-                execution_mode,
-                reviewer.username,
-                payload.note,
-                action_kind,
-                execution_detail,
-                rollback_json,
-                now,
-                action_id,
-            ),
+            "UPDATE soar_actions SET status = ?, reviewed_by = ?, review_note = ?, updated_at = ? "
+            "WHERE action_id = ?",
+            (status_value, reviewer.username, payload.note, now, action_id),
         )
         record_audit_log(
             connection,
             actor=reviewer.username,
-            action=(
-                "Execute Live Containment"
-                if status_value == "EXECUTED"
-                else ("Approve SOAR Dry-Run" if approved else "Reject SOAR Proposal")
-            ),
+            action="Approve SOAR Dry-Run" if approved else "Reject SOAR Proposal",
             target=f"soar:{action_id}",
             outcome="SUCCESS",
-            details={
-                "status": status_value,
-                "execution_mode": execution_mode,
-                "action_kind": action_kind,
-                "detail": execution_detail,
-            },
+            details={"status": status_value, "execution_mode": "dry_run"},
         )
         row = connection.execute("SELECT * FROM soar_actions WHERE action_id = ?", (action_id,)).fetchone()
-    realtime_hub.publish("soar_updated", {"action_id": action_id, "status": status_value})
     return _soar_action_from_row(row)
-
-
-@app.get("/api/soar/config", dependencies=[Depends(verify_optional_read_auth)])
-def get_soar_config() -> dict[str, Any]:
-    return get_active_response_status()
 
 
 @app.post("/api/soar/{action_id}/approve", response_model=SoarAction)
@@ -800,62 +704,6 @@ def reject_soar_action(
     user: AuthUserPublic = Depends(require_admin),
 ) -> SoarAction | JSONResponse:
     return _decide_soar_action(action_id, payload, user, approved=False)
-
-
-@app.post("/api/soar/{action_id}/rollback", response_model=SoarAction)
-def rollback_soar_action(
-    action_id: str,
-    payload: SoarDecision = Body(default=SoarDecision()),
-    user: AuthUserPublic = Depends(require_admin),
-) -> SoarAction | JSONResponse:
-    now = utc_now()
-    with database_connection() as connection:
-        existing = connection.execute(
-            "SELECT * FROM soar_actions WHERE action_id = ?",
-            (action_id,),
-        ).fetchone()
-        if existing is None:
-            return error_response(404, "soar_action_not_found", "No SOAR proposal exists with this action_id.")
-        if existing["status"] != "EXECUTED":
-            return error_response(409, "soar_action_not_executed", "Only live executed actions can be rolled back.")
-        if existing["rolled_back_at"]:
-            return error_response(409, "soar_action_already_rolled_back", "This action has already been rolled back.")
-
-        ar = rollback_active_response(
-            action_id=action_id,
-            rollback_payload_json=existing["rollback_payload_json"],
-        )
-        if not ar.ok:
-            record_audit_log(
-                connection,
-                actor=user.username,
-                action="Rollback Active Response Failed",
-                target=f"soar:{action_id}",
-                outcome="FLAGGED",
-                details={"detail": ar.detail},
-            )
-            return error_response(502, "active_response_rollback_failed", ar.detail)
-
-        note = payload.note or "Rolled back via TrailGuard SOC Console"
-        connection.execute(
-            """
-            UPDATE soar_actions
-            SET rolled_back_at = ?, rolled_back_by = ?, execution_detail = ?, review_note = ?, updated_at = ?
-            WHERE action_id = ?
-            """,
-            (now, user.username, ar.detail, note, now, action_id),
-        )
-        record_audit_log(
-            connection,
-            actor=user.username,
-            action="Rollback Live Containment",
-            target=f"soar:{action_id}",
-            outcome="SUCCESS",
-            details={"execution_mode": ar.execution_mode, "detail": ar.detail},
-        )
-        row = connection.execute("SELECT * FROM soar_actions WHERE action_id = ?", (action_id,)).fetchone()
-    realtime_hub.publish("soar_updated", {"action_id": action_id, "rolled_back": True})
-    return _soar_action_from_row(row)
 
 
 @app.get("/api/audit", response_model=list[AuditLogEntry])
@@ -1007,43 +855,18 @@ def persist_telemetry(
             correlation,
             alert_id,
         )
-        injection_signals = detect_prompt_injection(
-            [telemetry.description, telemetry.event_type, telemetry.raw_reference]
-        )
-        tier_result = execute_tier1_and_stage_tier2(
-            connection,
-            telemetry,
-            detection,
-            incident_id=incident_id,
-            alert_id=alert_id,
-            prompt_injection_detected=bool(injection_signals),
-        )
         record_audit_log(
             connection,
             actor="ingestion-api",
             action="Ingest Security Event",
             target=f"event:{event.event_id}",
-            outcome="FLAGGED" if (alert_id or injection_signals) else "SUCCESS",
+            outcome="FLAGGED" if alert_id else "SUCCESS",
             details={
                 "source_tool": telemetry.source_tool,
                 "severity": detection.effective_severity,
                 "alert_created": alert_id is not None,
-                "prompt_injection_detected": bool(injection_signals),
-                "tier1_auto_actions": tier_result["tier1_executed_count"],
-                "tier2_staged": tier_result["tier2_staged_count"],
             },
         )
-    realtime_hub.publish(
-        "telemetry_ingested",
-        {
-            "event_id": event.event_id,
-            "host": telemetry.host,
-            "severity": detection.effective_severity,
-            "alert_created": alert_id is not None,
-            "incident_id": incident_id,
-            "timestamp": event_data["timestamp"],
-        },
-    )
     return event, alert_model, anomaly_score, incident_id
 
 
@@ -1058,7 +881,7 @@ def ingest_event(event: SecurityEvent) -> SecurityEvent | JSONResponse:
         telemetry = normalize_security_event(event)
         stored_event, _, _, _ = persist_telemetry(telemetry)
     except DB_INTEGRITY_ERRORS as exc:
-        if is_unique_violation(exc):
+        if is_unique_violation(exc, "security_events.event_id"):
             return error_response(409, "duplicate_event", "An event with this event_id already exists.")
         raise
     return stored_event
@@ -1091,6 +914,54 @@ def ingest_wazuh_alert(alert: WazuhAlertInput) -> WazuhIngestionResult | JSONRes
 
 
 @app.post(
+    "/api/events/ingest/suricata",
+    status_code=201,
+    response_model=None,
+    dependencies=[Depends(rate_limit_ingest), Depends(verify_ingest_credentials)],
+)
+def ingest_suricata_event(payload: dict[str, Any] = Body(...)) -> dict[str, Any] | JSONResponse:
+    try:
+        telemetry = normalize_suricata_payload(payload)
+        event, alert, anomaly_score, incident_id = persist_telemetry(telemetry)
+    except NormalizationError as exc:
+        return error_response(422, "invalid_suricata_event", str(exc))
+    except DB_INTEGRITY_ERRORS as exc:
+        if is_unique_violation(exc, "security_events.event_id"):
+            return error_response(409, "duplicate_event", "This Suricata event has already been ingested.")
+        raise
+    return {
+        "event": event,
+        "alert": alert,
+        "anomaly_score": anomaly_score,
+        "correlated_incident_id": incident_id,
+    }
+
+
+@app.post(
+    "/api/events/ingest/sysmon",
+    status_code=201,
+    response_model=None,
+    dependencies=[Depends(rate_limit_ingest), Depends(verify_ingest_credentials)],
+)
+def ingest_sysmon_event(payload: dict[str, Any] = Body(...)) -> dict[str, Any] | JSONResponse:
+    try:
+        telemetry = normalize_sysmon_payload(payload)
+        event, alert, anomaly_score, incident_id = persist_telemetry(telemetry)
+    except NormalizationError as exc:
+        return error_response(422, "invalid_sysmon_event", str(exc))
+    except DB_INTEGRITY_ERRORS as exc:
+        if is_unique_violation(exc, "security_events.event_id"):
+            return error_response(409, "duplicate_event", "This Sysmon event has already been ingested.")
+        raise
+    return {
+        "event": event,
+        "alert": alert,
+        "anomaly_score": anomaly_score,
+        "correlated_incident_id": incident_id,
+    }
+
+
+@app.post(
     "/api/events/ingest/telemetry",
     status_code=201,
     response_model=None,
@@ -1103,7 +974,7 @@ def ingest_telemetry(payload: dict[str, Any] = Body(...)) -> dict[str, Any] | JS
     except NormalizationError as exc:
         return error_response(422, "invalid_telemetry", str(exc))
     except DB_INTEGRITY_ERRORS as exc:
-        if is_unique_violation(exc):
+        if is_unique_violation(exc, "security_events.event_id"):
             return error_response(409, "duplicate_event", "An event with this event_id already exists.")
         raise
     return {
@@ -1146,10 +1017,8 @@ def analyze_event(event_id: str) -> EventAnalysis | JSONResponse:
                 event_id, input_event_reference, score, severity, model_version,
                 explanation, recommendations_json, analyzed_at, is_ai_generated,
                 ai_provider, provider_status, correlated_event_ids_json,
-                detection_rules_json, mitre_phases_json, analysis_confidence,
-                evidence_claims_json, prompt_injection_detected,
-                prompt_injection_signals_json, uncertain_flags_json
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                detection_rules_json, mitre_phases_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(event_id) DO UPDATE SET
                 input_event_reference = excluded.input_event_reference,
                 score = excluded.score,
@@ -1163,12 +1032,7 @@ def analyze_event(event_id: str) -> EventAnalysis | JSONResponse:
                 provider_status = excluded.provider_status,
                 correlated_event_ids_json = excluded.correlated_event_ids_json,
                 detection_rules_json = excluded.detection_rules_json,
-                mitre_phases_json = excluded.mitre_phases_json,
-                analysis_confidence = excluded.analysis_confidence,
-                evidence_claims_json = excluded.evidence_claims_json,
-                prompt_injection_detected = excluded.prompt_injection_detected,
-                prompt_injection_signals_json = excluded.prompt_injection_signals_json,
-                uncertain_flags_json = excluded.uncertain_flags_json
+                mitre_phases_json = excluded.mitre_phases_json
             """,
             (
                 analysis_data["event_id"],
@@ -1185,11 +1049,6 @@ def analyze_event(event_id: str) -> EventAnalysis | JSONResponse:
                 json.dumps(analysis_data["correlated_event_ids"]),
                 json.dumps(analysis_data["detection_rules"]),
                 json.dumps(analysis_data["mitre_phases"]),
-                analysis_data["analysis_confidence"],
-                json.dumps(analysis_data["evidence_claims"]),
-                int(bool(analysis_data["prompt_injection_detected"])),
-                json.dumps(analysis_data["prompt_injection_signals"]),
-                json.dumps(analysis_data["uncertain_flags"]),
             ),
         )
     return analysis
@@ -1207,9 +1066,7 @@ def get_event_analysis(event_id: str) -> EventAnalysis | JSONResponse:
             SELECT event_id, input_event_reference, score, severity, model_version,
                    explanation, recommendations_json, analyzed_at, is_ai_generated,
                    ai_provider, provider_status, correlated_event_ids_json,
-                   detection_rules_json, mitre_phases_json, analysis_confidence,
-                   evidence_claims_json, prompt_injection_detected,
-                   prompt_injection_signals_json, uncertain_flags_json
+                   detection_rules_json, mitre_phases_json
             FROM event_analyses
             WHERE event_id = ?
             """,
@@ -1218,7 +1075,6 @@ def get_event_analysis(event_id: str) -> EventAnalysis | JSONResponse:
     if row is None:
         return error_response(404, "analysis_not_found", "No analysis exists for this event_id.")
 
-    raw_claims = json.loads(row["evidence_claims_json"] or "[]")
     return EventAnalysis(
         event_id=row["event_id"],
         input_event_reference=row["input_event_reference"],
@@ -1234,11 +1090,6 @@ def get_event_analysis(event_id: str) -> EventAnalysis | JSONResponse:
         correlated_event_ids=json.loads(row["correlated_event_ids_json"] or "[]"),
         detection_rules=json.loads(row["detection_rules_json"] or "[]"),
         mitre_phases=json.loads(row["mitre_phases_json"] or "[]"),
-        analysis_confidence=row["analysis_confidence"],
-        evidence_claims=[EvidenceClaim(**c) for c in raw_claims if isinstance(c, dict)],
-        prompt_injection_detected=bool(row["prompt_injection_detected"]),
-        prompt_injection_signals=json.loads(row["prompt_injection_signals_json"] or "[]"),
-        uncertain_flags=json.loads(row["uncertain_flags_json"] or "[]"),
     )
 
 
@@ -1257,577 +1108,3 @@ def train_ml_model(
             connection,
             include_synthetic_baseline=payload.include_synthetic_baseline,
         )
-
-
-@app.get("/api/soar/tiers", dependencies=[Depends(verify_optional_read_auth)])
-def get_soar_tiers() -> dict[str, Any]:
-    with database_connection() as connection:
-        auto_rows = connection.execute(
-            """
-            SELECT auto_id, event_id, incident_id, alert_id, tier, action_type,
-                   target, detail, status, executed_at
-            FROM auto_response_actions
-            ORDER BY executed_at DESC, auto_id DESC
-            LIMIT 50
-            """
-        ).fetchall()
-        watchlist_rows = connection.execute(
-            """
-            SELECT host, logging_level, watch_status, tags_json, reason, updated_at
-            FROM host_watchlists
-            ORDER BY updated_at DESC
-            LIMIT 50
-            """
-        ).fetchall()
-        tier2_pending = connection.execute(
-            "SELECT COUNT(*) FROM soar_actions WHERE status = 'PENDING'"
-        ).fetchone()[0]
-        tier1_total = connection.execute(
-            "SELECT COUNT(*) FROM auto_response_actions"
-        ).fetchone()[0]
-    return {
-        "tier1_total_executed": int(tier1_total),
-        "tier2_pending_approvals": int(tier2_pending),
-        "recent_tier1_actions": [dict(r) for r in auto_rows],
-        "host_watchlists": [
-            {
-                "host": r["host"],
-                "logging_level": r["logging_level"],
-                "watch_status": r["watch_status"],
-                "tags": json.loads(r["tags_json"] or "[]"),
-                "reason": r["reason"],
-                "updated_at": r["updated_at"],
-            }
-            for r in watchlist_rows
-        ],
-    }
-
-
-@app.get("/api/scenarios", dependencies=[Depends(verify_optional_read_auth)])
-def get_scenarios() -> dict[str, Any]:
-    return {"scenarios": list_scenarios()}
-
-
-@app.post("/api/scenarios/run", response_model=None)
-def run_scenario(
-    payload: dict[str, Any] = Body(...),
-    user: AuthUserPublic = Depends(require_analyst_or_admin),
-) -> dict[str, Any] | JSONResponse:
-    scenario_id = str(payload.get("scenario_id") or "").strip()
-    allowed = {item["id"] for item in list_scenarios()}
-    if scenario_id not in allowed:
-        return error_response(
-            422,
-            "invalid_scenario",
-            f"scenario_id must be one of: {', '.join(sorted(allowed))}",
-        )
-    raw_events = build_scenario_events(scenario_id)
-    ingested_ids: list[str] = []
-    alerts_created = 0
-    incident_ids: set[str] = set()
-    for item in raw_events:
-        clean_payload = {k: v for k, v in item.items() if not k.startswith("expected_")}
-        telemetry = normalize_generic_source_payload(clean_payload)
-        event, alert, _, inc_id = persist_telemetry(telemetry)
-        ingested_ids.append(event.event_id)
-        if alert is not None:
-            alerts_created += 1
-        if inc_id:
-            incident_ids.add(inc_id)
-    with database_connection() as connection:
-        record_audit_log(
-            connection,
-            actor=user.username,
-            action="Replay Attack Scenario",
-            target=f"scenario:{scenario_id}",
-            outcome="SUCCESS",
-            details={
-                "events_ingested": len(ingested_ids),
-                "alerts_created": alerts_created,
-                "incidents_touched": len(incident_ids),
-            },
-        )
-    return {
-        "scenario_id": scenario_id,
-        "events_ingested": len(ingested_ids),
-        "event_ids": ingested_ids,
-        "alerts_created": alerts_created,
-        "incident_ids": sorted(incident_ids),
-    }
-
-
-@app.get("/api/benchmarks/latest", dependencies=[Depends(verify_optional_read_auth)])
-def latest_benchmark() -> dict[str, Any]:
-    with database_connection() as connection:
-        latest = get_latest_benchmark(connection)
-    return {
-        "available": latest is not None,
-        "benchmark": latest,
-        "ml_status": anomaly_manager.get_status(),
-    }
-
-
-@app.post("/api/benchmarks/run")
-def execute_benchmark(
-    user: AuthUserPublic = Depends(require_analyst_or_admin),
-) -> dict[str, Any]:
-    with database_connection() as connection:
-        report = run_comparison_benchmark(connection=connection)
-        record_audit_log(
-            connection,
-            actor=user.username,
-            action="Run Comparison Benchmark",
-            target=f"benchmark:{report['run_id']}",
-            outcome="SUCCESS",
-            details={
-                "total_events": report["total_events"],
-                "alert_reduction_pct": report["trailguard_hybrid"]["alert_reduction_pct"],
-                "adversarial_all_passed": report["adversarial_robustness"]["all_checks_passed"],
-            },
-        )
-    realtime_hub.publish("benchmark_completed", {"run_id": report["run_id"]})
-    return report
-
-
-def _parse_utc_timestamp(raw: str) -> datetime | None:
-    try:
-        cleaned = raw.strip()
-        if cleaned.endswith("Z"):
-            cleaned = cleaned[:-1] + "+00:00"
-        parsed = datetime.fromisoformat(cleaned)
-        if parsed.tzinfo is None:
-            parsed = parsed.replace(tzinfo=timezone.utc)
-        return parsed.astimezone(timezone.utc)
-    except Exception:
-        return None
-
-
-def _evaluate_stale_heartbeats(connection: Any) -> list[dict[str, Any]]:
-    """Detect agents that missed heartbeats and raise a single anti-tamper alert per outage."""
-    now_dt = datetime.now(timezone.utc)
-    now_iso = utc_now()
-    rows = connection.execute(
-        """
-        SELECT host, agent_id, wazuh_status, suricata_status, forwarder_status,
-               wifi_ip, os_version, last_seen_at, expected_interval_seconds, alerted_offline
-        FROM agent_heartbeats
-        ORDER BY host ASC
-        """
-    ).fetchall()
-
-    results: list[dict[str, Any]] = []
-    newly_offline: list[tuple[str, int, int]] = []
-    for row in rows:
-        last_dt = _parse_utc_timestamp(str(row["last_seen_at"]))
-        elapsed = int((now_dt - last_dt).total_seconds()) if last_dt else 999999
-        interval = max(int(row["expected_interval_seconds"] or 60), 15)
-        offline_after = max(interval * 3, 180)
-        component_statuses = [
-            str(row["wazuh_status"]),
-            str(row["suricata_status"]),
-            str(row["forwarder_status"]),
-        ]
-        has_bad_component = any(s in {"stopped", "disabled", "tampered"} for s in component_statuses)
-
-        if elapsed > offline_after:
-            overall = "offline"
-            if not bool(row["alerted_offline"]):
-                newly_offline.append((str(row["host"]), elapsed, offline_after))
-                connection.execute(
-                    "UPDATE agent_heartbeats SET alerted_offline = 1, updated_at = ? WHERE host = ?",
-                    (now_iso, str(row["host"])),
-                )
-        elif has_bad_component:
-            overall = "degraded"
-        else:
-            overall = "online"
-
-        results.append(
-            {
-                "host": str(row["host"]),
-                "agent_id": row["agent_id"],
-                "overall_status": overall,
-                "wazuh_status": str(row["wazuh_status"]),
-                "suricata_status": str(row["suricata_status"]),
-                "forwarder_status": str(row["forwarder_status"]),
-                "wifi_ip": row["wifi_ip"],
-                "os_version": row["os_version"],
-                "last_seen_at": str(row["last_seen_at"]),
-                "seconds_since_heartbeat": max(elapsed, 0),
-                "expected_interval_seconds": interval,
-                "alerted_offline": bool(row["alerted_offline"]) or (overall == "offline"),
-            }
-        )
-    return results
-
-
-def _emit_tamper_event(host: str, description: str, raw_ref: str) -> None:
-    try:
-        event_id = f"TG-TAMPER-{uuid.uuid4().hex[:12].upper()}"
-        telemetry = normalize_security_event(
-            SecurityEvent(
-                event_id=event_id,
-                timestamp=datetime.now(timezone.utc),
-                host=host,
-                source_tool="Wazuh",
-                event_type="anti_tamper_alert",
-                severity="critical",
-                description=description,
-                raw_reference=raw_ref,
-            )
-        )
-        persist_telemetry(telemetry)
-    except Exception:
-        pass
-
-
-@app.post(
-    "/api/agents/heartbeat",
-    status_code=200,
-    dependencies=[Depends(rate_limit_ingest), Depends(verify_ingest_credentials)],
-)
-def record_agent_heartbeat(payload: AgentHeartbeatRequest) -> dict[str, Any]:
-    now_iso = utc_now()
-    bad_components = [
-        name
-        for name, state in (
-            ("WazuhSvc", payload.wazuh_status),
-            ("Suricata", payload.suricata_status),
-            ("Forwarder", payload.forwarder_status),
-        )
-        if state in {"stopped", "disabled", "tampered"}
-    ]
-
-    with database_connection() as connection:
-        prev = connection.execute(
-            "SELECT wazuh_status, suricata_status, forwarder_status, alerted_offline "
-            "FROM agent_heartbeats WHERE host = ?",
-            (payload.host,),
-        ).fetchone()
-        connection.execute(
-            """
-            INSERT INTO agent_heartbeats (
-                host, agent_id, wazuh_status, suricata_status, forwarder_status,
-                wifi_ip, os_version, last_seen_at, expected_interval_seconds, alerted_offline, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
-            ON CONFLICT(host) DO UPDATE SET
-                agent_id = COALESCE(excluded.agent_id, agent_heartbeats.agent_id),
-                wazuh_status = excluded.wazuh_status,
-                suricata_status = excluded.suricata_status,
-                forwarder_status = excluded.forwarder_status,
-                wifi_ip = COALESCE(excluded.wifi_ip, agent_heartbeats.wifi_ip),
-                os_version = COALESCE(excluded.os_version, agent_heartbeats.os_version),
-                last_seen_at = excluded.last_seen_at,
-                expected_interval_seconds = excluded.expected_interval_seconds,
-                alerted_offline = 0,
-                updated_at = excluded.updated_at
-            """,
-            (
-                payload.host,
-                payload.agent_id,
-                payload.wazuh_status,
-                payload.suricata_status,
-                payload.forwarder_status,
-                payload.wifi_ip,
-                payload.os_version,
-                now_iso,
-                payload.expected_interval_seconds,
-                now_iso,
-            ),
-        )
-
-    tamper_triggered = False
-    if payload.tamper_event:
-        _emit_tamper_event(
-            payload.host,
-            f"Anti-Tamper alert on {payload.host}: {payload.tamper_event}",
-            f"heartbeat:{payload.host}:tamper",
-        )
-        tamper_triggered = True
-    elif bad_components:
-        prev_bad = set()
-        if prev is not None:
-            for col, label in (
-                ("wazuh_status", "WazuhSvc"),
-                ("suricata_status", "Suricata"),
-                ("forwarder_status", "Forwarder"),
-            ):
-                if str(prev[col]) in {"stopped", "disabled", "tampered"}:
-                    prev_bad.add(label)
-        newly_bad = [c for c in bad_components if c not in prev_bad]
-        if newly_bad:
-            _emit_tamper_event(
-                payload.host,
-                f"Anti-Tamper: {', '.join(newly_bad)} stopped/disabled/tampered on {payload.host}.",
-                f"heartbeat:{payload.host}:{'+'.join(newly_bad).lower()}",
-            )
-            tamper_triggered = True
-
-    realtime_hub.publish(
-        "agent_heartbeat",
-        {
-            "host": payload.host,
-            "wazuh_status": payload.wazuh_status,
-            "suricata_status": payload.suricata_status,
-            "forwarder_status": payload.forwarder_status,
-            "tamper_triggered": tamper_triggered,
-        },
-    )
-    return {
-        "ok": True,
-        "host": payload.host,
-        "last_seen_at": now_iso,
-        "tamper_alert_created": tamper_triggered,
-        "degraded_components": bad_components,
-    }
-
-
-@app.get(
-    "/api/agents/health",
-    response_model=list[AgentHealthStatus],
-    dependencies=[Depends(verify_optional_read_auth)],
-)
-def list_agent_health() -> list[dict[str, Any]]:
-    newly_offline_hosts: list[tuple[str, int]] = []
-    with database_connection() as connection:
-        before_flags = {
-            str(r["host"]): bool(r["alerted_offline"])
-            for r in connection.execute("SELECT host, alerted_offline FROM agent_heartbeats").fetchall()
-        }
-        agents = _evaluate_stale_heartbeats(connection)
-        for item in agents:
-            if item["overall_status"] == "offline" and not before_flags.get(item["host"], False):
-                newly_offline_hosts.append((item["host"], int(item["seconds_since_heartbeat"])))
-
-    for host, elapsed in newly_offline_hosts:
-        _emit_tamper_event(
-            host,
-            f"Anti-Tamper: Agent heartbeat lost for {host} ({elapsed}s since last check-in). Monitoring may have been stopped or disconnected.",
-            f"heartbeat:{host}:offline",
-        )
-        realtime_hub.publish("agent_status_changed", {"host": host, "status": "offline"})
-
-    return agents
-
-
-@app.post("/api/agents/check-stale")
-def check_stale_agents(
-    user: AuthUserPublic = Depends(require_analyst_or_admin),
-) -> dict[str, Any]:
-    newly_offline_hosts: list[tuple[str, int]] = []
-    with database_connection() as connection:
-        before_flags = {
-            str(r["host"]): bool(r["alerted_offline"])
-            for r in connection.execute("SELECT host, alerted_offline FROM agent_heartbeats").fetchall()
-        }
-        agents = _evaluate_stale_heartbeats(connection)
-        for item in agents:
-            if item["overall_status"] == "offline" and not before_flags.get(item["host"], False):
-                newly_offline_hosts.append((item["host"], int(item["seconds_since_heartbeat"])))
-        record_audit_log(
-            connection,
-            actor=user.username,
-            action="Check Agent Anti-Tamper Heartbeats",
-            target="agents:fleet",
-            outcome="FLAGGED" if newly_offline_hosts else "SUCCESS",
-            details={"total_agents": len(agents), "newly_offline": len(newly_offline_hosts)},
-        )
-
-    for host, elapsed in newly_offline_hosts:
-        _emit_tamper_event(
-            host,
-            f"Anti-Tamper: Agent heartbeat lost for {host} ({elapsed}s since last check-in). Monitoring may have been stopped or disconnected.",
-            f"heartbeat:{host}:offline",
-        )
-        realtime_hub.publish("agent_status_changed", {"host": host, "status": "offline"})
-
-    return {
-        "checked_at": utc_now(),
-        "total_agents": len(agents),
-        "newly_offline_alerts": len(newly_offline_hosts),
-        "agents": agents,
-    }
-
-
-@app.post(
-    "/api/files/analyze-capture",
-    response_model=FileCaptureRecord,
-    status_code=201,
-    dependencies=[Depends(rate_limit_ingest), Depends(verify_ingest_credentials)],
-)
-def capture_and_analyze_file(payload: FileCaptureRequest) -> FileCaptureRecord:
-    analysis = analyze_captured_file(
-        file_name=payload.file_name,
-        file_path=payload.file_path,
-        size_bytes=payload.size_bytes,
-        sha256=payload.sha256,
-        magic_header=payload.magic_header,
-        entropy=payload.entropy,
-        content_preview=payload.content_preview,
-        quarantined=payload.quarantined,
-    )
-    capture_id = f"FILE-{uuid.uuid4().hex[:12].upper()}"
-    now_iso = utc_now()
-    event_id = f"TG-FILE-{uuid.uuid4().hex[:12].upper()}"
-    top_finding = analysis["findings"][0]
-    description = (
-        f"Restricted folder file capture ({analysis['verdict'].upper()}, risk {analysis['risk_score']}/100): "
-        f"{payload.file_name} ({analysis['detected_type']}, sha256:{payload.sha256[:16]}...) on {payload.host}. "
-        f"Path: {payload.file_path}. Finding: {top_finding}"
-    )
-
-    telemetry = normalize_security_event(
-        SecurityEvent(
-            event_id=event_id,
-            timestamp=datetime.now(timezone.utc),
-            host=payload.host,
-            source_tool="Wazuh",
-            event_type="file_capture_analysis",
-            severity=analysis["severity"],
-            description=description,
-            raw_reference=f"file:{payload.file_path}#sha256:{payload.sha256[:16]}",
-        )
-    )
-    stored_event, created_alert, _, incident_id = persist_telemetry(telemetry)
-    alert_id = created_alert.alert_id if created_alert is not None else None
-
-    with database_connection() as connection:
-        connection.execute(
-            """
-            INSERT INTO file_captures (
-                capture_id, host, file_name, file_path, extension, size_bytes,
-                sha256, magic_header, detected_type, entropy, risk_score, verdict,
-                findings_json, quarantined, quarantine_path, captured_by,
-                captured_at, event_id, alert_id
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                capture_id,
-                payload.host,
-                payload.file_name,
-                payload.file_path,
-                analysis["extension"],
-                payload.size_bytes,
-                payload.sha256,
-                payload.magic_header,
-                analysis["detected_type"],
-                round(float(payload.entropy), 3),
-                analysis["risk_score"],
-                analysis["verdict"],
-                json.dumps(analysis["findings"]),
-                int(bool(payload.quarantined)),
-                payload.quarantine_path,
-                payload.captured_by,
-                now_iso,
-                stored_event.event_id,
-                alert_id,
-            ),
-        )
-        record_audit_log(
-            connection,
-            actor="file-watcher",
-            action="Capture & Analyze Restricted File",
-            target=f"file:{payload.file_name}",
-            outcome="FLAGGED" if analysis["verdict"] != "clean" else "SUCCESS",
-            details={
-                "capture_id": capture_id,
-                "host": payload.host,
-                "verdict": analysis["verdict"],
-                "risk_score": analysis["risk_score"],
-                "quarantined": payload.quarantined,
-            },
-        )
-
-    realtime_hub.publish(
-        "file_captured",
-        {
-            "capture_id": capture_id,
-            "host": payload.host,
-            "file_name": payload.file_name,
-            "verdict": analysis["verdict"],
-            "risk_score": analysis["risk_score"],
-            "incident_id": incident_id,
-        },
-    )
-    return FileCaptureRecord(
-        capture_id=capture_id,
-        host=payload.host,
-        file_name=payload.file_name,
-        file_path=payload.file_path,
-        extension=analysis["extension"],
-        size_bytes=payload.size_bytes,
-        sha256=payload.sha256,
-        magic_header=payload.magic_header,
-        detected_type=analysis["detected_type"],
-        entropy=round(float(payload.entropy), 3),
-        risk_score=analysis["risk_score"],
-        verdict=analysis["verdict"],
-        findings=analysis["findings"],
-        quarantined=bool(payload.quarantined),
-        quarantine_path=payload.quarantine_path,
-        captured_by=payload.captured_by,
-        captured_at=now_iso,
-        event_id=stored_event.event_id,
-        alert_id=alert_id,
-    )
-
-
-@app.get(
-    "/api/files/captures",
-    response_model=list[FileCaptureRecord],
-    dependencies=[Depends(verify_optional_read_auth)],
-)
-def list_file_captures(
-    limit: int = Query(default=50, ge=1, le=200),
-) -> list[FileCaptureRecord]:
-    with database_connection() as connection:
-        rows = connection.execute(
-            """
-            SELECT capture_id, host, file_name, file_path, extension, size_bytes,
-                   sha256, magic_header, detected_type, entropy, risk_score, verdict,
-                   findings_json, quarantined, quarantine_path, captured_by,
-                   captured_at, event_id, alert_id
-            FROM file_captures
-            ORDER BY captured_at DESC, capture_id DESC
-            LIMIT ?
-            """,
-            (limit,),
-        ).fetchall()
-    return [
-        FileCaptureRecord(
-            capture_id=str(row["capture_id"]),
-            host=str(row["host"]),
-            file_name=str(row["file_name"]),
-            file_path=str(row["file_path"]),
-            extension=str(row["extension"]),
-            size_bytes=int(row["size_bytes"]),
-            sha256=str(row["sha256"]),
-            magic_header=row["magic_header"],
-            detected_type=str(row["detected_type"]),
-            entropy=float(row["entropy"]),
-            risk_score=int(row["risk_score"]),
-            verdict=row["verdict"],
-            findings=json.loads(row["findings_json"] or "[]"),
-            quarantined=bool(row["quarantined"]),
-            quarantine_path=row["quarantine_path"],
-            captured_by=row["captured_by"],
-            captured_at=str(row["captured_at"]),
-            event_id=row["event_id"],
-            alert_id=row["alert_id"],
-        )
-        for row in rows
-    ]
-
-
-@app.get("/api/stream", dependencies=[Depends(verify_optional_read_auth)])
-async def stream_live_events() -> StreamingResponse:
-    """Push real-time metadata events via Server-Sent Events (SSE) using Bearer auth headers."""
-    return StreamingResponse(
-        realtime_hub.stream(),
-        media_type="text/event-stream",
-        headers={
-            "Cache-Control": "no-cache, no-transform",
-            "Connection": "keep-alive",
-            "X-Accel-Buffering": "no",
-        },
-    )

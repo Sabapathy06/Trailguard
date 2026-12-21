@@ -47,9 +47,6 @@ export const AiInvestigationView: React.FC<AiInvestigationViewProps> = ({
   const [analyzing, setAnalyzing] = useState(false);
   const [rerunning, setRerunning] = useState(false);
   const isBackendConnected = systemStatus.connectionState === 'connected';
-  const isAuthError = Boolean(
-    apiError && /\b401\b|auth_required|invalid_token|unauthorized/i.test(apiError)
-  );
   const lastAlertsRef = useRef<AlertEvent[]>(alerts);
 
   useEffect(() => {
@@ -173,13 +170,19 @@ export const AiInvestigationView: React.FC<AiInvestigationViewProps> = ({
   // Loading state while alerts are fetched or initial analysis request is in-flight
   if (isLoading || (effectiveEventId && analyzing && !cachedDossier && !cachedError)) {
     return (
-      <div className="flex flex-col w-full px-4 sm:px-6 py-5 gap-5 max-w-[1720px] mx-auto">
+      <div className="flex flex-col w-full px-6 py-5 gap-5 max-w-[1720px] mx-auto">
         <div className="flex flex-col gap-1">
-          <h1 className="text-[28px] sm:text-[32px] leading-[36px] sm:leading-[40px] tracking-[-0.02em] font-semibold text-text-primary">
-            AI Investigation
+          <div className="flex items-center gap-2">
+            <span className="inline-block w-2 h-2 rounded-full bg-primary animate-pulse" />
+            <span className="font-mono text-[10px] font-semibold text-text-muted tracking-widest uppercase">
+              SECURITY OPERATIONS CENTER / THREAT INVESTIGATION
+            </span>
+          </div>
+          <h1 className="text-[32px] leading-[40px] tracking-[-0.02em] font-semibold text-text-primary">
+            AI Threat Investigation & Evidence Analysis
           </h1>
-          <p className="text-[13px] text-secondary">
-            Loading investigation details for {effectiveEventId || 'selected alert'}...
+          <p className="font-mono text-[12px] text-secondary">
+            Requesting investigation dossier for {effectiveEventId || 'selected alert'}...
           </p>
         </div>
 
@@ -197,17 +200,20 @@ export const AiInvestigationView: React.FC<AiInvestigationViewProps> = ({
     );
   }
 
-  // Empty state when no alerts exist
+  // Empty state when no alerts exist (e.g. live backend returned 0 alerts)
   if (!effectiveEventId) {
     return (
-      <div className="flex flex-col w-full px-4 sm:px-6 py-5 gap-5 max-w-[1720px] mx-auto">
+      <div className="flex flex-col w-full px-6 py-5 gap-5 max-w-[1720px] mx-auto">
         <div className="flex flex-col gap-1">
-          <h1 className="text-[28px] sm:text-[32px] leading-[36px] sm:leading-[40px] tracking-[-0.02em] font-semibold text-text-primary">
-            AI Investigation
+          <div className="flex items-center gap-2">
+            <span className="inline-block w-2 h-2 rounded-full bg-primary" />
+            <span className="font-mono text-[10px] font-semibold text-text-muted tracking-widest uppercase">
+              SECURITY OPERATIONS CENTER / THREAT INVESTIGATION
+            </span>
+          </div>
+          <h1 className="text-[32px] leading-[40px] tracking-[-0.02em] font-semibold text-text-primary">
+            AI Threat Investigation & Evidence Analysis
           </h1>
-          <p className="text-[14px] text-text-secondary">
-            Select an alert to review verified evidence, risk assessment, and recommended next steps.
-          </p>
         </div>
 
         <div className="rounded-xl bg-surface-card border border-border-subtle/70 p-10 text-center flex flex-col items-center gap-3">
@@ -227,16 +233,6 @@ export const AiInvestigationView: React.FC<AiInvestigationViewProps> = ({
                 : 'Select an alert from Security Alerts or refresh telemetry to open an investigation dossier.'}
           </p>
           <div className="flex flex-wrap items-center justify-center gap-2 mt-2">
-            {isAuthError && authSupported && onOpenAuth && (
-              <button
-                type="button"
-                onClick={onOpenAuth}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-primary text-on-primary font-mono text-[11px] font-semibold hover:bg-secondary transition-colors"
-              >
-                <span className="material-symbols-outlined text-[15px]">login</span>
-                <span>Sign In</span>
-              </button>
-            )}
             {onRetry && (
               <button
                 type="button"
@@ -353,26 +349,32 @@ export const AiInvestigationView: React.FC<AiInvestigationViewProps> = ({
   const displayedMlScore = hasRealMlScore ? baseDossier.anomalyScore! : null;
 
   return (
-    <div className="flex flex-col w-full px-4 sm:px-6 py-5 gap-5 max-w-[1720px] mx-auto">
-      {/* Header Block — Simplified without pill clutter */}
+    <div className="flex flex-col w-full px-6 py-5 gap-5 max-w-[1720px] mx-auto">
+      {/* Header Block */}
       <div className="flex flex-col gap-3 md:flex-row md:items-end md:justify-between">
         <div className="flex flex-col gap-1">
-          <h1 className="text-[28px] sm:text-[32px] leading-[36px] sm:leading-[40px] tracking-[-0.02em] font-semibold text-text-primary">
-            AI Investigation
+          <div className="flex items-center gap-2">
+            <span className="inline-block w-2 h-2 rounded-full bg-primary shadow-[0_0_8px_var(--tg-primary)]" />
+            <span className="font-mono text-[10px] font-semibold text-text-muted tracking-widest uppercase">
+              SECURITY OPERATIONS CENTER / THREAT DETAIL & INVESTIGATION
+            </span>
+          </div>
+          <h1 className="text-[32px] leading-[40px] tracking-[-0.02em] font-semibold text-text-primary">
+            AI Threat Investigation & Evidence Analysis
           </h1>
-          <p className="text-[14px] leading-[21px] text-text-secondary max-w-2xl">
-            Verified event evidence, risk assessment, possible attack progression, and uncertain
-            findings kept clearly separated.
+          <p className="text-[14px] leading-[20px] text-text-secondary">
+            Separated threat severity, ML-derived anomaly scoring, evidence attribution, and AI-assisted explanation.
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
+        {/* Telemetry Model Indicators + Active Dossier Selector */}
+        <div className="flex flex-wrap items-center gap-1.5">
           <div className="relative">
             <select
               aria-label="Select event dossier"
               value={effectiveEventId}
               onChange={(e) => onSelectEventId(e.target.value)}
-              className="appearance-none pl-3 pr-8 py-2 min-h-[38px] rounded-lg bg-surface-card border border-border-subtle font-mono text-[12px] text-primary font-semibold focus:outline-none cursor-pointer"
+              className="appearance-none pl-3 pr-8 py-1.5 rounded-full bg-surface-card border border-border-subtle font-mono text-[11px] text-primary font-semibold focus:outline-none cursor-pointer"
             >
               {caseOptions.map((id) => (
                 <option key={id} value={id}>
@@ -380,22 +382,80 @@ export const AiInvestigationView: React.FC<AiInvestigationViewProps> = ({
                 </option>
               ))}
             </select>
-            <span className="material-symbols-outlined pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-primary text-[16px]">
+            <span className="material-symbols-outlined pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-primary text-[15px]">
               expand_more
             </span>
           </div>
 
-          <button
-            type="button"
-            onClick={() => void handleRerunCorrelation()}
-            disabled={rerunning}
-            className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[38px] rounded-lg bg-surface-card border border-border-subtle text-text-primary hover:bg-surface-hover text-[12px] font-medium transition-colors disabled:opacity-60"
-          >
-            <span className={`material-symbols-outlined text-[16px] ${rerunning ? 'animate-spin' : ''}`}>
-              refresh
+          <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-full bg-surface-card text-text-secondary border border-border-subtle/50">
+            <span className="material-symbols-outlined text-[14px] text-primary">psychology</span>
+            <span className="font-mono text-[11px]">
+              MODEL:{' '}
+              <span className="text-text-primary">
+                {baseDossier.modelVersion ?? 'Unavailable'}
+              </span>
             </span>
-            <span>{rerunning ? 'Refreshing...' : 'Re-run analysis'}</span>
-          </button>
+          </div>
+
+          <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-full bg-surface-card text-text-secondary border border-border-subtle/50">
+            <span className="material-symbols-outlined text-[14px] text-secondary">insights</span>
+            <span className="font-mono text-[11px]">
+              {!baseDossier.isAiGenerated &&
+              baseDossier.analysisConfidence === null &&
+              baseDossier.dataOrigin === 'backend' &&
+              baseDossier.analysisState === 'completed' ? (
+                <>
+                  SYNTHESIS:{' '}
+                  <span className="text-secondary font-semibold">LOCAL HYBRID</span>
+                </>
+              ) : (
+                <>
+                  AI CONFIDENCE:{' '}
+                  <span className="text-secondary font-semibold tabular-nums">
+                    {baseDossier.analysisConfidence !== null
+                      ? `${baseDossier.analysisConfidence}%`
+                      : 'Unavailable'}
+                  </span>
+                </>
+              )}
+            </span>
+          </div>
+
+          <div
+            className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-full ${
+              baseDossier.dataOrigin === 'backend' &&
+              isBackendConnected &&
+              baseDossier.analysisState === 'completed'
+                ? 'bg-status-operational/10 text-status-operational'
+                : 'bg-severity-medium/10 text-severity-medium'
+            }`}
+          >
+            <span
+              className={`w-1.5 h-1.5 rounded-full ${
+                baseDossier.dataOrigin === 'backend' &&
+                isBackendConnected &&
+                baseDossier.analysisState === 'completed'
+                  ? 'bg-status-operational animate-pulse'
+                  : 'bg-severity-medium'
+              }`}
+            />
+            <span className="font-mono text-[11px] uppercase">
+              {baseDossier.dataOrigin === 'backend' && isBackendConnected
+                ? baseDossier.analysisState === 'completed'
+                  ? baseDossier.isAiGenerated
+                    ? 'POST /api/events/{id}/analyze: GEMINI LIVE'
+                    : baseDossier.providerStatus === 'fallback_unconfigured' ||
+                        baseDossier.providerStatus === 'unconfigured' ||
+                        Boolean(
+                          baseDossier.modelVersion &&
+                            !/severity-priority/i.test(baseDossier.modelVersion)
+                        )
+                      ? 'Event Analysis: HYBRID ML & RULES'
+                      : 'Event Analysis: RULE-BASED LIVE'
+                  : 'Backend Connected · Investigation Unavailable'
+                : 'Backend Disconnected · No Live Data'}
+            </span>
+          </div>
         </div>
       </div>
 
@@ -485,16 +545,6 @@ export const AiInvestigationView: React.FC<AiInvestigationViewProps> = ({
                 refresh
               </span>
               <span>{rerunning ? 'Retrying...' : 'Retry Analysis'}</span>
-            </button>
-          )}
-          {isAuthError && authSupported && onOpenAuth && (
-            <button
-              type="button"
-              onClick={onOpenAuth}
-              className="flex items-center gap-1 px-2.5 py-1.5 rounded bg-primary text-on-primary font-mono text-[11px] font-semibold hover:bg-secondary transition-colors"
-            >
-              <span className="material-symbols-outlined text-[14px]">login</span>
-              <span>Sign In</span>
             </button>
           )}
           {onRetry && (apiError || !isBackendConnected) && (
@@ -597,17 +647,16 @@ export const AiInvestigationView: React.FC<AiInvestigationViewProps> = ({
             </div>
 
             <div className="p-3.5 rounded-lg bg-surface-container-low flex flex-col gap-1">
-              <span className="text-[12px] font-semibold text-primary">
-                Investigation summary
+              <span className="font-mono text-[10px] font-semibold text-text-muted uppercase">
+                Event Type & Description
               </span>
-              <span className="text-[15px] font-semibold text-text-primary">{eventType}</span>
+              <span className="text-[14px] font-semibold text-text-primary">{eventType}</span>
               <p className="text-[13px] text-text-secondary leading-relaxed">{eventDescription}</p>
             </div>
 
-            {/* Threat Assessment (severity, confidence, status separated) */}
+            {/* Task 2: Strict Separation of Threat Severity, ML Anomaly Score, Model Version & Investigation Status */}
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3 p-3.5 rounded-lg bg-surface-container-low border border-border-subtle/50">
               <div className="flex flex-col gap-1.5">
-                <span className="text-[12px] font-semibold text-primary">Threat assessment</span>
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-mono text-[10px] font-semibold text-text-muted uppercase">
                     {baseDossier.mlScoreLabel ??
@@ -759,92 +808,6 @@ export const AiInvestigationView: React.FC<AiInvestigationViewProps> = ({
                 </div>
               )}
 
-              {/* Prompt-Injection Quarantine Guard */}
-              {baseDossier.promptInjectionDetected && (
-                <div className="p-3 rounded-lg bg-severity-critical/10 border border-severity-critical/40 flex items-start gap-2.5">
-                  <span className="material-symbols-outlined text-severity-critical text-[18px] shrink-0 mt-0.5">
-                    shield_with_heart
-                  </span>
-                  <div className="flex flex-col gap-0.5">
-                    <span className="font-mono text-[11px] font-semibold text-severity-critical uppercase">
-                      Prompt-Injection Text Quarantined
-                    </span>
-                    <span className="text-[12px] text-text-secondary">
-                      Untrusted log text contained embedded instructions (
-                      {(baseDossier.promptInjectionSignals ?? []).join(', ') || 'override_signal'}
-                      ). Directives were blocked and never allowed to alter severity or actions.
-                    </span>
-                  </div>
-                </div>
-              )}
-
-              {/* Uncertain Findings & Safety Flags */}
-              {baseDossier.uncertainFlags && baseDossier.uncertainFlags.length > 0 && (
-                <div className="flex flex-col gap-1.5">
-                  <span className="text-[12px] font-semibold text-severity-medium">
-                    Uncertain findings &amp; missing data
-                  </span>
-                  <div className="flex flex-wrap gap-1.5">
-                    {baseDossier.uncertainFlags.map((flag) => (
-                      <span
-                        key={flag}
-                        className="px-2 py-0.5 rounded bg-severity-medium/15 text-severity-medium font-mono text-[10px] font-semibold"
-                      >
-                        {flag.replace(/_/g, ' ')}
-                      </span>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {/* Verified Per-Statement Evidence Claims */}
-              {baseDossier.evidenceClaims && baseDossier.evidenceClaims.length > 0 && (
-                <div className="flex flex-col gap-1.5">
-                  <span className="font-mono text-[10px] font-semibold text-text-muted uppercase">
-                    Evidence-Cited Claims
-                  </span>
-                  <div className="flex flex-col gap-2">
-                    {baseDossier.evidenceClaims.map((claim, idx) => (
-                      <div
-                        key={idx}
-                        className="p-2.5 rounded-lg bg-surface-container-low border border-border-subtle/40 flex flex-col gap-1.5"
-                      >
-                        <div className="flex items-start justify-between gap-2">
-                          <span className="text-[12px] text-text-primary">{claim.statement}</span>
-                          <span
-                            className={`px-1.5 py-0.5 rounded font-mono text-[10px] font-semibold shrink-0 ${
-                              claim.verified
-                                ? 'bg-status-operational/15 text-status-operational'
-                                : 'bg-severity-high/15 text-severity-high'
-                            }`}
-                          >
-                            {claim.verified ? 'VERIFIED' : 'CHECK CITATION'}
-                          </span>
-                        </div>
-                        <div className="flex flex-wrap gap-1.5 font-mono text-[10px]">
-                          {claim.evidenceIds.map((eid) => (
-                            <span
-                              key={eid}
-                              className="px-1.5 py-0.5 rounded bg-surface-container text-secondary"
-                            >
-                              {eid}
-                            </span>
-                          ))}
-                          {claim.rejectedEvidenceIds.map((rid) => (
-                            <span
-                              key={rid}
-                              className="px-1.5 py-0.5 rounded bg-severity-critical/15 text-severity-critical line-through"
-                            >
-                              rejected: {rid}
-                            </span>
-                          ))}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-
               {/* Recommended Next Steps (rendered only when provided) */}
               <div className="flex flex-col gap-1.5">
                 <span className="font-mono text-[10px] font-semibold text-text-muted uppercase">
@@ -898,7 +861,7 @@ export const AiInvestigationView: React.FC<AiInvestigationViewProps> = ({
                   table_rows
                 </span>
                 <h2 className="text-[16px] font-semibold text-text-primary">
-                  Evidence records
+                  Normalized Event Evidence
                 </h2>
               </div>
               <div className="flex items-center gap-1.5">
@@ -980,7 +943,7 @@ export const AiInvestigationView: React.FC<AiInvestigationViewProps> = ({
               <div className="flex items-center gap-2">
                 <span className="material-symbols-outlined text-secondary text-[18px]">hub</span>
                 <h2 className="text-[16px] font-semibold text-text-primary">
-                  Possible attack progression
+                  Entity Correlation Context
                 </h2>
               </div>
               <span className="px-2.5 py-1 rounded-full bg-surface-container font-mono text-[11px] text-text-secondary">
@@ -1084,7 +1047,7 @@ export const AiInvestigationView: React.FC<AiInvestigationViewProps> = ({
             )}
           </div>
 
-          {/* MITRE ATT&CK Alignment Card (no unverified static version label) */}
+          {/* MITRE ATT&CK Alignment Card */}
           <div className="rounded-xl bg-surface-card border border-border-subtle/70 p-5 shadow-sm flex flex-col gap-3">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
@@ -1092,9 +1055,10 @@ export const AiInvestigationView: React.FC<AiInvestigationViewProps> = ({
                   grid_view
                 </span>
                 <h2 className="text-[16px] font-semibold text-text-primary">
-                  MITRE ATT&amp;CK mapping
+                  MITRE ATT&CK Alignment
                 </h2>
               </div>
+              <span className="font-mono text-[11px] text-text-muted">v14.1</span>
             </div>
 
             {baseDossier.mitrePhases.length > 0 ? (
@@ -1127,7 +1091,7 @@ export const AiInvestigationView: React.FC<AiInvestigationViewProps> = ({
               </div>
             ) : (
               <div className="p-3 rounded-lg bg-surface-container-low font-mono text-[11px] text-text-muted">
-                No MITRE ATTACK techniques mapped by backend for this event.
+                No MITRE ATT&CK techniques mapped by backend for this event.
               </div>
             )}
           </div>
@@ -1226,46 +1190,6 @@ export const AiInvestigationView: React.FC<AiInvestigationViewProps> = ({
         </div>
       </div>
 
-      {/* Expandable Technical Details */}
-      <details className="rounded-xl bg-surface-card border border-border-subtle/70">
-        <summary className="cursor-pointer px-5 py-3.5 text-[13px] font-medium text-text-secondary hover:text-text-primary select-none">
-          Technical details (model version, provider status, and references)
-        </summary>
-        <div className="px-5 pb-4 pt-1 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-[12px] border-t border-border-subtle/50">
-          <div>
-            <span className="text-text-muted block">Model version</span>
-            <span className="font-mono text-text-primary break-all">
-              {baseDossier.modelVersion ?? 'Unavailable'}
-            </span>
-          </div>
-          <div>
-            <span className="text-text-muted block">Analysis mode</span>
-            <span className="text-text-primary">
-              {baseDossier.isAiGenerated
-                ? 'AI-generated explanation (verify evidence)'
-                : baseDossier.analysisState === 'completed'
-                  ? 'Local hybrid rule synthesis'
-                  : 'Unavailable'}
-            </span>
-          </div>
-          <div>
-            <span className="text-text-muted block">Confidence / provider</span>
-            <span className="text-text-primary tabular-nums">
-              {baseDossier.analysisConfidence !== null
-                ? `${baseDossier.analysisConfidence}%`
-                : 'Not calibrated'}{' '}
-              · {baseDossier.providerStatus ?? 'n/a'}
-            </span>
-          </div>
-          <div>
-            <span className="text-text-muted block">Generated / tokens</span>
-            <span className="text-text-primary tabular-nums">
-              {baseDossier.generatedAgo}
-              {baseDossier.tokensUsed !== null ? ` · ${baseDossier.tokensUsed} tokens` : ''}
-            </span>
-          </div>
-        </div>
-      </details>
     </div>
   );
 };

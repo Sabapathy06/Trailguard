@@ -187,6 +187,8 @@ def verify_ingest_credentials(request: Request) -> None:
     provided = (
         request.headers.get("X-Ingest-Token")
         or request.headers.get("X-Wazuh-Token")
+        or request.headers.get("X-Suricata-Token")
+        or request.headers.get("X-Sysmon-Token")
         or ""
     ).strip()
     if not provided:
