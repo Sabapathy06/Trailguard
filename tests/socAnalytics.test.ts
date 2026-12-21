@@ -20,6 +20,14 @@ import {
 } from '../src/utils/socAnalytics';
 import { buildGlobalSearchResults } from '../src/components/TopHeader';
 import {
+  getOnboardingStorageKey,
+  getSeverityGuide,
+  ONBOARDING_STEPS,
+  partitionResponseQueue,
+  SEVERITY_GUIDES,
+} from '../src/utils/uxHelpers';
+import type { NavSection, ResponseQueueItem } from '../src/types/soc';
+import {
   addIncidentNoteApi,
   analyzeEvent,
   approveSoarActionApi,
@@ -2331,4 +2339,113 @@ test('Production Readiness (Mocked SSE): subscribeToLiveEvents handles connected
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });
+
+test('UX helpers: SEVERITY_GUIDES and getSeverityGuide return static Tailwind classes and plain-language summaries', () => {
+  const severities = ['critical', 'high', 'medium', 'low'] as const;
+  assert.equal(SEVERITY_GUIDES.length, 4);
+
+  for (const sev of severities) {
+    const guide = getSeverityGuide(sev);
+    assert.equal(guide.severity, sev);
+    assert.ok(guide.label.length > 0);
+    assert.ok(guide.actionSummary.length > 0);
+    assert.ok(guide.plainDescription.length > 10);
+    assert.equal(guide.toneClass, `text-severity-${sev}`);
+    assert.equal(guide.bgClass, `bg-severity-${sev}/10`);
+    assert.equal(guide.dotClass, `bg-severity-${sev}`);
+  }
+
+  // Fallback for unexpected severity returns medium guide
+  const fallback = getSeverityGuide('unknown' as 'medium');
+  assert.equal(fallback.severity, 'medium');
+});
+
+test('UX helpers: ONBOARDING_STEPS defines 7 sequential steps mapped to valid NavSection routes', () => {
+  const validRoutes = new Set<NavSection>([
+    'dashboard',
+    'threat-detection',
+    'incidents',
+    'ai-investigation',
+    'response-queue',
+    'log-management',
+    'performance',
+    'audit-trail',
+    'settings',
+  ]);
+
+  assert.equal(ONBOARDING_STEPS.length, 7);
+  ONBOARDING_STEPS.forEach((step, idx) => {
+    assert.equal(step.stepNumber, idx + 1);
+    assert.ok(step.title.length > 0);
+    assert.ok(step.description.length > 15);
+    assert.ok(step.tip.length > 5);
+    assert.ok(validRoutes.has(step.section), `Invalid route section: ${step.section}`);
+  });
+});
+
+test('UX helpers: partitionResponseQueue separates pending approval, high-impact Tier 2, and history accurately', () => {
+  const sampleQueue: ResponseQueueItem[] = [
+    {
+      id: 'RQ-1',
+      action: 'Block IP 203.0.113.9',
+      target: 'edge-gw-01',
+      risk: 'HIGH',
+      status: 'PENDING BACKEND SOAR',
+      sourceRef: 'EVT-101',
+      requestedBy: 'analyst@trailguard',
+      timestamp: '2026-01-15T15:00:00Z',
+    },
+    {
+      id: 'RQ-2',
+      action: 'Revoke temporary token',
+      target: 'user:deploy',
+      risk: 'MEDIUM',
+      status: 'PENDING BACKEND SOAR',
+      sourceRef: 'EVT-102',
+      requestedBy: 'analyst@trailguard',
+      timestamp: '2026-01-15T15:01:00Z',
+    },
+    {
+      id: 'RQ-3',
+      action: 'Isolate workstation',
+      target: 'ws-04',
+      risk: 'HIGH',
+      status: 'EXECUTED',
+      sourceRef: 'EVT-103',
+      requestedBy: 'admin@trailguard',
+      timestamp: '2026-01-15T14:55:00Z',
+    },
+    {
+      id: 'RQ-4',
+      action: 'Quarantine file',
+      target: 'app-02',
+      risk: 'LOW',
+      status: 'REJECTED',
+      sourceRef: 'EVT-104',
+      requestedBy: 'analyst@trailguard',
+      timestamp: '2026-01-15T14:50:00Z',
+    },
+  ];
+
+  const buckets = partitionResponseQueue(sampleQueue);
+  assert.deepEqual(
+    buckets.pendingApproval.map((i) => i.id),
+    ['RQ-1', 'RQ-2']
+  );
+  assert.deepEqual(
+    buckets.highImpactTier2.map((i) => i.id),
+    ['RQ-1']
+  );
+  assert.deepEqual(
+    buckets.actionHistory.map((i) => i.id),
+    ['RQ-3', 'RQ-4']
+  );
+});
+
+test('UX helpers: getOnboardingStorageKey scopes onboarding completion per user id', () => {
+  assert.equal(getOnboardingStorageKey('user-42'), 'trailguard-onboarding-done:user-42');
+  assert.equal(getOnboardingStorageKey(null), 'trailguard-onboarding-done:default');
+  assert.equal(getOnboardingStorageKey(undefined), 'trailguard-onboarding-done:default');
+});
+
 

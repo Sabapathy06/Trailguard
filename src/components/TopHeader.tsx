@@ -25,6 +25,7 @@ interface TopHeaderProps {
   onOpenMenu: () => void;
   onNavigate: (section: NavSection) => void;
   onOpenAuth?: () => void;
+  onOpenGuide?: () => void;
   onInspectAlert: (alertId: string) => void;
   onSelectIncident: (incidentId: string) => void;
   onSelectHost: (hostname: string) => void;
@@ -32,13 +33,13 @@ interface TopHeaderProps {
 
 const SECTION_TITLES: Record<NavSection, string> = {
   dashboard: 'Dashboard',
-  'threat-detection': 'Threat detection',
+  'threat-detection': 'Alerts',
   incidents: 'Incidents',
-  'ai-investigation': 'AI investigation',
-  'response-queue': 'Response queue',
-  'log-management': 'Log management',
+  'ai-investigation': 'AI Investigation',
+  'response-queue': 'Response Queue',
+  'log-management': 'Log Management',
   performance: 'Performance',
-  'audit-trail': 'Audit trail',
+  'audit-trail': 'Audit Trail',
   settings: 'Settings',
 };
 
@@ -154,6 +155,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
   onOpenMenu,
   onNavigate,
   onOpenAuth,
+  onOpenGuide,
   onInspectAlert,
   onSelectIncident,
   onSelectHost,
@@ -316,14 +318,14 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
             onKeyDown={handleSearchKeyDown}
             placeholder={
               headerViewport === 'mobile'
-                ? 'Search EVT-, INC-...'
+                ? 'Search alerts, hosts...'
                 : headerViewport === 'tablet'
-                  ? 'Search alerts (EVT-), incidents, hosts...'
-                  : 'Search alerts (EVT-), incidents (INC-), or hostnames...'
+                  ? 'Search alerts, incidents, hosts...'
+                  : 'Search alerts, incidents, or hosts...'
             }
             className={`w-full pl-9 ${
               query ? 'pr-9' : 'pr-3 xl:pr-14'
-            } py-2 rounded-lg bg-surface-card border border-border-subtle text-[12px] text-text-primary placeholder:text-text-muted focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary/40 transition-all`}
+            } py-2 rounded-lg bg-surface-card border border-border-subtle text-[13px] text-text-primary placeholder:text-text-muted focus:outline-none focus:border-primary transition-colors`}
           />
           {query ? (
             <button
@@ -499,6 +501,18 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
 
       {/* Right: Theme Switcher, Pipeline Status, Notifications, Profile */}
       <div ref={notifContainerRef} className="flex items-center gap-1.5 sm:gap-3 shrink-0 relative">
+        {onOpenGuide && (
+          <button
+            type="button"
+            onClick={onOpenGuide}
+            aria-label="Open getting started guide"
+            title="Getting started guide"
+            className="hidden sm:flex items-center justify-center p-2 rounded-lg text-text-secondary hover:text-text-primary hover:bg-surface-hover transition-colors shrink-0"
+          >
+            <span className="material-symbols-outlined text-[20px]">help</span>
+          </button>
+        )}
+
         <button
           type="button"
           onClick={onToggleTheme}
@@ -506,20 +520,20 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
           aria-label={
             theme === 'dark'
               ? 'Switch to high-contrast light mode'
-              : 'Switch to dark SOC mode'
+              : 'Switch to dark mode'
           }
           title={
             theme === 'dark'
-              ? 'Switch to high-contrast light mode'
-              : 'Switch to dark SOC mode'
+              ? 'Switch to light mode'
+              : 'Switch to dark mode'
           }
-          className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-surface-card border border-border-subtle text-text-secondary hover:text-text-primary hover:bg-surface-hover transition-colors whitespace-nowrap shrink-0"
+          className="flex items-center gap-1.5 px-2.5 py-2 rounded-lg bg-surface-card border border-border-subtle text-text-secondary hover:text-text-primary hover:bg-surface-hover transition-colors whitespace-nowrap shrink-0"
         >
-          <span className="material-symbols-outlined text-[17px] text-primary">
+          <span className="material-symbols-outlined text-[18px] text-primary">
             {theme === 'dark' ? 'light_mode' : 'dark_mode'}
           </span>
-          <span className="hidden xl:inline font-mono text-[11px] font-medium">
-            {theme === 'dark' ? 'Light mode' : 'Dark mode'}
+          <span className="hidden xl:inline text-[12px] font-medium">
+            {theme === 'dark' ? 'Light' : 'Dark'}
           </span>
         </button>
 
@@ -654,34 +668,21 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
           <button
             type="button"
             onClick={onOpenAuth}
-            aria-label={authSession ? `Signed in as ${authSession.user.username}` : 'Analyst Sign In'}
-            className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg border font-mono text-[11px] transition-colors whitespace-nowrap shrink-0 ${
+            aria-label={authSession ? `Signed in as ${authSession.user.username}` : 'Sign in'}
+            className={`flex items-center gap-1.5 px-2.5 py-2 rounded-lg border text-[12px] font-medium transition-colors whitespace-nowrap shrink-0 ${
               authSession
                 ? 'bg-status-operational/10 border-status-operational/30 text-status-operational'
-                : 'bg-surface-card border-border-subtle text-text-secondary hover:text-primary'
+                : 'bg-surface-card border-border-subtle text-text-primary hover:bg-surface-hover'
             }`}
           >
-            <span className="material-symbols-outlined text-[15px]">
+            <span className="material-symbols-outlined text-[17px]">
               {authSession ? 'verified_user' : 'login'}
             </span>
-            <span className="hidden xs:inline sm:inline">
-              {authSession ? `${authSession.user.username} (${authSession.user.role})` : 'Sign In'}
+            <span className="hidden sm:inline">
+              {authSession ? `${authSession.user.username} (${authSession.user.role})` : 'Sign in'}
             </span>
           </button>
         )}
-
-        <button
-          type="button"
-          onClick={() =>
-            onOpenAuth && authSupported
-              ? onOpenAuth()
-              : onNavigate('settings')
-          }
-          aria-label="Analyst Profile"
-          className="w-8 h-8 rounded-full bg-primary flex items-center justify-center hover:bg-primary-fixed transition-colors shrink-0"
-        >
-          <span className="material-symbols-outlined text-on-primary text-[18px]">person</span>
-        </button>
       </div>
     </header>
   );

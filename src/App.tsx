@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AuthModal } from './components/AuthModal';
+import { OnboardingTour } from './components/OnboardingTour';
 import { Sidebar } from './components/Sidebar';
 import { TopHeader } from './components/TopHeader';
 import {
@@ -56,6 +57,7 @@ import {
   deduplicateAlerts,
   formatDatabaseLabel,
 } from './utils/socAnalytics';
+import { loadOnboardingCompleted, saveOnboardingCompleted } from './utils/uxHelpers';
 import { DashboardView } from './views/DashboardView';
 import { AlertsView } from './views/AlertsView';
 import { IncidentsView } from './views/IncidentsView';
@@ -159,6 +161,10 @@ export default function App() {
   const [authSupported, setAuthSupported] = useState<boolean>(true);
   const [soarSupported, setSoarSupported] = useState<boolean>(false);
   const [authModalOpen, setAuthModalOpen] = useState<boolean>(false);
+  const [guideOpen, setGuideOpen] = useState<boolean>(false);
+  const [onboardingCompleted, setOnboardingCompleted] = useState<boolean>(() =>
+    loadOnboardingCompleted(getAuthSession()?.user.user_id)
+  );
   const [mlTraining, setMlTraining] = useState<boolean>(false);
   const [hasMoreAlerts, setHasMoreAlerts] = useState<boolean>(false);
   const [loadingOlderAlerts, setLoadingOlderAlerts] = useState<boolean>(false);
@@ -180,6 +186,16 @@ export default function App() {
   useEffect(() => {
     dashboardTimeRangeRef.current = dashboardTimeRange;
   }, [dashboardTimeRange]);
+
+  useEffect(() => {
+    setOnboardingCompleted(loadOnboardingCompleted(authSession?.user.user_id));
+  }, [authSession?.user.user_id]);
+
+  const handleDismissOnboarding = useCallback(() => {
+    saveOnboardingCompleted(true, authSession?.user.user_id);
+    setOnboardingCompleted(true);
+    setGuideOpen(false);
+  }, [authSession?.user.user_id]);
 
   useEffect(() => {
     alertsRef.current = alerts;
@@ -745,6 +761,8 @@ export default function App() {
     severity: Severity;
     tactic: string;
     description?: string;
+    linked_event_id?: string;
+    linked_alert_id?: string;
   }) => {
     if (systemStatus.connectionState !== 'connected') {
       pushToast('Connect the backend before creating a persistent incident.', 'warning');
@@ -764,6 +782,8 @@ export default function App() {
       host: payload.primaryHost,
       assignee: authSession?.user.display_name,
       tactics: [payload.tactic],
+      linked_event_id: payload.linked_event_id,
+      linked_alert_id: payload.linked_alert_id,
     });
     if (res.error || !res.data) {
       pushToast(res.error ?? 'Failed to create incident.', 'warning');
@@ -950,6 +970,7 @@ export default function App() {
         authSession={authSession}
         mobileOpen={mobileMenuOpen}
         onCloseMobile={() => setMobileMenuOpen(false)}
+        onOpenGuide={() => setGuideOpen(true)}
       />
 
       <div className="lg:pl-64">
@@ -977,6 +998,7 @@ export default function App() {
           onOpenMenu={() => setMobileMenuOpen(true)}
           onNavigate={setActiveSection}
           onOpenAuth={() => setAuthModalOpen(true)}
+          onOpenGuide={() => setGuideOpen(true)}
           onInspectAlert={(alertId) => {
             setSelectedInvestigationId(alertId);
             setActiveSection('ai-investigation');
@@ -989,7 +1011,7 @@ export default function App() {
             setAlertSeverityFilter('all');
             setAlertSearchQuery(hostname);
             setActiveSection('threat-detection');
-            pushToast(`Filtered threat stream by host: ${hostname}`, 'info');
+            pushToast(`Filtered alerts by host: ${hostname}`, 'info');
           }}
         />
 
@@ -1039,6 +1061,11 @@ export default function App() {
               }}
               capabilities={capabilities}
               lastSuccessfulSync={lastSuccessfulSync}
+              userName={authSession?.user.display_name ?? null}
+              userRole={authSession?.user.role ?? null}
+              onOpenGuide={() => setGuideOpen(true)}
+              onboardingCompleted={onboardingCompleted}
+              onDismissOnboarding={handleDismissOnboarding}
             />
           )}
 
@@ -1073,6 +1100,7 @@ export default function App() {
           {activeSection === 'incidents' && (
             <IncidentsView
               incidents={incidents}
+              alerts={alerts}
               selectedIncidentId={selectedIncidentId}
               systemStatus={systemStatus}
               dataOrigin={incidentsOrigin}
@@ -1337,13 +1365,31 @@ export default function App() {
         }}
       />
 
+      <OnboardingTour
+        open={guideOpen}
+        onClose={(markCompleted) => {
+          setGuideOpen(false);
+          if (markCompleted) {
+            handleDismissOnboarding();
+          }
+        }}
+        onNavigate={(section) => {
+          setActiveSection(section);
+          setGuideOpen(false);
+        }}
+      />
+
       {/* Global Toast Stack */}
       {toasts.length > 0 && (
-        <div className="fixed bottom-5 right-5 z-50 flex flex-col gap-2 max-w-sm">
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-5 right-5 z-50 flex flex-col gap-2 max-w-sm"
+        >
           {toasts.map((t) => (
             <div
               key={t.id}
-              className={`flex items-center gap-2 px-4 py-3 rounded-lg bg-surface-card border shadow-2xl font-mono text-[11px] text-text-primary ${
+              className={`flex items-center gap-2 px-4 py-3 rounded-lg bg-surface-card border shadow-2xl text-[12px] text-text-primary ${
                 t.tone === 'warning'
                   ? 'border-severity-high'
                   : t.tone === 'critical'

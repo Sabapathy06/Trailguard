@@ -11,6 +11,7 @@ import {
   TimeRangeFilter,
 } from '../types/soc';
 import { filterAlertsByTimeRange } from '../utils/socAnalytics';
+import { getSeverityGuide, SEVERITY_GUIDES } from '../utils/uxHelpers';
 import { CapabilityStatusPanel } from '../components/CapabilityStatusPanel';
 
 interface DashboardViewProps {
@@ -38,6 +39,11 @@ interface DashboardViewProps {
   onInspectAlert: (alertId: string) => void;
   capabilities?: CapabilityStatusItem[];
   lastSuccessfulSync?: string | null;
+  userName?: string | null;
+  userRole?: string | null;
+  onOpenGuide?: () => void;
+  onboardingCompleted?: boolean;
+  onDismissOnboarding?: () => void;
 }
 
 const TIME_RANGES: Array<{ id: TimeRangeFilter; label: string }> = [
@@ -71,6 +77,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onInspectAlert,
   capabilities = [],
   lastSuccessfulSync = null,
+  userName = null,
+  userRole = null,
+  onOpenGuide,
+  onboardingCompleted = true,
+  onDismissOnboarding,
 }) => {
   const effectiveAlertsOrigin = alertsOrigin ?? metrics.dataOrigin;
   const [refreshing, setRefreshing] = useState(false);
@@ -83,10 +94,77 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   );
 
   const openIncidents = incidents.filter((i) => i.status !== 'resolved');
+  const investigationsInProgress = useMemo(() => {
+    const activeIncidentInvestigations = incidents.filter(
+      (i) => i.status === 'investigating'
+    ).length;
+    const stagedAlerts = scopedAlerts.filter(
+      (a) =>
+        a.status === 'proposal_staged' ||
+        a.investigationStatus?.toLowerCase() === 'in_progress'
+    ).length;
+    return activeIncidentInvestigations + stagedAlerts;
+  }, [incidents, scopedAlerts]);
+
+  const priorityAlerts = useMemo(
+    () =>
+      scopedAlerts
+        .filter((a) => a.severity === 'critical' || a.severity === 'high')
+        .slice(0, 3),
+    [scopedAlerts]
+  );
+
   const isBackendConnected = systemStatus.connectionState === 'connected';
   const isAuthError = Boolean(
     apiError && /\b401\b|auth_required|invalid_token|unauthorized/i.test(apiError)
   );
+
+  const overallPosture = useMemo(() => {
+    if (!isBackendConnected) {
+      return {
+        label: 'Backend disconnected',
+        detail: 'Live security records are not available until the API reconnects.',
+        toneClass: 'text-severity-medium',
+        dotClass: 'bg-severity-medium',
+      };
+    }
+    if (metrics.critical_alerts > 0) {
+      return {
+        label: 'Immediate attention needed',
+        detail: `${metrics.critical_alerts} critical alert${metrics.critical_alerts === 1 ? '' : 's'} require${metrics.critical_alerts === 1 ? 's' : ''} review right now.`,
+        toneClass: 'text-severity-critical',
+        dotClass: 'bg-severity-critical',
+      };
+    }
+    if (metrics.high_alerts > 0 || openIncidents.length > 0) {
+      return {
+        label: 'Active review recommended',
+        detail: `${metrics.high_alerts} high-severity alert${metrics.high_alerts === 1 ? '' : 's'} and ${openIncidents.length} open incident${openIncidents.length === 1 ? '' : 's'}.`,
+        toneClass: 'text-severity-high',
+        dotClass: 'bg-severity-high',
+      };
+    }
+    return {
+      label: 'Normal monitoring',
+      detail: 'No critical or high alerts are active in the selected time window.',
+      toneClass: 'text-status-operational',
+      dotClass: 'bg-status-operational',
+    };
+  }, [isBackendConnected, metrics.critical_alerts, metrics.high_alerts, openIncidents.length]);
+
+  const formattedNow = useMemo(() => {
+    try {
+      return new Date().toLocaleString(undefined, {
+        weekday: 'short',
+        month: 'short',
+        day: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+    } catch {
+      return '';
+    }
+  }, [lastSuccessfulSync]);
 
   const pipelineStages = useMemo(() => {
     const ingestConnected = isBackendConnected && systemStatus.database === 'connected';
@@ -97,12 +175,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     return [
       {
         id: 'collect',
-        label: 'Collect',
-        status: ingestConnected ? 'OPERATIONAL' : isBackendConnected ? 'DEGRADED' : 'UNAVAILABLE',
+        label: 'Telemetry received',
+        status: ingestConnected ? 'Operational' : isBackendConnected ? 'Degraded' : 'Unavailable',
         icon: 'sensors',
         colorClass: ingestConnected
-          ? 'text-primary bg-surface-container-high shadow-[0_0_12px_rgba(70,239,207,0.3)]'
-          : 'text-severity-medium bg-surface-container',
+          ? 'text-primary bg-surface-container-high border border-primary/40'
+          : 'text-severity-medium bg-surface-container border border-border-subtle',
         statusClass: ingestConnected ? 'text-status-operational' : 'text-severity-medium',
         detail: ingestConnected
           ? `Connected to ${systemStatus.apiBaseUrl} collecting normalized SecurityEvent payloads.`
@@ -110,58 +188,66 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       },
       {
         id: 'normalize',
-        label: 'Normalize',
-        status: !isBackendConnected ? 'UNAVAILABLE' : alertsSynced ? 'OPERATIONAL' : 'DEGRADED',
+        label: 'Normalization',
+        status: !isBackendConnected ? 'Unavailable' : alertsSynced ? 'Operational' : 'Degraded',
         icon: 'database',
         colorClass: alertsSynced
-          ? 'text-primary bg-surface-container-high'
-          : 'text-text-muted bg-surface-container',
+          ? 'text-primary bg-surface-container-high border border-primary/30'
+          : 'text-text-muted bg-surface-container border border-border-subtle',
         statusClass: alertsSynced ? 'text-status-operational' : 'text-severity-medium',
         detail: isBackendConnected
-          ? `Validating ${metrics.totalEvents} scoped events against SecurityEvent schema (low/medium/high/critical).`
+          ? `Validating ${metrics.totalEvents} scoped events into consistent severity, host, and timestamp fields.`
           : 'Schema normalization requires an active FastAPI backend connection.',
       },
       {
         id: 'detect',
-        label: 'Detect',
-        status: !isBackendConnected ? 'UNAVAILABLE' : alertsSynced ? `${metrics.totalAlerts} ALERTS` : 'DEGRADED',
+        label: 'Detection',
+        status: !isBackendConnected
+          ? 'Unavailable'
+          : alertsSynced
+            ? `${metrics.totalAlerts} alert${metrics.totalAlerts === 1 ? '' : 's'}`
+            : 'Degraded',
         icon: 'fingerprint',
         colorClass: alertsSynced
-          ? 'text-primary bg-surface-container-high'
-          : 'text-text-muted bg-surface-container',
+          ? 'text-primary bg-surface-container-high border border-primary/30'
+          : 'text-text-muted bg-surface-container border border-border-subtle',
         statusClass: alertsSynced ? 'text-status-operational' : 'text-severity-medium',
         detail: isBackendConnected
-          ? `${metrics.severityCounts.critical} critical, ${metrics.severityCounts.high} high, ${metrics.severityCounts.medium} medium, ${metrics.severityCounts.low} low in ${timeRange}.`
+          ? `${metrics.severityCounts.critical} critical, ${metrics.severityCounts.high} high, ${metrics.severityCounts.medium} medium, and ${metrics.severityCounts.low} low in ${timeRange}.`
           : 'MITRE ATT&CK detection engine is unavailable while backend is disconnected.',
       },
       {
         id: 'correlate',
-        label: 'Correlate',
-        status: !isBackendConnected ? 'UNAVAILABLE' : incidentsSynced ? `${metrics.activeIncidents} ACTIVE` : 'DEGRADED',
+        label: 'Correlation',
+        status: !isBackendConnected
+          ? 'Unavailable'
+          : incidentsSynced
+            ? `${metrics.activeIncidents} open`
+            : 'Degraded',
         icon: 'hub',
         colorClass: incidentsSynced
-          ? 'text-secondary bg-surface-container-high'
-          : 'text-text-muted bg-surface-container',
+          ? 'text-secondary bg-surface-container-high border border-secondary/35'
+          : 'text-text-muted bg-surface-container border border-border-subtle',
         statusClass: incidentsSynced ? 'text-secondary' : 'text-severity-medium',
         detail: isBackendConnected
-          ? `Grouping related telemetry into ${metrics.activeIncidents} active and ${metrics.resolvedIncidents} resolved incident dossiers.`
+          ? `Grouping related telemetry into ${metrics.activeIncidents} active and ${metrics.resolvedIncidents} resolved incident cases.`
           : 'Incident correlation requires an active FastAPI backend connection.',
       },
       {
         id: 'investigate',
-        label: 'Investigate',
+        label: 'AI investigation',
         status: isBackendConnected
           ? aiTool?.status === 'connected'
             ? systemStatus.ai?.configured
-              ? 'HYBRID AI'
-              : 'LOCAL SYNTHESIS'
-            : 'UNAVAILABLE'
-          : 'UNAVAILABLE',
+              ? 'Hybrid AI'
+              : 'Rule-based'
+            : 'Unavailable'
+          : 'Unavailable',
         icon: 'auto_awesome',
         colorClass:
           isBackendConnected && aiTool?.status === 'connected'
-            ? 'text-primary bg-surface-container-high'
-            : 'text-text-secondary bg-surface-container',
+            ? 'text-primary bg-surface-container-high border border-primary/30'
+            : 'text-text-secondary bg-surface-container border border-border-subtle',
         statusClass:
           isBackendConnected && aiTool?.status === 'connected'
             ? systemStatus.ai?.configured
@@ -177,21 +263,21 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       },
       {
         id: 'respond',
-        label: 'Respond',
+        label: 'Handling',
         status: !isBackendConnected
-          ? 'UNAVAILABLE'
+          ? 'Unavailable'
           : soarCap?.state === 'operational'
-            ? 'SOAR READY'
+            ? 'Ready'
             : soarCap?.state === 'auth_required'
-              ? 'AUTH REQUIRED'
+              ? 'Sign-in needed'
               : soarCap?.state === 'degraded'
-                ? 'DEGRADED'
-                : 'UNAVAILABLE',
+                ? 'Degraded'
+                : 'Unavailable',
         icon: 'shield',
         colorClass:
           soarCap?.state === 'operational'
-            ? 'text-primary bg-surface-container-high'
-            : 'text-text-muted bg-surface-container',
+            ? 'text-primary bg-surface-container-high border border-primary/30'
+            : 'text-text-muted bg-surface-container border border-border-subtle',
         statusClass:
           soarCap?.state === 'operational'
             ? 'text-status-operational'
@@ -200,13 +286,21 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               : 'text-text-muted',
         detail:
           soarCap?.detail ??
-          'Tiered SOAR active response: Admin approval and rollback enforced server-side in /api/soar/*.',
+          'Tiered SOAR response: Admin approval and rollback enforced server-side in /api/soar/*.',
       },
     ];
-  }, [isBackendConnected, effectiveAlertsOrigin, alertsError, incidentsOrigin, systemStatus, metrics, timeRange, capabilities]);
+  }, [
+    isBackendConnected,
+    effectiveAlertsOrigin,
+    alertsError,
+    incidentsOrigin,
+    systemStatus,
+    metrics,
+    timeRange,
+    capabilities,
+  ]);
 
-  const activeStage =
-    pipelineStages.find((s) => s.id === selectedStageId) ?? pipelineStages[3];
+  const activeStage = pipelineStages.find((s) => s.id === selectedStageId) ?? pipelineStages[3];
 
   const series = metrics.timelineSeries;
   const safeHoveredIdx = Math.min(hoveredPointIdx, Math.max(0, series.length - 1));
@@ -229,39 +323,28 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     return `${linePath} L ${series[series.length - 1].x},175 L ${series[0].x},175 Z`;
   }, [linePath, series]);
 
-  const sevBreakdown = [
-    {
-      key: 'critical' as const,
-      label: 'Critical',
-      dotClass: 'bg-severity-critical',
-      count: metrics.critical_alerts ?? metrics.severityCounts.critical,
-    },
-    {
-      key: 'high' as const,
-      label: 'High',
-      dotClass: 'bg-severity-high',
-      count: metrics.high_alerts ?? metrics.severityCounts.high,
-    },
-    {
-      key: 'medium' as const,
-      label: 'Medium',
-      dotClass: 'bg-severity-medium',
-      count: metrics.medium_alerts ?? metrics.severityCounts.medium,
-    },
-    {
-      key: 'low' as const,
-      label: 'Low',
-      dotClass: 'bg-severity-low',
-      count: metrics.low_alerts ?? metrics.severityCounts.low,
-    },
-  ].map((meta) => {
-    const seg = metrics.donutSegments.find((d) => d.severity === meta.key);
-    return {
-      ...meta,
-      pct: seg?.pct ?? '0.0%',
-      dashOffset: seg?.dashOffset ?? 301.59,
-    };
-  });
+  const sevBreakdown = useMemo(
+    () =>
+      SEVERITY_GUIDES.map((guide) => {
+        const count =
+          guide.severity === 'critical'
+            ? metrics.critical_alerts ?? metrics.severityCounts.critical
+            : guide.severity === 'high'
+              ? metrics.high_alerts ?? metrics.severityCounts.high
+              : guide.severity === 'medium'
+                ? metrics.medium_alerts ?? metrics.severityCounts.medium
+                : metrics.low_alerts ?? metrics.severityCounts.low;
+        const seg = metrics.donutSegments.find((d) => d.severity === guide.severity);
+        return {
+          ...guide,
+          count,
+          pct: seg?.pct ?? '0.0%',
+          dashOffset: seg?.dashOffset ?? 301.59,
+          dotClass: guide.dotClass,
+        };
+      }),
+    [metrics]
+  );
 
   const handleRefresh = () => {
     if (isLoading || refreshing) return;
@@ -271,28 +354,49 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   };
 
   return (
-    <div className="p-6 flex flex-col gap-5 max-w-[1720px] mx-auto w-full">
-      {/* Top Header Area: Eyebrow, Title & Time/Refresh Controls */}
-      <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-3">
-        <div className="flex flex-col">
-          <div className="flex items-center gap-1.5">
-            <span className="w-1.5 h-1.5 rounded-full bg-primary shadow-[0_0_8px_#46efcf]" />
-            <span className="font-mono text-[10px] font-semibold text-text-muted uppercase tracking-[0.08em]">
-              SECURITY OPERATIONS CENTER <span className="text-text-muted">/</span> TELEMETRY OVERVIEW
+    <div className="px-4 sm:px-6 py-5 flex flex-col gap-5 max-w-[1720px] mx-auto w-full">
+      {/* Welcome & Overview Header */}
+      <div className="flex flex-col xl:flex-row xl:items-end justify-between gap-4">
+        <div className="flex flex-col gap-1">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px] text-text-muted">
+            <span className="font-medium text-text-secondary">
+              {userName ? `Welcome back, ${userName}` : 'Welcome to TrailGuard'}
             </span>
+            {userRole && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="capitalize">{userRole} view</span>
+              </>
+            )}
+            {formattedNow && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="tabular-nums">{formattedNow}</span>
+              </>
+            )}
           </div>
-          <h1 className="text-[32px] leading-[40px] tracking-[-0.02em] font-semibold text-text-primary">
+          <h1 className="text-[28px] sm:text-[32px] leading-[36px] sm:leading-[40px] tracking-[-0.02em] font-semibold text-text-primary">
             Security overview
           </h1>
-          <p className="text-[14px] leading-[20px] text-text-secondary">
-            {metrics.dataOrigin === 'backend'
-              ? 'Live FastAPI security posture calculated from normalized telemetry alerts and incident records.'
-              : 'Backend disconnected. No telemetry or incident data is currently displayed.'}
+          <p className="text-[14px] leading-[21px] text-text-secondary max-w-2xl">
+            Monitor incoming security events, review high-priority alerts first, and track active
+            investigations from one place.
           </p>
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-1 text-[12px]">
+            <span className="inline-flex items-center gap-1.5 font-medium">
+              <span className={`w-2 h-2 rounded-full ${overallPosture.dotClass}`} />
+              <span className={overallPosture.toneClass}>{overallPosture.label}</span>
+            </span>
+            <span className="text-text-secondary">{overallPosture.detail}</span>
+            {lastSuccessfulSync && (
+              <span className="text-text-muted tabular-nums">
+                Last sync: {systemStatus.lastChecked}
+              </span>
+            )}
+          </div>
         </div>
 
-        <div className="flex flex-wrap lg:flex-nowrap items-center gap-2 self-start lg:self-end shrink-0">
-          {/* Functional Dashboard Time Filter */}
+        <div className="flex flex-wrap items-center gap-2 self-start xl:self-end shrink-0">
           <div
             role="group"
             aria-label="Dashboard time range filter"
@@ -306,7 +410,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   type="button"
                   aria-pressed={active}
                   onClick={() => onChangeTimeRange(r.id)}
-                  className={`px-2.5 py-1 rounded-md font-mono text-[11px] font-semibold transition-colors ${
+                  className={`px-3 py-1.5 rounded-md text-[12px] font-medium transition-colors min-h-[34px] ${
                     active
                       ? 'bg-primary text-on-primary'
                       : 'text-text-secondary hover:text-text-primary'
@@ -318,37 +422,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             })}
           </div>
 
-          <div
-            className={`flex items-center gap-1.5 px-2.5 py-1 rounded-full shrink-0 whitespace-nowrap ${
-              metrics.dataOrigin === 'backend'
-                ? 'bg-status-operational/10'
-                : 'bg-severity-medium/10'
-            }`}
-          >
-            <span
-              className={`w-2 h-2 rounded-full ${
-                metrics.dataOrigin === 'backend'
-                  ? 'bg-status-operational animate-pulse'
-                  : 'bg-severity-medium'
-              }`}
-            />
-            <span
-              className={`font-mono text-[11px] font-medium ${
-                metrics.dataOrigin === 'backend'
-                  ? 'text-status-operational'
-                  : 'text-severity-medium'
-              }`}
-            >
-              {metrics.dataOrigin === 'backend' ? 'LIVE BACKEND' : 'NO LIVE DATA'}
-            </span>
-          </div>
-
           <button
             type="button"
             onClick={handleRefresh}
             disabled={isLoading || refreshing}
             aria-busy={isLoading || refreshing}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-surface-card border border-border-subtle hover:bg-surface-hover text-text-secondary hover:text-text-primary transition-all duration-150 shrink-0 whitespace-nowrap disabled:opacity-60 disabled:cursor-not-allowed"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] rounded-lg bg-surface-card border border-border-subtle hover:bg-surface-hover text-text-secondary hover:text-text-primary text-[12px] font-medium transition-colors shrink-0 disabled:opacity-60 disabled:cursor-not-allowed"
           >
             <span
               className={`material-symbols-outlined text-[16px] transition-transform duration-500 ${
@@ -357,227 +436,359 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             >
               sync
             </span>
-            <span className="font-mono text-[11px]">
-              {isLoading || refreshing ? 'Refreshing...' : 'Refresh'}
-            </span>
+            <span>{isLoading || refreshing ? 'Refreshing...' : 'Refresh'}</span>
           </button>
         </div>
       </div>
 
-      {/* Backend Connection & Provenance Notice */}
+      {/* Non-blocking First-Time Onboarding Card */}
+      {!onboardingCompleted && onOpenGuide && (
+        <div className="rounded-xl bg-surface-card border border-primary/30 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-3 min-w-0">
+            <div className="w-9 h-9 rounded-lg bg-primary/15 text-primary flex items-center justify-center shrink-0">
+              <span className="material-symbols-outlined text-[20px]">explore</span>
+            </div>
+            <div className="min-w-0">
+              <h2 className="text-[14px] font-semibold text-text-primary">
+                New to TrailGuard? Take a quick guided tour
+              </h2>
+              <p className="text-[13px] text-text-secondary leading-relaxed">
+                Learn how alerts, incidents, AI investigations, and approval-gated response actions
+                work together in 7 short steps. You can reopen this guide anytime from the Help button.
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={onOpenGuide}
+              className="px-3.5 py-2 rounded-lg bg-primary text-on-primary text-[13px] font-semibold hover:bg-secondary transition-colors whitespace-nowrap"
+            >
+              Start quick tour
+            </button>
+            {onDismissOnboarding && (
+              <button
+                type="button"
+                onClick={onDismissOnboarding}
+                className="px-3 py-2 rounded-lg bg-surface-container-low text-text-secondary hover:text-text-primary text-[13px] transition-colors whitespace-nowrap"
+              >
+                Dismiss
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Backend Connection & Error Notice */}
       {!bannerDismissed && (!isBackendConnected || apiError) && (
         <div
-          className={`relative overflow-hidden rounded-xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 border ${
+          role={isBackendConnected ? 'alert' : undefined}
+          className={`rounded-xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 border ${
             isBackendConnected
               ? 'bg-severity-high/10 border-severity-high/30'
               : 'bg-severity-medium/10 border-severity-medium/25'
           }`}
         >
-          <div className="flex items-center gap-2 min-w-0">
-            <div
-              className={`p-1 rounded flex items-center justify-center shrink-0 ${
-                isBackendConnected ? 'bg-severity-high/20' : 'bg-severity-medium/20'
+          <div className="flex items-start sm:items-center gap-2.5 min-w-0">
+            <span
+              className={`material-symbols-outlined text-[20px] shrink-0 ${
+                isBackendConnected ? 'text-severity-high' : 'text-severity-medium'
               }`}
             >
-              <span
-                className={`material-symbols-outlined text-[18px] ${
-                  isBackendConnected ? 'text-severity-high' : 'text-severity-medium'
-                }`}
-              >
-                {isBackendConnected ? 'warning' : 'cloud_off'}
-              </span>
-            </div>
-            <div className="flex flex-col min-w-0">
-              <span
-                className={`font-mono text-[11px] font-semibold truncate ${
-                  isBackendConnected ? 'text-severity-high' : 'text-severity-medium'
-                }`}
-              >
-                {isBackendConnected
-                  ? `Backend reachable with partial endpoint error (${apiError}). Failed sections show no records.`
-                  : `FastAPI backend disconnected (${apiError ?? 'VITE_API_BASE_URL unset'}). No live data is displayed.`}
-              </span>
-            </div>
+              {isBackendConnected ? 'warning' : 'cloud_off'}
+            </span>
+            <p className="text-[13px] text-text-primary min-w-0">
+              {isBackendConnected
+                ? `Connected to the backend, but one request failed (${apiError}). Missing sections show no records instead of sample data.`
+                : `Backend disconnected (${apiError ?? 'API URL not configured'}). No live alerts or incidents are shown.`}
+            </p>
           </div>
           <div className="flex items-center gap-2 shrink-0">
             {isAuthError && authSupported && onOpenAuth && (
               <button
                 type="button"
                 onClick={onOpenAuth}
-                className="px-3 py-1 rounded bg-primary text-on-primary font-mono text-[11px] font-semibold hover:bg-secondary transition-colors"
+                className="px-3 py-1.5 rounded-lg bg-primary text-on-primary text-[12px] font-semibold hover:bg-secondary transition-colors"
               >
-                Sign In
+                Sign in
               </button>
             )}
             <button
               type="button"
               onClick={onDismissBanner}
-              className="px-2.5 py-1 rounded bg-surface-card hover:bg-surface-hover text-text-secondary hover:text-text-primary font-mono text-[11px] transition-colors"
+              className="px-2.5 py-1.5 rounded-lg bg-surface-card hover:bg-surface-hover text-text-secondary hover:text-text-primary text-[12px] transition-colors"
             >
               Dismiss
             </button>
             <button
               type="button"
               onClick={onReconnectApi}
-              className="px-3 py-1 rounded bg-primary text-on-primary font-mono text-[11px] font-semibold hover:bg-secondary transition-colors"
+              className="px-3 py-1.5 rounded-lg bg-primary text-on-primary text-[12px] font-semibold hover:bg-secondary transition-colors"
             >
-              {isBackendConnected ? 'Retry Sync' : 'Check /health'}
+              {isBackendConnected ? 'Retry sync' : 'Check connection'}
             </button>
           </div>
         </div>
       )}
 
-      {/* Metric Cards Grid (4 Columns) — Calculated strictly from DashboardMetrics */}
+      {/* 6-Card Clickable Security Overview Grid */}
       {isLoading && alerts.length === 0 && incidents.length === 0 && metrics.total_alerts === 0 ? (
         <div
           aria-busy="true"
           aria-label="Loading dashboard metrics"
-          className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4"
+          className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3.5"
         >
-          {[0, 1, 2, 3].map((idx) => (
+          {[0, 1, 2, 3, 4, 5].map((idx) => (
             <div
               key={idx}
-              className="h-36 rounded-xl bg-surface-card border border-border-subtle/70 p-5 animate-pulse flex flex-col justify-between"
+              className="h-32 rounded-xl bg-surface-card border border-border-subtle/70 p-4 animate-pulse flex flex-col justify-between"
             >
-              <div className="h-3 w-24 rounded bg-surface-container-high" />
-              <div className="h-8 w-16 rounded bg-surface-container-high" />
-              <div className="h-3 w-36 rounded bg-surface-container" />
+              <div className="h-3 w-20 rounded bg-surface-container-high" />
+              <div className="h-8 w-14 rounded bg-surface-container-high" />
+              <div className="h-3 w-28 rounded bg-surface-container" />
             </div>
           ))}
         </div>
       ) : (
-        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-          {/* Metric 1: Total Alerts */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3.5">
+          {/* 1. Total Alerts */}
           <button
             type="button"
             onClick={() => onFilterAlertsBySeverity('all')}
-            className="group relative rounded-xl bg-surface-card border border-border-subtle/70 p-5 flex flex-col justify-between overflow-hidden hover:bg-surface-hover transition-all duration-200 text-left"
+            className="group rounded-xl bg-surface-card border border-border-subtle/70 p-4 flex flex-col justify-between gap-2 hover:bg-surface-hover hover:border-primary/40 transition-colors text-left"
           >
-            <div className="flex items-center justify-between mb-3 w-full">
-              <span className="text-[12px] text-text-secondary">
-                Total alerts ({timeRange})
-              </span>
-              <div className="w-8 h-8 rounded-lg bg-surface-container-low flex items-center justify-center text-secondary">
-                <span className="material-symbols-outlined text-[18px]">notifications</span>
-              </div>
-            </div>
-            <div className="flex items-baseline gap-2 mb-1">
-              <span className="text-[32px] leading-[40px] text-text-primary tracking-tight font-bold tabular-nums">
-                {metrics.total_alerts.toLocaleString()}
-              </span>
-              <span className="font-mono text-[11px] font-medium text-primary">
-                {metrics.dataOrigin === 'backend' ? 'Backend' : 'No Live Data'}
+            <div className="flex items-center justify-between gap-2 w-full">
+              <span className="text-[12px] font-medium text-text-secondary whitespace-nowrap">Total alerts</span>
+              <span className="material-symbols-outlined text-[18px] text-secondary shrink-0">
+                notifications
               </span>
             </div>
-            <div className="pt-2 flex items-center justify-between text-text-muted font-mono text-[11px] w-full">
-              <span>Total events ({metrics.total_events.toLocaleString()})</span>
-              <span className="text-text-secondary tabular-nums">{metrics.anomaliesScored} scored</span>
+            <div className="text-[28px] leading-[34px] font-bold text-text-primary tabular-nums">
+              {metrics.total_alerts.toLocaleString()}
+            </div>
+            <div className="text-[11px] text-text-muted flex items-center justify-between gap-1 whitespace-nowrap">
+              <span>Window: {timeRange}</span>
+              <span className="text-primary font-medium shrink-0">View &rarr;</span>
             </div>
           </button>
 
-          {/* Metric 2: Critical & High Threats */}
+          {/* 2. Critical Alerts */}
           <button
             type="button"
             onClick={() => onFilterAlertsBySeverity('critical')}
-            className="group relative rounded-xl bg-surface-card border border-border-subtle/70 p-5 flex flex-col justify-between overflow-hidden hover:bg-surface-hover transition-all duration-200 text-left"
+            className="group rounded-xl bg-surface-card border border-border-subtle/70 p-4 flex flex-col justify-between gap-2 hover:bg-surface-hover hover:border-severity-critical/50 transition-colors text-left"
           >
-            <div className="flex items-center justify-between mb-3 w-full">
-              <span className="text-[12px] text-text-secondary">
-                Critical alerts
-              </span>
-              <div className="w-8 h-8 rounded-lg bg-severity-critical/10 flex items-center justify-center text-severity-critical">
-                <span className="material-symbols-outlined text-[18px]">error_outline</span>
-              </div>
-            </div>
-            <div className="flex items-baseline gap-2 mb-1">
-              <span className="text-[32px] leading-[40px] text-text-primary tracking-tight font-bold tabular-nums">
-                {metrics.critical_alerts}
-              </span>
-              <span className="font-mono text-[11px] font-medium text-severity-high">
-                +{metrics.high_alerts} High
+            <div className="flex items-center justify-between gap-2 w-full">
+              <span className="text-[12px] font-medium text-text-secondary whitespace-nowrap">Critical alerts</span>
+              <span className="material-symbols-outlined text-[18px] text-severity-critical shrink-0">
+                error
               </span>
             </div>
-            <div className="pt-2 flex items-center justify-between gap-2 text-text-muted font-mono text-[11px] w-full">
-              <span className="truncate tabular-nums">
-                {metrics.medium_alerts} Med · {metrics.low_alerts} Low
-              </span>
-              <span className="text-severity-critical whitespace-nowrap shrink-0">View Critical &rarr;</span>
+            <div className="text-[28px] leading-[34px] font-bold text-severity-critical tabular-nums">
+              {metrics.critical_alerts.toLocaleString()}
+            </div>
+            <div className="text-[11px] text-text-muted flex items-center justify-between gap-1 whitespace-nowrap">
+              <span>Urgent</span>
+              <span className="text-severity-critical font-medium shrink-0">Review &rarr;</span>
             </div>
           </button>
 
-          {/* Metric 3: Active Incidents */}
+          {/* 3. High Alerts */}
           <button
             type="button"
-            onClick={() => onNavigate('incidents')}
-            className="group relative rounded-xl bg-surface-card border border-border-subtle/70 p-5 flex flex-col justify-between overflow-hidden hover:bg-surface-hover transition-all duration-200 text-left"
+            onClick={() => onFilterAlertsBySeverity('high')}
+            className="group rounded-xl bg-surface-card border border-border-subtle/70 p-4 flex flex-col justify-between gap-2 hover:bg-surface-hover hover:border-severity-high/50 transition-colors text-left"
           >
-            <div className="flex items-center justify-between mb-3 w-full">
-              <span className="text-[12px] text-text-secondary">Active incidents</span>
-              <div className="w-8 h-8 rounded-lg bg-severity-high/10 flex items-center justify-center text-severity-high">
-                <span className="material-symbols-outlined text-[18px]">emergency</span>
-              </div>
-            </div>
-            <div className="flex items-baseline gap-2 mb-1">
-              <span className="text-[32px] leading-[40px] text-text-primary tracking-tight font-bold tabular-nums">
-                {metrics.activeIncidents}
-              </span>
-              <span className="font-mono text-[11px] font-medium text-severity-high">
-                Open / Triage
+            <div className="flex items-center justify-between gap-2 w-full">
+              <span className="text-[12px] font-medium text-text-secondary whitespace-nowrap">High alerts</span>
+              <span className="material-symbols-outlined text-[18px] text-severity-high shrink-0">
+                warning
               </span>
             </div>
-            <div className="pt-2 flex items-center justify-between text-text-muted font-mono text-[11px] w-full">
-              <span>Mean time to triage</span>
-              <span className="text-text-secondary tabular-nums">{metrics.meanTimeToTriage}</span>
+            <div className="text-[28px] leading-[34px] font-bold text-severity-high tabular-nums">
+              {metrics.high_alerts.toLocaleString()}
+            </div>
+            <div className="text-[11px] text-text-muted flex items-center justify-between gap-1 whitespace-nowrap">
+              <span>Priority</span>
+              <span className="text-severity-high font-medium shrink-0">Filter &rarr;</span>
             </div>
           </button>
 
-          {/* Metric 4: Resolved Incidents */}
+          {/* 4. Open Incidents */}
           <button
             type="button"
             onClick={() => onNavigate('incidents')}
-            className="group relative rounded-xl bg-surface-card border border-border-subtle/70 p-5 flex flex-col justify-between overflow-hidden hover:bg-surface-hover transition-all duration-200 text-left"
+            className="group rounded-xl bg-surface-card border border-border-subtle/70 p-4 flex flex-col justify-between gap-2 hover:bg-surface-hover hover:border-primary/40 transition-colors text-left"
           >
-            <div className="flex items-center justify-between mb-3 w-full">
-              <span className="text-[12px] text-text-secondary">Resolved incidents</span>
-              <div className="w-8 h-8 rounded-lg bg-severity-low/10 flex items-center justify-center text-severity-low">
-                <span className="material-symbols-outlined text-[18px]">verified_user</span>
-              </div>
-            </div>
-            <div className="flex items-baseline gap-2 mb-1">
-              <span className="text-[32px] leading-[40px] text-text-primary tracking-tight font-bold tabular-nums">
-                {metrics.resolvedIncidents}
-              </span>
-              <span className="font-mono text-[11px] font-medium text-severity-low">
-                {metrics.suppressionRatePct}% suppressed
+            <div className="flex items-center justify-between gap-2 w-full">
+              <span className="text-[12px] font-medium text-text-secondary whitespace-nowrap">Open incidents</span>
+              <span className="material-symbols-outlined text-[18px] text-severity-high shrink-0">
+                emergency
               </span>
             </div>
-            <div className="pt-2 flex items-center justify-between text-text-muted font-mono text-[11px] w-full">
-              <span>False-positive noise</span>
-              <span className="text-text-secondary tabular-nums">{metrics.suppressedCount} events</span>
+            <div className="text-[28px] leading-[34px] font-bold text-text-primary tabular-nums">
+              {metrics.activeIncidents.toLocaleString()}
+            </div>
+            <div className="text-[11px] text-text-muted flex items-center justify-between gap-1 whitespace-nowrap">
+              <span>{metrics.resolvedIncidents} resolved</span>
+              <span className="text-primary font-medium shrink-0">Cases &rarr;</span>
+            </div>
+          </button>
+
+          {/* 5. Investigations in Progress */}
+          <button
+            type="button"
+            onClick={() => onNavigate('ai-investigation')}
+            className="group rounded-xl bg-surface-card border border-border-subtle/70 p-4 flex flex-col justify-between gap-2 hover:bg-surface-hover hover:border-primary/40 transition-colors text-left"
+          >
+            <div className="flex items-center justify-between gap-2 w-full">
+              <span className="text-[12px] font-medium text-text-secondary whitespace-nowrap">
+                Investigations
+              </span>
+              <span className="material-symbols-outlined text-[18px] text-primary shrink-0">
+                psychology
+              </span>
+            </div>
+            <div className="text-[28px] leading-[34px] font-bold text-text-primary tabular-nums">
+              {investigationsInProgress.toLocaleString()}
+            </div>
+            <div className="text-[11px] text-text-muted flex items-center justify-between gap-1 whitespace-nowrap">
+              <span>Active</span>
+              <span className="text-primary font-medium shrink-0">Open &rarr;</span>
+            </div>
+          </button>
+
+          {/* 6. Events Received */}
+          <button
+            type="button"
+            onClick={() => onNavigate('log-management')}
+            className="group rounded-xl bg-surface-card border border-border-subtle/70 p-4 flex flex-col justify-between gap-2 hover:bg-surface-hover hover:border-primary/40 transition-colors text-left"
+          >
+            <div className="flex items-center justify-between gap-2 w-full">
+              <span className="text-[12px] font-medium text-text-secondary whitespace-nowrap">Events received</span>
+              <span className="material-symbols-outlined text-[18px] text-secondary shrink-0">
+                receipt_long
+              </span>
+            </div>
+            <div className="text-[28px] leading-[34px] font-bold text-text-primary tabular-nums">
+              {metrics.total_events.toLocaleString()}
+            </div>
+            <div className="text-[11px] text-text-muted flex items-center justify-between gap-1 whitespace-nowrap">
+              <span>{metrics.anomaliesScored} scored</span>
+              <span className="text-primary font-medium shrink-0">Logs &rarr;</span>
             </div>
           </button>
         </div>
       )}
 
+      {/* Plain-Language Threat Priority Guide + Priority Queue */}
+      <div className="rounded-xl bg-surface-card border border-border-subtle/70 p-5 flex flex-col gap-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div>
+            <h2 className="text-[16px] leading-[24px] font-semibold text-text-primary">
+              Threat priority guide
+            </h2>
+            <p className="text-[13px] text-text-secondary">
+              Use severity levels to decide what to check first. Click any level to filter alerts.
+            </p>
+          </div>
+          <span className="text-[12px] text-text-muted tabular-nums">
+            {metrics.dataOrigin === 'backend' ? 'Live backend counts' : 'No live data connected'}
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
+          {sevBreakdown.map((item) => (
+            <button
+              key={item.severity}
+              type="button"
+              onClick={() => onFilterAlertsBySeverity(item.severity)}
+              className="rounded-lg bg-surface-container-low hover:bg-surface-hover p-3.5 flex flex-col gap-1.5 text-left transition-colors"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className={`inline-flex items-center gap-1.5 text-[13px] font-semibold ${item.toneClass}`}>
+                  <span className={`w-2 h-2 rounded-full ${item.dotClass}`} />
+                  {item.label}
+                </span>
+                <span className="font-mono text-[14px] font-bold text-text-primary tabular-nums">
+                  {item.count.toLocaleString()}
+                </span>
+              </div>
+              <span className="text-[12px] font-medium text-text-primary">{item.actionSummary}</span>
+              <span className="text-[12px] text-text-secondary leading-snug">
+                {item.plainDescription}
+              </span>
+            </button>
+          ))}
+        </div>
+
+        {priorityAlerts.length > 0 && (
+          <div className="pt-2 border-t border-border-subtle/60 flex flex-col gap-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[13px] font-semibold text-text-primary">
+                Highest-priority alerts right now
+              </span>
+              <button
+                type="button"
+                onClick={() => onFilterAlertsBySeverity('critical')}
+                className="text-[12px] text-primary hover:underline font-medium"
+              >
+                Review priority alerts &rarr;
+              </button>
+            </div>
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-2.5">
+              {priorityAlerts.map((alert) => {
+                const guide = getSeverityGuide(alert.severity);
+                return (
+                  <button
+                    key={alert.event_id}
+                    type="button"
+                    onClick={() => onInspectAlert(alert.event_id)}
+                    className="p-3 rounded-lg bg-surface-container-low hover:bg-surface-hover text-left flex flex-col gap-1 transition-colors"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className={`text-[12px] font-semibold ${guide.toneClass}`}>
+                        {guide.label} · {guide.actionSummary}
+                      </span>
+                      <span className="text-[11px] text-text-muted tabular-nums shrink-0">
+                        {alert.relativeTime}
+                      </span>
+                    </div>
+                    <span className="text-[13px] font-semibold text-text-primary truncate">
+                      {alert.event_type}
+                    </span>
+                    <span className="text-[12px] text-text-secondary line-clamp-2">
+                      Why prioritized: {alert.description}
+                    </span>
+                    <span className="text-[11px] text-text-muted truncate">
+                      Host: {alert.hasHost === false ? 'Not provided' : alert.host}
+                      {alert.hasAnomalyScore !== false ? ` · Score ${alert.anomalyScore}/100` : ''}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+      </div>
+
       {/* Main Analytics Grid: Timeline Chart & Severity Distribution */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-        {/* Alert Activity Stream Area Chart (7 Cols) */}
+        {/* Alert Activity Chart */}
         <div className="lg:col-span-7 rounded-xl bg-surface-card border border-border-subtle/70 p-5 flex flex-col justify-between">
-          <div className="flex items-center justify-between mb-3 gap-2">
-            <div className="flex flex-col">
-              <h2 className="text-[16px] leading-[24px] font-semibold text-text-primary tracking-tight">
-                Alert activity
+          <div className="flex flex-wrap items-center justify-between mb-3 gap-2">
+            <div>
+              <h2 className="text-[16px] leading-[24px] font-semibold text-text-primary">
+                Alert activity over time
               </h2>
-              <span className="font-mono text-[10px] font-semibold tracking-[0.08em] text-text-muted uppercase">
-                EVENT BUCKETS · WINDOW {timeRange.toUpperCase()} (
-                {metrics.dataOrigin === 'backend' ? 'LIVE' : 'NO LIVE DATA'})
-              </span>
+              <p className="text-[12px] text-text-muted">
+                Event volume across the last {timeRange} (
+                {metrics.dataOrigin === 'backend' ? 'live backend data' : 'no live data'})
+              </p>
             </div>
-            <div className="flex items-center gap-2">
-              <span className="hidden sm:inline-block font-mono text-[11px] text-text-secondary bg-surface-container-low px-2.5 py-1 rounded tabular-nums">
-                {hoveredPoint.label}: <strong className="text-primary">{hoveredPoint.rate}</strong>
-              </span>
-            </div>
+            <span className="font-mono text-[12px] text-text-secondary bg-surface-container-low px-2.5 py-1 rounded tabular-nums">
+              {hoveredPoint.label}: <strong className="text-primary">{hoveredPoint.rate}</strong>
+            </span>
           </div>
 
           {isLoading ? (
@@ -602,16 +813,21 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               <span className="material-symbols-outlined text-[28px] text-text-muted">
                 timeline
               </span>
-              <p className="text-[13px] font-medium text-text-primary">
+              <p className="text-[14px] font-medium text-text-primary">
                 {metrics.dataOrigin === 'backend'
-                  ? `No alerts reported by backend in the ${timeRange} window`
-                  : `No alerts recorded in the ${timeRange} window`}
+                  ? `No alerts reported in the ${timeRange} window`
+                  : `No live alert activity available for ${timeRange}`}
+              </p>
+              <p className="text-[12px] text-text-secondary max-w-sm">
+                {metrics.dataOrigin === 'backend'
+                  ? 'Try expanding the time window or refreshing to check for newly ingested events.'
+                  : 'Connect the backend API to view real alert volume trends.'}
               </p>
               {timeRange !== '7d' ? (
                 <button
                   type="button"
                   onClick={() => onChangeTimeRange('7d')}
-                  className="font-mono text-[11px] text-primary hover:underline"
+                  className="text-[12px] font-medium text-primary hover:underline mt-1"
                 >
                   Expand to 7d window
                 </button>
@@ -619,9 +835,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 <button
                   type="button"
                   onClick={handleRefresh}
-                  className="font-mono text-[11px] text-primary hover:underline"
+                  className="text-[12px] font-medium text-primary hover:underline mt-1"
                 >
-                  Refresh telemetry
+                  Refresh data
                 </button>
               )}
             </div>
@@ -637,8 +853,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 >
                   <defs>
                     <linearGradient id="streamGradient" x1="0" x2="0" y1="0" y2="1">
-                      <stop offset="0%" stopColor="var(--tg-primary)" stopOpacity="0.28" />
-                      <stop offset="65%" stopColor="var(--tg-primary)" stopOpacity="0.08" />
+                      <stop offset="0%" stopColor="var(--tg-primary)" stopOpacity="0.24" />
+                      <stop offset="70%" stopColor="var(--tg-primary)" stopOpacity="0.06" />
                       <stop offset="100%" stopColor="var(--tg-primary)" stopOpacity="0" />
                     </linearGradient>
                   </defs>
@@ -678,27 +894,26 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     strokeWidth="2.5"
                   />
                   {series.map((pt, idx) => (
-                    <g key={pt.label}>
-                      <circle
-                        cx={pt.x}
-                        cy={pt.y}
-                        r={safeHoveredIdx === idx ? 6 : 4}
-                        fill="var(--tg-surface-card)"
-                        stroke={pt.isSpike ? 'var(--tg-severity-critical)' : 'var(--tg-primary)'}
-                        strokeWidth={safeHoveredIdx === idx ? 3 : 2}
-                        className="cursor-pointer transition-all focus:outline-none"
-                        tabIndex={0}
-                        aria-label={`${pt.label}: ${pt.rate}`}
-                        onMouseEnter={() => setHoveredPointIdx(idx)}
-                        onFocus={() => setHoveredPointIdx(idx)}
-                        onClick={() => setHoveredPointIdx(idx)}
-                      />
-                    </g>
+                    <circle
+                      key={pt.label}
+                      cx={pt.x}
+                      cy={pt.y}
+                      r={safeHoveredIdx === idx ? 6 : 4}
+                      fill="var(--tg-surface-card)"
+                      stroke={pt.isSpike ? 'var(--tg-severity-critical)' : 'var(--tg-primary)'}
+                      strokeWidth={safeHoveredIdx === idx ? 3 : 2}
+                      className="cursor-pointer transition-all"
+                      tabIndex={0}
+                      aria-label={`${pt.label}: ${pt.rate}`}
+                      onMouseEnter={() => setHoveredPointIdx(idx)}
+                      onFocus={() => setHoveredPointIdx(idx)}
+                      onClick={() => setHoveredPointIdx(idx)}
+                    />
                   ))}
                 </svg>
               </div>
 
-              <div className="flex justify-between items-center text-text-muted font-mono text-[11px] pt-1 px-1">
+              <div className="flex justify-between items-center text-text-muted text-[11px] pt-1 px-1">
                 {series.map((pt, idx) => (
                   <button
                     key={pt.label}
@@ -716,20 +931,17 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           )}
         </div>
 
-        {/* Severity Distribution Donut & Breakdown (5 Cols) */}
+        {/* Severity Distribution Donut */}
         <div className="lg:col-span-5 rounded-xl bg-surface-card border border-border-subtle/70 p-5 flex flex-col justify-between">
           <div className="flex items-center justify-between mb-3">
-            <div className="flex flex-col">
-              <h2 className="text-[16px] leading-[24px] font-semibold text-text-primary tracking-tight">
-                Severity distribution
+            <div>
+              <h2 className="text-[16px] leading-[24px] font-semibold text-text-primary">
+                Severity breakdown
               </h2>
-              <span className="font-mono text-[10px] font-semibold tracking-[0.08em] text-text-muted uppercase">
-                ACTIVE POOL ({metrics.totalAlerts} EVENTS)
-              </span>
+              <p className="text-[12px] text-text-muted">
+                Share of alerts across severity levels ({timeRange})
+              </p>
             </div>
-            <span className="font-mono text-[11px] text-text-secondary bg-surface-container-low px-2 py-0.5 rounded uppercase">
-              {timeRange}
-            </span>
           </div>
 
           {isLoading ? (
@@ -750,7 +962,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           ) : (
             <div className="grid grid-cols-1 sm:grid-cols-12 items-center gap-3 my-auto">
               <div className="sm:col-span-5 flex items-center justify-center relative">
-                <svg className="w-36 h-36 transform -rotate-90" viewBox="0 0 120 120">
+                <svg className="w-36 h-36 transform -rotate-90" viewBox="0 0 120 120" role="img" aria-label="Severity distribution chart">
                   <circle
                     cx="60"
                     cy="60"
@@ -763,12 +975,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     sevBreakdown.map((seg) =>
                       seg.count > 0 ? (
                         <circle
-                          key={seg.key}
+                          key={seg.severity}
                           cx="60"
                           cy="60"
                           fill="none"
                           r="48"
-                          stroke={`var(--tg-severity-${seg.key})`}
+                          stroke={`var(--tg-severity-${seg.severity})`}
                           strokeDasharray="301.59"
                           strokeDashoffset={seg.dashOffset}
                           strokeLinecap="butt"
@@ -781,29 +993,27 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   <span className="text-[20px] leading-[28px] font-bold text-text-primary tabular-nums">
                     {metrics.total_alerts.toLocaleString()}
                   </span>
-                  <span className="font-mono text-[10px] font-semibold tracking-[0.08em] text-text-muted uppercase">
-                    alerts
-                  </span>
+                  <span className="text-[11px] text-text-muted">alerts</span>
                 </div>
               </div>
 
               <div className="sm:col-span-7 flex flex-col gap-2 pl-0 sm:pl-2">
                 {sevBreakdown.map((row) => (
                   <button
-                    key={row.key}
+                    key={row.severity}
                     type="button"
-                    onClick={() => onFilterAlertsBySeverity(row.key)}
-                    className="flex items-center justify-between p-1.5 px-2.5 rounded bg-surface-container-low hover:bg-surface-hover transition-colors text-left"
+                    onClick={() => onFilterAlertsBySeverity(row.severity)}
+                    className="flex items-center justify-between p-2 px-3 rounded-lg bg-surface-container-low hover:bg-surface-hover transition-colors text-left"
                   >
                     <div className="flex items-center gap-2">
                       <span className={`w-2.5 h-2.5 rounded-full ${row.dotClass}`} />
-                      <span className="text-[12px] text-text-secondary">{row.label}</span>
+                      <span className="text-[13px] text-text-primary">{row.label}</span>
                     </div>
                     <div className="flex items-center gap-2 tabular-nums">
-                      <span className="font-mono text-[11px] text-text-primary font-bold">
+                      <span className="font-mono text-[12px] text-text-primary font-bold">
                         {row.count.toLocaleString()}
                       </span>
-                      <span className="font-mono text-[11px] text-text-muted">{row.pct}</span>
+                      <span className="font-mono text-[12px] text-text-muted">{row.pct}</span>
                     </div>
                   </button>
                 ))}
@@ -811,37 +1021,34 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </div>
           )}
 
-          <div className="pt-3 flex items-center justify-between text-text-muted font-mono text-[11px]">
+          <div className="pt-3 flex items-center justify-between text-text-muted text-[12px]">
             <span>Updated {metrics.lastUpdated}</span>
-            <span className="text-primary">
-              {metrics.dataOrigin === 'backend' ? 'FastAPI Aggregated' : 'Client Computed'}
+            <span className="text-text-secondary">
+              {metrics.dataOrigin === 'backend' ? 'Backend aggregated' : 'No live data'}
             </span>
           </div>
         </div>
       </div>
 
-      {/* Operational Panels: Active Incidents & Recent Signal Activity */}
+      {/* Operational Panels: Incidents & Recent Activity */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-        {/* Active Incidents Panel (6 Cols) */}
         <div className="lg:col-span-6 rounded-xl bg-surface-card border border-border-subtle/70 p-5 flex flex-col justify-between">
-          <div className="flex items-center justify-between mb-3">
-            <div className="flex items-center gap-2">
-              <h2 className="text-[16px] leading-[24px] font-semibold text-text-primary tracking-tight">
-                Incident overview
+          <div className="flex items-center justify-between mb-3 gap-2">
+            <div>
+              <h2 className="text-[16px] leading-[24px] font-semibold text-text-primary">
+                Active incidents
               </h2>
-              <span className="px-1.5 py-0.5 rounded bg-severity-high/15 text-severity-high font-mono text-[11px] font-semibold tabular-nums">
-                {openIncidents.length} OPEN
-              </span>
+              <p className="text-[12px] text-text-muted tabular-nums">
+                {openIncidents.length} open · {metrics.resolvedIncidents} resolved
+              </p>
             </div>
             <button
               type="button"
               onClick={() => onNavigate('incidents')}
-              className="group flex items-center gap-1 font-mono text-[11px] text-primary hover:text-primary-fixed transition-colors"
+              className="inline-flex items-center gap-1 text-[12px] font-medium text-primary hover:underline"
             >
               <span>View all</span>
-              <span className="material-symbols-outlined text-[16px] group-hover:translate-x-0.5 transition-transform">
-                arrow_forward
-              </span>
+              <span className="material-symbols-outlined text-[16px]">arrow_forward</span>
             </button>
           </div>
 
@@ -851,60 +1058,37 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 <div key={i} className="h-16 rounded-lg bg-surface-container-low animate-pulse" />
               ))
             ) : incidents.length === 0 ? (
-              <div className="p-6 rounded-lg bg-surface-container-low text-center font-mono text-[11px] text-text-muted">
-                No incident records currently loaded.
+              <div className="p-6 rounded-lg bg-surface-container-low text-center text-[13px] text-text-muted">
+                No incident cases are currently loaded.
               </div>
             ) : (
               incidents.slice(0, 3).map((inc) => {
-                const sevColor =
-                  inc.severity === 'critical'
-                    ? 'text-severity-critical bg-severity-critical/15'
-                    : inc.severity === 'high'
-                      ? 'text-severity-high bg-severity-high/15'
-                      : inc.severity === 'low'
-                        ? 'text-severity-low bg-severity-low/15'
-                        : 'text-severity-medium bg-severity-medium/15';
-                const idColor =
-                  inc.severity === 'critical'
-                    ? 'text-severity-critical'
-                    : inc.severity === 'high'
-                      ? 'text-severity-high'
-                      : inc.severity === 'low'
-                        ? 'text-severity-low'
-                        : 'text-severity-medium';
+                const guide = getSeverityGuide(inc.severity);
                 return (
                   <button
                     key={inc.id}
                     type="button"
                     onClick={() => onSelectIncident(inc.id)}
-                    className="group p-3 rounded-lg bg-surface-container-low hover:bg-surface-hover flex flex-col gap-1 transition-colors cursor-pointer text-left"
+                    className="p-3 rounded-lg bg-surface-container-low hover:bg-surface-hover flex flex-col gap-1 transition-colors text-left"
                   >
                     <div className="flex items-center justify-between gap-2 w-full">
                       <div className="flex items-center gap-2 min-w-0">
-                        <span className={`font-mono text-[11px] font-bold shrink-0 ${idColor}`}>
+                        <span className={`font-mono text-[12px] font-semibold shrink-0 ${guide.toneClass}`}>
                           {inc.id}
                         </span>
-                        <span className="w-1 h-1 rounded-full bg-text-muted shrink-0" />
-                        <span className="text-[12px] text-text-primary font-medium truncate">
+                        <span className="text-[13px] text-text-primary font-medium truncate">
                           {inc.shortTitle}
                         </span>
                       </div>
-                      <span
-                        className={`px-1.5 py-0.5 rounded font-mono text-[11px] shrink-0 uppercase ${sevColor}`}
-                      >
-                        {inc.severity}
+                      <span className={`text-[12px] font-medium shrink-0 ${guide.toneClass}`}>
+                        {guide.label}
                       </span>
                     </div>
-                    <div className="flex items-center justify-between text-text-muted font-mono text-[11px] mt-1 w-full">
-                      <div className="flex items-center gap-2 truncate">
-                        <span className="flex items-center gap-1 text-text-secondary">
-                          <span className="material-symbols-outlined text-[14px]">dns</span>
-                          {inc.primaryHost}
-                        </span>
-                        <span>·</span>
-                        <span>{inc.statusLabel}</span>
-                      </div>
-                      <span className="text-text-muted shrink-0">{inc.timeLabel}</span>
+                    <div className="flex items-center justify-between text-text-muted text-[12px] w-full">
+                      <span className="truncate">
+                        Host: {inc.primaryHost} · {inc.statusLabel}
+                      </span>
+                      <span className="shrink-0 tabular-nums">{inc.timeLabel}</span>
                     </div>
                   </button>
                 );
@@ -912,36 +1096,33 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             )}
           </div>
 
-          <div className="pt-3 flex items-center justify-between text-text-muted font-mono text-[11px]">
-            <span>{openIncidents.length} active · {metrics.resolvedIncidents} resolved</span>
-            <span className="text-primary font-medium">
+          <div className="pt-3 flex items-center justify-between text-text-muted text-[12px]">
+            <span>Mean time to triage: {metrics.meanTimeToTriage}</span>
+            <span>
               {(incidentsOrigin ?? incidents[0]?.dataOrigin ?? 'none') === 'backend'
-                ? 'Backend Synced'
-                : 'No Live Incident Data'}
+                ? 'Synced with backend'
+                : 'No live incident data'}
             </span>
           </div>
         </div>
 
-        {/* Recent Security Activity Panel (6 Cols) — Driven by scopedAlerts */}
         <div className="lg:col-span-6 rounded-xl bg-surface-card border border-border-subtle/70 p-5 flex flex-col justify-between">
-          <div className="flex items-center justify-between mb-3">
-            <div className="flex items-center gap-2">
-              <h2 className="text-[16px] leading-[24px] font-semibold text-text-primary tracking-tight">
+          <div className="flex items-center justify-between mb-3 gap-2">
+            <div>
+              <h2 className="text-[16px] leading-[24px] font-semibold text-text-primary">
                 Recent security activity
               </h2>
-              <span className="font-mono text-[10px] font-semibold tracking-[0.08em] text-text-muted uppercase">
-                LATEST EVENTS ({timeRange.toUpperCase()})
-              </span>
+              <p className="text-[12px] text-text-muted">
+                Latest events detected in the {timeRange} window
+              </p>
             </div>
             <button
               type="button"
               onClick={() => onNavigate('threat-detection')}
-              className="group flex items-center gap-1 font-mono text-[11px] text-primary hover:text-primary-fixed transition-colors"
+              className="inline-flex items-center gap-1 text-[12px] font-medium text-primary hover:underline"
             >
               <span>All alerts</span>
-              <span className="material-symbols-outlined text-[16px] group-hover:translate-x-0.5 transition-transform">
-                arrow_forward
-              </span>
+              <span className="material-symbols-outlined text-[16px]">arrow_forward</span>
             </button>
           </div>
 
@@ -967,204 +1148,147 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 <p className="text-[13px] font-semibold text-text-primary">
                   Unable to load recent security activity
                 </p>
-                <p className="font-mono text-[11px] text-text-secondary max-w-md break-words">
+                <p className="text-[12px] text-text-secondary max-w-md break-words">
                   {alertsError}
                 </p>
                 <button
                   type="button"
                   onClick={onRetryAlerts ?? onRefreshTelemetry}
-                  className="mt-1 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-primary text-on-primary font-mono text-[11px] font-semibold hover:bg-secondary transition-colors"
+                  className="mt-1 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-primary text-on-primary text-[12px] font-semibold hover:bg-secondary transition-colors"
                 >
-                  <span className="material-symbols-outlined text-[14px]">refresh</span>
-                  <span>Retry Activity</span>
+                  <span className="material-symbols-outlined text-[15px]">refresh</span>
+                  <span>Retry activity</span>
                 </button>
               </div>
-            ) : (
-              <>
-                {alertsError && !isBackendConnected && scopedAlerts.length > 0 && (
-                  <div
-                    role="alert"
-                    className="p-2.5 rounded-lg bg-severity-medium/10 border border-severity-medium/25 flex items-center justify-between gap-2"
-                  >
-                    <span className="font-mono text-[11px] text-severity-medium truncate">
-                      Backend activity unavailable ({alertsError}) · No fallback data is displayed
-                    </span>
+            ) : scopedAlerts.length === 0 ? (
+              <div className="p-6 rounded-lg bg-surface-container-low text-center flex flex-col items-center gap-2 text-[13px] text-text-muted">
+                <span>
+                  {effectiveAlertsOrigin === 'backend'
+                    ? alerts.length > 0
+                      ? `No activity records inside the ${timeRange} window.`
+                      : 'No recent alerts were returned by the backend.'
+                    : `No live events available in ${timeRange}.`}
+                </span>
+                <div className="flex items-center gap-3">
+                  {timeRange !== '7d' && alerts.length > 0 && (
                     <button
                       type="button"
-                      onClick={onRetryAlerts ?? onRefreshTelemetry}
-                      className="px-2 py-1 rounded bg-primary text-on-primary font-mono text-[10px] font-semibold shrink-0 hover:bg-secondary transition-colors"
+                      onClick={() => onChangeTimeRange('7d')}
+                      className="text-[12px] font-medium text-primary hover:underline"
                     >
-                      Retry
+                      Expand to 7d window
                     </button>
-                  </div>
-                )}
-
-                {scopedAlerts.length === 0 ? (
-                  <div className="p-6 rounded-lg bg-surface-container-low text-center flex flex-col items-center gap-2 font-mono text-[11px] text-text-muted">
-                    <span>
-                      {effectiveAlertsOrigin === 'backend'
-                        ? alerts.length > 0
-                          ? `Backend connected · 0 activity records in the ${timeRange} window.`
-                          : 'No recent security activity returned by the backend (/api/alerts).'
-                        : `No security events found within ${timeRange}.`}
-                    </span>
-                    <div className="flex items-center gap-3">
-                      {timeRange !== '7d' && alerts.length > 0 && (
-                        <button
-                          type="button"
-                          onClick={() => onChangeTimeRange('7d')}
-                          className="text-primary hover:underline"
-                        >
-                          Expand to 7d window
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={onRetryAlerts ?? onRefreshTelemetry}
-                        className="text-primary hover:underline"
+                  )}
+                  <button
+                    type="button"
+                    onClick={onRetryAlerts ?? onRefreshTelemetry}
+                    className="text-[12px] font-medium text-primary hover:underline"
+                  >
+                    Refresh
+                  </button>
+                </div>
+              </div>
+            ) : (
+              scopedAlerts.slice(0, 3).map((ev) => {
+                const guide = getSeverityGuide(ev.severity);
+                const displayStatus =
+                  ev.status === 'proposal_staged'
+                    ? 'Action staged'
+                    : ev.status === 'false_positive'
+                      ? 'Suppressed'
+                      : (ev.apiStatus ?? ev.status);
+                return (
+                  <button
+                    key={ev.event_id}
+                    type="button"
+                    onClick={() => onInspectAlert(ev.event_id)}
+                    className="p-3 rounded-lg bg-surface-container-low hover:bg-surface-hover flex items-start justify-between gap-2 transition-colors text-left"
+                  >
+                    <div className="flex items-start gap-2.5 min-w-0">
+                      <span
+                        className={`material-symbols-outlined text-[18px] mt-0.5 shrink-0 ${guide.toneClass}`}
                       >
-                        Refresh activity
-                      </button>
+                        {ev.severity === 'critical'
+                          ? 'error'
+                          : ev.severity === 'high'
+                            ? 'warning'
+                            : 'info'}
+                      </span>
+                      <div className="flex flex-col min-w-0 gap-0.5">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="text-[13px] text-text-primary font-medium truncate">
+                            {ev.event_type}
+                          </span>
+                          <span className={`text-[12px] font-medium shrink-0 ${guide.toneClass}`}>
+                            {guide.label}
+                          </span>
+                          {ev.isSimulated && (
+                            <span className="text-[11px] font-medium text-secondary shrink-0">
+                              Simulated
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-[12px] text-text-secondary line-clamp-1">
+                          {ev.description}
+                        </p>
+                        <span className="text-[11px] text-text-muted truncate">
+                          {ev.hasHost === false ? 'Host not provided' : ev.host} · {displayStatus}
+                        </span>
+                      </div>
                     </div>
-                  </div>
-                ) : (
-                  scopedAlerts.slice(0, 3).map((ev) => {
-                    const iconWrapClass =
-                      ev.severity === 'critical'
-                        ? 'text-severity-critical'
-                        : ev.severity === 'high'
-                          ? 'text-severity-high'
-                          : ev.severity === 'medium'
-                            ? 'text-severity-medium'
-                            : 'text-severity-low';
-                    const sevBadgeClass =
-                      ev.severity === 'critical'
-                        ? 'bg-severity-critical/15 text-severity-critical'
-                        : ev.severity === 'high'
-                          ? 'bg-severity-high/15 text-severity-high'
-                          : ev.severity === 'medium'
-                            ? 'bg-severity-medium/15 text-severity-medium'
-                            : 'bg-severity-low/15 text-severity-low';
-                    const displayStatus =
-                      ev.status === 'proposal_staged'
-                        ? 'SOAR STAGED'
-                        : ev.status === 'false_positive'
-                          ? 'SUPPRESSED'
-                          : (ev.apiStatus ?? ev.status);
-                    return (
-                      <button
-                        key={ev.event_id}
-                        type="button"
-                        onClick={() => onInspectAlert(ev.event_id)}
-                        className="p-3 rounded-lg bg-surface-container-low hover:bg-surface-hover flex items-start justify-between gap-2 transition-colors text-left"
-                      >
-                        <div className="flex items-start gap-3 min-w-0">
-                          <div
-                            className={`w-8 h-8 rounded bg-surface-container flex items-center justify-center shrink-0 mt-0.5 ${iconWrapClass}`}
-                          >
-                            <span className="material-symbols-outlined text-[18px]">
-                              {ev.severity === 'critical'
-                                ? 'security_update_warning'
-                                : ev.severity === 'high'
-                                  ? 'warning'
-                                  : 'policy'}
-                            </span>
-                          </div>
-                          <div className="flex flex-col min-w-0 gap-0.5">
-                            <div className="flex items-center gap-1.5 flex-wrap">
-                              <span className="text-[12px] text-text-primary font-medium truncate">
-                                {ev.event_type}
-                              </span>
-                              <span
-                                className={`px-1.5 py-0.5 rounded font-mono text-[9px] font-bold uppercase shrink-0 ${sevBadgeClass}`}
-                              >
-                                {ev.severity}
-                              </span>
-                              <span className="px-1.5 py-0.5 rounded bg-surface-container text-text-secondary font-mono text-[9px] font-semibold uppercase shrink-0">
-                                {displayStatus}
-                              </span>
-                              {ev.isSimulated && (
-                                <span className="px-1 py-0.5 rounded bg-secondary/15 text-secondary font-mono text-[9px] font-semibold uppercase shrink-0">
-                                  SIMULATED
-                                </span>
-                              )}
-                            </div>
-                            <p className="text-[12px] text-text-secondary line-clamp-1">
-                              {ev.description}
-                            </p>
-                            <span className="font-mono text-[11px] text-text-muted truncate">
-                              {ev.alert_id ? `${ev.alert_id} · ` : ''}
-                              {ev.event_id} ·{' '}
-                              {ev.hasHost === false ? 'Host unavailable' : ev.host} ·{' '}
-                              {ev.hasSourceTool === false ? 'Source unavailable' : ev.source_tool}
-                            </span>
-                          </div>
-                        </div>
-                        <div className="flex flex-col items-end shrink-0 pl-2 font-mono text-[11px] tabular-nums">
-                          <span className="text-text-secondary">{ev.relativeTime}</span>
-                          <span className="text-[10px] text-text-muted">{ev.timestamp}</span>
-                        </div>
-                      </button>
-                    );
-                  })
-                )}
-              </>
+                    <div className="flex flex-col items-end shrink-0 pl-2 text-[11px] tabular-nums">
+                      <span className="text-text-secondary">{ev.relativeTime}</span>
+                      <span className="text-text-muted">{ev.timestamp}</span>
+                    </div>
+                  </button>
+                );
+              })
             )}
           </div>
 
-          <div className="pt-3 flex items-center justify-between text-text-muted font-mono text-[11px]">
-            <span>Showing top {Math.min(3, scopedAlerts.length)} of {scopedAlerts.length}</span>
-            <span className="text-text-secondary">
+          <div className="pt-3 flex items-center justify-between text-text-muted text-[12px]">
+            <span>
+              Showing {Math.min(3, scopedAlerts.length)} of {scopedAlerts.length}
+            </span>
+            <span>
               {effectiveAlertsOrigin === 'backend'
-                ? alertsError
-                  ? 'API Error'
-                  : systemStatus.latencyMs !== null
-                    ? `FastAPI ${systemStatus.latencyMs}ms`
-                    : 'FastAPI /api/alerts'
-                : 'No Live Stream'}
+                ? systemStatus.latencyMs !== null
+                  ? `API latency ${systemStatus.latencyMs}ms`
+                  : 'Connected to /api/alerts'
+                : 'No live stream'}
             </span>
           </div>
         </div>
       </div>
 
-      {/* Monitoring & Detection Pipeline Status Bar */}
+      {/* Security Pipeline Status */}
       <div className="rounded-xl bg-surface-card border border-border-subtle/70 p-5 flex flex-col gap-3">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <span className="font-mono text-[10px] font-semibold text-text-muted uppercase tracking-wider">
-              MONITORING STATUS
-            </span>
-            <span className="text-text-muted font-mono text-[11px]">· Click a stage to inspect</span>
+          <div>
+            <h2 className="text-[16px] leading-[24px] font-semibold text-text-primary">
+              Security pipeline
+            </h2>
+            <p className="text-[12px] text-text-muted">
+              Click any stage to see how events move from collection to response.
+            </p>
           </div>
-          <div
-            className={`flex items-center gap-1.5 px-2 py-0.5 rounded-full self-start sm:self-auto ${
-              isBackendConnected ? 'bg-status-operational/10' : 'bg-severity-medium/10'
+          <span
+            className={`inline-flex items-center gap-1.5 text-[12px] font-medium ${
+              isBackendConnected ? 'text-status-operational' : 'text-severity-medium'
             }`}
           >
             <span
-              className={`w-1.5 h-1.5 rounded-full ${
+              className={`w-2 h-2 rounded-full ${
                 isBackendConnected ? 'bg-status-operational' : 'bg-severity-medium'
               }`}
             />
-            <span
-              className={`font-mono text-[11px] font-semibold uppercase ${
-                isBackendConnected ? 'text-status-operational' : 'text-severity-medium'
-              }`}
-            >
-              {isBackendConnected ? 'connected' : 'disconnected'}
-            </span>
-          </div>
+            {isBackendConnected ? 'Backend connected' : 'Backend disconnected'}
+          </span>
         </div>
 
         <div className="relative py-2 overflow-x-auto">
-          <div className="min-w-[640px] flex items-center justify-between relative">
-            <div className="absolute top-5 left-6 right-6 h-0.5 bg-border-subtle z-0" />
-            <div
-              className={`absolute top-5 left-6 h-0.5 bg-gradient-to-r from-primary via-secondary to-primary/40 z-0 ${
-                isBackendConnected ? 'w-3/4' : 'w-1/2'
-              }`}
-            />
-
+          <div className="min-w-[680px] flex items-start justify-between relative gap-2">
+            <div className="absolute top-6 left-10 right-10 h-px bg-border-subtle z-0" />
             {pipelineStages.map((stage) => {
               const selected = selectedStageId === stage.id;
               return (
@@ -1172,21 +1296,21 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   key={stage.id}
                   type="button"
                   onClick={() => setSelectedStageId(stage.id)}
-                  className={`relative z-10 flex flex-col items-center gap-1.5 px-2 py-1 rounded-lg transition-all ${
+                  className={`relative z-10 flex-1 flex flex-col items-center gap-1.5 px-2 py-1.5 rounded-lg transition-colors ${
                     selected ? 'bg-surface-hover/80' : 'hover:bg-surface-container-low/60'
                   }`}
                 >
                   <div
-                    className={`w-10 h-10 rounded-full flex items-center justify-center transition-transform ${
+                    className={`w-10 h-10 rounded-full flex items-center justify-center transition-colors ${
                       stage.colorClass
-                    } ${selected ? 'scale-105 ring-2 ring-primary/40' : ''}`}
+                    } ${selected ? 'ring-2 ring-primary/40' : ''}`}
                   >
                     <span className="material-symbols-outlined text-[18px]">{stage.icon}</span>
                   </div>
-                  <span className="font-mono text-[11px] text-text-primary font-medium">
+                  <span className="text-[12px] text-text-primary font-medium text-center leading-tight">
                     {stage.label}
                   </span>
-                  <span className={`font-mono text-[10px] font-semibold ${stage.statusClass}`}>
+                  <span className={`text-[11px] font-medium ${stage.statusClass}`}>
                     {stage.status}
                   </span>
                 </button>
@@ -1195,11 +1319,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </div>
         </div>
 
-        <div className="px-3 py-2 rounded-lg bg-surface-container-low flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[12px]">
-          <div className="flex items-center gap-2 text-text-secondary">
-            <span className="font-mono text-[11px] text-primary font-semibold uppercase">
-              [{activeStage.label}]
-            </span>
+        <div className="px-3.5 py-2.5 rounded-lg bg-surface-container-low flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[13px]">
+          <div className="text-text-secondary">
+            <strong className="text-text-primary mr-1.5">{activeStage.label}:</strong>
             <span>{activeStage.detail}</span>
           </div>
           <button
@@ -1207,13 +1329,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             onClick={() =>
               onNavigate(activeStage.id === 'investigate' ? 'ai-investigation' : 'performance')
             }
-            className="font-mono text-[11px] text-secondary hover:underline shrink-0 text-left"
+            className="text-[12px] font-medium text-primary hover:underline shrink-0 text-left"
           >
-            Inspect status &rarr;
+            View details &rarr;
           </button>
         </div>
       </div>
 
+      {/* Compact System Health */}
       {capabilities.length > 0 && (
         <CapabilityStatusPanel
           capabilities={capabilities}
@@ -1223,26 +1346,6 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           lastSynced={lastSuccessfulSync ? systemStatus.lastChecked : null}
         />
       )}
-
-      {/* Bottom Provenance Stamp */}
-      <div className="flex flex-col sm:flex-row items-center justify-between gap-2 pt-1 pb-4 text-text-muted font-mono text-[11px]">
-        <div className="flex items-center gap-1.5">
-          <span className="material-symbols-outlined text-[16px] text-text-secondary">shield</span>
-          <span>TrailGuard · Security Monitoring & Triage</span>
-        </div>
-        <div className="flex items-center gap-1.5">
-          <span>
-            {metrics.dataOrigin === 'backend'
-              ? `LIVE BACKEND · ${systemStatus.apiBaseUrl}`
-              : 'DISCONNECTED · NO LIVE DATA'}
-          </span>
-          <span
-            className={`w-2 h-2 rounded-full ${
-              metrics.dataOrigin === 'backend' ? 'bg-status-operational' : 'bg-severity-medium'
-            }`}
-          />
-        </div>
-      </div>
     </div>
   );
 };

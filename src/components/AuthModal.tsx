@@ -43,6 +43,17 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     }
   }, [open, isBootstrap, username]);
 
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !submitting) {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, submitting, onClose]);
+
   if (!open) return null;
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -85,12 +96,12 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             <span className="material-symbols-outlined text-primary text-[18px]">
               verified_user
             </span>
-            <span className="font-mono text-[12px] text-primary font-semibold uppercase">
+            <span className="text-[14px] text-text-primary font-semibold">
               {authSession
-                ? 'Active Analyst Session'
+                ? 'Active session'
                 : isBootstrap
-                  ? 'First-Run Admin Bootstrap'
-                  : 'SOC Analyst Sign-In'}
+                  ? 'Set up administrator account'
+                  : 'Sign in to TrailGuard'}
             </span>
           </div>
           <button

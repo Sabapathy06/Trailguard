@@ -119,23 +119,23 @@ export const CapabilityStatusPanel: React.FC<CapabilityStatusPanelProps> = ({
             return (
               <div
                 key={cap.id}
-                className={`rounded-lg bg-surface-container-low border border-border-subtle/60 flex flex-col justify-between gap-1.5 ${
+                className={`rounded-lg bg-surface-container-low border border-border-subtle/70 flex flex-col justify-between gap-1.5 ${
                   compact ? 'p-3' : 'p-3.5'
                 }`}
               >
                 <div className="flex items-start justify-between gap-2">
-                  <span className="text-[12px] font-semibold text-text-primary leading-snug">
+                  <span className="text-[13px] font-semibold text-text-primary leading-snug">
                     {cap.label}
                   </span>
                   <span
-                    className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border font-mono text-[10px] font-semibold uppercase whitespace-nowrap shrink-0 ${meta.badgeClass}`}
+                    className={`inline-flex items-center gap-1.5 text-[11px] font-semibold whitespace-nowrap shrink-0 ${meta.badgeClass.split(' ').find((c) => c.startsWith('text-')) ?? 'text-text-secondary'}`}
                   >
                     <span className={`w-1.5 h-1.5 rounded-full ${meta.dotClass}`} />
                     {meta.label}
                   </span>
                 </div>
                 <span
-                  className={`font-mono text-[10px] text-text-muted leading-relaxed ${
+                  className={`text-[12px] text-text-secondary leading-relaxed ${
                     compact ? 'line-clamp-2' : 'break-words'
                   }`}
                   title={cap.detail}
