@@ -1,12 +1,17 @@
 """Server-side security alert dispatcher for Gmail (SMTP) and WhatsApp.
 
 Supports zero-dependency stdlib delivery configured solely via environment variables:
-  Gmail (SMTP App Password):
-    - GMAIL_SMTP_USER
-    - GMAIL_APP_PASSWORD
-    - ALERT_EMAIL_TO
-    - GMAIL_SMTP_HOST (optional, default: smtp.gmail.com)
-    - GMAIL_SMTP_PORT (optional, default: 465)
+  Email (Brevo HTTPS API recommended on Render Free Tier, or Gmail SMTP fallback):
+    1) Brevo HTTPS API (port 443 - never blocked on Render Free, 300 free/day):
+       - BREVO_API_KEY
+       - BREVO_SENDER_EMAIL (verified sender email, defaults to GMAIL_SMTP_USER)
+       - ALERT_EMAIL_TO     (comma-separated recipients)
+    2) Gmail SMTP App Password (works locally / on paid Render plans):
+       - GMAIL_SMTP_USER
+       - GMAIL_APP_PASSWORD
+       - ALERT_EMAIL_TO
+       - GMAIL_SMTP_HOST (optional, default: smtp.gmail.com)
+       - GMAIL_SMTP_PORT (optional, default: 465)
 
   WhatsApp (Meta WhatsApp Cloud API):
     - WHATSAPP_CLOUD_TOKEN
@@ -46,6 +51,18 @@ def _render_alert_template(template: str, values: dict[str, str]) -> str:
     return _PLACEHOLDER_RE.sub(lambda match: values.get(match.group(1), match.group(0)), template)
 
 
+def _brevo_config() -> dict[str, Any] | None:
+    api_key = os.environ.get("BREVO_API_KEY", "").strip()
+    sender = (
+        os.environ.get("BREVO_SENDER_EMAIL", "").strip()
+        or os.environ.get("GMAIL_SMTP_USER", "").strip()
+    )
+    to_addr = os.environ.get("ALERT_EMAIL_TO", "").strip()
+    if not (api_key and sender and to_addr):
+        return None
+    return {"provider": "brevo", "api_key": api_key, "sender": sender, "to": to_addr}
+
+
 def _gmail_config() -> dict[str, Any] | None:
     user = os.environ.get("GMAIL_SMTP_USER", "").strip()
     app_pw = os.environ.get("GMAIL_APP_PASSWORD", "").strip()
@@ -57,7 +74,7 @@ def _gmail_config() -> dict[str, Any] | None:
         port = int(os.environ.get("GMAIL_SMTP_PORT", "465").strip() or "465")
     except ValueError:
         port = 465
-    return {"user": user, "password": app_pw, "to": to_addr, "host": host, "port": port}
+    return {"provider": "gmail_smtp", "user": user, "password": app_pw, "to": to_addr, "host": host, "port": port}
 
 
 def _whatsapp_config() -> dict[str, Any] | None:
@@ -110,12 +127,13 @@ def _mask_phone_list(phones: list[str]) -> str:
 
 def notification_channel_status() -> dict[str, Any]:
     """Return safe, non-secret status of configured phone/email notification channels."""
-    gmail = _gmail_config()
+    email_cfg = _brevo_config() or _gmail_config()
     wa = _whatsapp_config()
     return {
         "gmail": {
-            "configured": gmail is not None,
-            "recipient": _mask_email(gmail["to"]) if gmail else None,
+            "configured": email_cfg is not None,
+            "provider": email_cfg["provider"] if email_cfg else None,
+            "recipient": _mask_email(email_cfg["to"]) if email_cfg else None,
         },
         "whatsapp": {
             "configured": wa is not None,
@@ -124,6 +142,60 @@ def notification_channel_status() -> dict[str, Any]:
             "recipient_count": len(wa["recipients"]) if wa else 0,
         },
     }
+
+
+def _send_brevo(config: dict[str, Any], *, subject: str, body: str) -> dict[str, Any]:
+    recipients = [{"email": addr} for addr in _split_recipients(config["to"])]
+    if not recipients:
+        return {"configured": False, "provider": "brevo", "sent": False, "detail": "No recipients configured"}
+    payload = json.dumps(
+        {
+            "sender": {"name": "TrailGuard SOC", "email": config["sender"]},
+            "to": recipients,
+            "subject": subject,
+            "textContent": body,
+        }
+    ).encode("utf-8")
+    req = urllib.request.Request(
+        "https://api.brevo.com/v3/smtp/email",
+        data=payload,
+        headers={
+            "accept": "application/json",
+            "api-key": config["api_key"],
+            "Content-Type": "application/json",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            ok = 200 <= resp.status < 300
+        if ok:
+            return {
+                "configured": True,
+                "provider": "brevo",
+                "sent": True,
+                "detail": f"Sent via Brevo to {_mask_email(config['to'])}",
+            }
+        return {
+            "configured": True,
+            "provider": "brevo",
+            "sent": False,
+            "detail": f"Brevo delivery returned unexpected status",
+        }
+    except urllib.error.HTTPError as exc:
+        return {
+            "configured": True,
+            "provider": "brevo",
+            "sent": False,
+            "detail": f"Brevo HTTP error {exc.code}",
+        }
+    except Exception as exc:
+        return {
+            "configured": True,
+            "provider": "brevo",
+            "sent": False,
+            "detail": f"Brevo delivery failed: {type(exc).__name__}",
+        }
 
 
 def _send_gmail(config: dict[str, Any], *, subject: str, body: str) -> dict[str, Any]:
@@ -243,11 +315,15 @@ def dispatch_security_alert(
     else:
         full_message = f"{subject}\n\n{message}" + (f"\nAlert ID: {alert_id}" if alert_id else "")
 
-    gmail_cfg = _gmail_config()
-    if gmail_cfg:
-        gmail_result = _send_gmail(gmail_cfg, subject=subject, body=full_message)
+    brevo_cfg = _brevo_config()
+    if brevo_cfg:
+        gmail_result = _send_brevo(brevo_cfg, subject=subject, body=full_message)
     else:
-        gmail_result = {"configured": False, "sent": False, "detail": "Not configured"}
+        gmail_cfg = _gmail_config()
+        if gmail_cfg:
+            gmail_result = _send_gmail(gmail_cfg, subject=subject, body=full_message)
+        else:
+            gmail_result = {"configured": False, "sent": False, "detail": "Not configured"}
 
     wa_cfg = _whatsapp_config()
     if wa_cfg:
