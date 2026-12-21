@@ -42,14 +42,19 @@ import {
   NavSection,
   ResponseQueueItem,
   Severity,
+  StreamConnectionState,
   SystemStatus,
   ThreatAnalysis,
   TimeRangeFilter,
   ToastNotice,
 } from './types/soc';
 import {
+  buildCapabilityMatrix,
   buildSystemEndpointStatuses,
   computeDashboardMetrics,
+  computeRbacPermissions,
+  deduplicateAlerts,
+  formatDatabaseLabel,
 } from './utils/socAnalytics';
 import { DashboardView } from './views/DashboardView';
 import { AlertsView } from './views/AlertsView';
@@ -68,6 +73,7 @@ const INITIAL_SYSTEM_STATUS: SystemStatus = {
   connection_status: 'disconnected',
   last_updated: 'Pending initial check',
   lastSuccessfulSync: null,
+  streamState: 'disconnected',
   connectionState: 'disconnected',
   apiBaseUrl: getApiBaseUrl() || 'Not configured',
   latencyMs: null,
@@ -77,11 +83,11 @@ const INITIAL_SYSTEM_STATUS: SystemStatus = {
   lastChecked: 'Initial',
   tools: [
     { name: 'FastAPI Core API', status: 'disconnected', detail: 'Pending health probe' },
-    { name: 'SQLite Telemetry Store', status: 'unavailable', detail: 'No backend data loaded' },
+    { name: 'Backend Database', status: 'unavailable', detail: 'No backend data loaded' },
     { name: 'Event Ingestion Pipeline', status: 'disconnected', detail: 'Pending health probe' },
     { name: 'Incident Read API', status: 'disconnected', detail: 'Pending health probe' },
     { name: 'ML & AI Investigation Service', status: 'unavailable', detail: 'Not available' },
-    { name: 'SOAR & Incident Write API', status: 'unavailable', detail: 'Read-only UI' },
+    { name: 'SOAR & Audit Ledger API', status: 'unavailable', detail: 'Pending health probe' },
   ],
 };
 
@@ -156,6 +162,11 @@ export default function App() {
   const [mlTraining, setMlTraining] = useState<boolean>(false);
   const [hasMoreAlerts, setHasMoreAlerts] = useState<boolean>(false);
   const [loadingOlderAlerts, setLoadingOlderAlerts] = useState<boolean>(false);
+  const [streamState, setStreamState] = useState<StreamConnectionState>('disconnected');
+  const [auditError, setAuditError] = useState<string | null>(null);
+  const [auditOk, setAuditOk] = useState<boolean | null>(null);
+  const [alertsOk, setAlertsOk] = useState<boolean | null>(null);
+  const [incidentsOk, setIncidentsOk] = useState<boolean | null>(null);
 
   const syncInFlightRef = useRef<boolean>(false);
   const alertsLimitRef = useRef<number>(500);
@@ -164,6 +175,7 @@ export default function App() {
   const alertsRef = useRef<AlertEvent[]>(alerts);
   const incidentsRef = useRef<Incident[]>(incidents);
   const backendMetricsRef = useRef<DashboardMetrics | null>(backendMetrics);
+  const streamStateRef = useRef<StreamConnectionState>(streamState);
 
   useEffect(() => {
     dashboardTimeRangeRef.current = dashboardTimeRange;
@@ -181,13 +193,37 @@ export default function App() {
     backendMetricsRef.current = backendMetrics;
   }, [backendMetrics]);
 
+  useEffect(() => {
+    streamStateRef.current = streamState;
+  }, [streamState]);
+
   const [toasts, setToasts] = useState<ToastNotice[]>([]);
 
   const mlSupported = Boolean(systemStatus.ml);
-  const canMutateBackend =
-    systemStatus.connectionState === 'connected' &&
-    authSupported &&
-    (authSession?.user.role === 'admin' || authSession?.user.role === 'analyst');
+  const rbac = useMemo(
+    () =>
+      computeRbacPermissions({
+        session: authSession,
+        authSupported,
+        backendConnected: systemStatus.connectionState === 'connected',
+      }),
+    [authSession, authSupported, systemStatus.connectionState]
+  );
+  const canMutateBackend = rbac.canAnalystMutate;
+  const capabilities = useMemo(
+    () =>
+      buildCapabilityMatrix({
+        health: systemStatus,
+        authSupported,
+        isAuthenticated: rbac.isAuthenticated,
+        userRole: authSession?.user.role ?? null,
+        alertsOk,
+        incidentsOk,
+        soarSupported,
+        streamState,
+      }),
+    [systemStatus, authSupported, rbac.isAuthenticated, authSession?.user.role, alertsOk, incidentsOk, soarSupported, streamState]
+  );
 
   const pushToast = useCallback(
     (message: string, tone: ToastNotice['tone'] = 'primary') => {
@@ -300,8 +336,18 @@ export default function App() {
           setLastSuccessfulSync(nextSyncStamp);
         }
 
+        const auditSucceeded = Boolean(auditRes && auditRes.dataOrigin === 'backend');
+        setAuditOk(health.connectionState === 'connected' && currentSession ? auditSucceeded : null);
+        setAuditError(
+          auditRes && auditRes.dataOrigin !== 'backend' && auditRes.statusCode !== 401
+            ? auditRes.error ?? 'Failed to load /api/audit.'
+            : null
+        );
+        setAlertsOk(health.connectionState === 'connected' ? alertsRes.dataOrigin === 'backend' : null);
+        setIncidentsOk(health.connectionState === 'connected' ? incidentsRes.dataOrigin === 'backend' : null);
+
         const nextEndpoints = buildSystemEndpointStatuses({
-          health,
+          health: { ...health, streamState: streamStateRef.current },
           alertsOk:
             health.connectionState === 'connected' ? alertsRes.dataOrigin === 'backend' : null,
           alertsError: alertsRes.error,
@@ -312,6 +358,7 @@ export default function App() {
             health.connectionState === 'connected' ? metricsRes.dataOrigin === 'backend' : null,
           metricsError: metricsRes.error,
           soarOk: nextSoarSupported,
+          auditOk: auditSucceeded,
           authAuthenticated: nextAuthSupported && Boolean(currentSession),
           lastSuccessfulSync: nextSyncStamp,
         });
@@ -319,6 +366,7 @@ export default function App() {
         setEndpointStatuses(nextEndpoints);
         setSystemStatus({
           ...health,
+          streamState: streamStateRef.current,
           lastSuccessfulSync: nextSyncStamp,
           endpoints: nextEndpoints,
         });
@@ -491,7 +539,7 @@ export default function App() {
 
   useEffect(() => {
     if (!autoRefresh) return;
-    let sseConnected = false;
+    let currentStreamState: StreamConnectionState = 'disconnected';
     let pendingRefresh = false;
     let flushTimer: number | null = null;
 
@@ -518,8 +566,17 @@ export default function App() {
 
     const unsubscribe = subscribeToLiveEvents(
       () => triggerInstantSync(),
-      (connected) => {
-        sseConnected = connected;
+      undefined,
+      {
+        onStateChange: (nextState) => {
+          currentStreamState = nextState;
+          setStreamState(nextState);
+        },
+        onUnauthorized: () => {
+          clearAuthSession();
+          setAuthSession(null);
+          pushToast('Session expired while connecting to live stream — please sign in again.', 'warning');
+        },
       }
     );
 
@@ -533,7 +590,7 @@ export default function App() {
 
     let lastPoll = Date.now();
     const intervalId = window.setInterval(() => {
-      const targetInterval = sseConnected ? 30_000 : 10_000;
+      const targetInterval = currentStreamState === 'connected' ? 30_000 : 10_000;
       if (Date.now() - lastPoll >= targetInterval) {
         lastPoll = Date.now();
         pollIfVisible();
@@ -553,7 +610,7 @@ export default function App() {
       window.clearInterval(intervalId);
       document.removeEventListener('visibilitychange', onVisibilityChange);
     };
-  }, [autoRefresh, synchronizeFromBackend, authSession?.token]);
+  }, [autoRefresh, synchronizeFromBackend, authSession?.token, apiBaseUrl, pushToast]);
 
   const handleLoadOlderAlerts = useCallback(async () => {
     if (loadingOlderAlerts) return;
@@ -567,11 +624,7 @@ export default function App() {
       });
       if (olderRes.dataOrigin === 'backend') {
         alertsLimitRef.current = Math.max(alertsLimitRef.current, currentCount + olderRes.data.length);
-        setAlerts((prev) => {
-          const seen = new Set(prev.map((a) => a.event_id));
-          const additions = olderRes.data.filter((a) => !seen.has(a.event_id));
-          return [...prev, ...additions];
-        });
+        setAlerts((prev) => deduplicateAlerts(prev, olderRes.data));
         if (olderRes.totalCount !== undefined) {
           setAlertsTotalCount(olderRes.totalCount);
         }
@@ -679,7 +732,10 @@ export default function App() {
         }),
         refreshLiveAuditAndSoar(),
       ]);
-      pushToast(`${alertId} marked false positive and persisted in SQLite.`, 'info');
+      pushToast(
+        `${alertId} marked false positive and saved in ${formatDatabaseLabel(systemStatus.databaseBackend)}.`,
+        'info'
+      );
     }
   };
 
@@ -720,7 +776,10 @@ export default function App() {
       refreshLiveAuditAndSoar(),
     ]);
     setSelectedIncidentId(res.data.id);
-    pushToast(`Created live incident ${res.data.incident_id} in SQLite.`, 'primary');
+    pushToast(
+      `Created live incident ${res.data.incident_id} in ${formatDatabaseLabel(systemStatus.databaseBackend)}.`,
+      'primary'
+    );
   };
 
   const handleUpdateIncidentStatus = async (id: string, nextStatus: IncidentStatus) => {
@@ -898,6 +957,8 @@ export default function App() {
           activeSection={activeSection}
           systemStatus={systemStatus}
           dataOrigin={dataOrigin}
+          streamState={streamState}
+          lastSuccessfulSync={lastSuccessfulSync}
           authSession={authSession}
           authSupported={authSupported}
           theme={theme}
@@ -976,6 +1037,8 @@ export default function App() {
                 setSelectedInvestigationId(alertId);
                 setActiveSection('ai-investigation');
               }}
+              capabilities={capabilities}
+              lastSuccessfulSync={lastSuccessfulSync}
             />
           )}
 
@@ -1103,22 +1166,24 @@ export default function App() {
               systemStatus={systemStatus}
               soarSupported={soarSupported}
               authSupported={authSupported}
-              canMutateBackend={canMutateBackend}
+              rbac={rbac}
               onOpenAuth={() => setAuthModalOpen(true)}
               onApprove={async (id) => {
                 if (systemStatus.connectionState !== 'connected') {
-                  pushToast('Connect the backend before approving a persistent SOAR proposal.', 'warning');
-                  return;
+                  const error = 'Connect the backend before approving a SOAR proposal.';
+                  pushToast(error, 'warning');
+                  return { ok: false, error };
                 }
-                if (!canMutateBackend) {
-                  pushToast('Sign in with an Analyst or Admin account to approve dry-runs.', 'warning');
+                if (!rbac.canApproveOrRejectSoar) {
+                  const error = 'Admin role is required to approve containment actions.';
+                  pushToast(error, 'warning');
                   setAuthModalOpen(true);
-                  return;
+                  return { ok: false, error };
                 }
                 const res = await approveSoarActionApi(id);
                 if (res.error) {
                   pushToast(res.error, 'warning');
-                  return;
+                  return { ok: false, error: res.error };
                 }
                 await refreshLiveAuditAndSoar();
                 pushToast(
@@ -1127,38 +1192,44 @@ export default function App() {
                     : `Recorded dry-run approval for ${id} in FastAPI /api/soar.`,
                   'primary'
                 );
+                return { ok: true };
               }}
               onReject={async (id) => {
                 if (systemStatus.connectionState !== 'connected') {
-                  pushToast('Connect the backend before rejecting a persistent SOAR proposal.', 'warning');
-                  return;
+                  const error = 'Connect the backend before rejecting a SOAR proposal.';
+                  pushToast(error, 'warning');
+                  return { ok: false, error };
                 }
-                if (!canMutateBackend) {
-                  pushToast('Sign in with an Analyst or Admin account to reject proposals.', 'warning');
+                if (!rbac.canApproveOrRejectSoar) {
+                  const error = 'Admin role is required to reject containment proposals.';
+                  pushToast(error, 'warning');
                   setAuthModalOpen(true);
-                  return;
+                  return { ok: false, error };
                 }
                 const res = await rejectSoarActionApi(id);
                 if (res.error) {
                   pushToast(res.error, 'warning');
-                  return;
+                  return { ok: false, error: res.error };
                 }
                 await refreshLiveAuditAndSoar();
-                pushToast(`SOAR proposal ${id} dismissed in FastAPI.`, 'info');
+                pushToast(`SOAR proposal ${id} rejected in FastAPI.`, 'info');
+                return { ok: true };
               }}
               onRollback={async (id) => {
-                if (systemStatus.connectionState !== 'connected' || !canMutateBackend) {
-                  pushToast('Admin session required to roll back containment actions.', 'warning');
+                if (systemStatus.connectionState !== 'connected' || !rbac.canRollbackSoar) {
+                  const error = 'Admin session required to roll back containment actions.';
+                  pushToast(error, 'warning');
                   setAuthModalOpen(true);
-                  return;
+                  return { ok: false, error };
                 }
                 const res = await rollbackSoarActionApi(id);
                 if (res.error) {
                   pushToast(res.error, 'warning');
-                  return;
+                  return { ok: false, error: res.error };
                 }
                 await refreshLiveAuditAndSoar();
-                pushToast(`Rolled back live containment ${id} via Wazuh Active Response.`, 'info');
+                pushToast(`Confirmed rollback of containment ${id} from backend.`, 'info');
+                return { ok: true };
               }}
             />
           )}
@@ -1181,8 +1252,9 @@ export default function App() {
               apiError={apiError}
               lastSuccessfulSync={lastSuccessfulSync}
               endpointStatuses={endpointStatuses}
+              capabilities={capabilities}
               onRefreshHealth={() => void synchronizeFromBackend(true, dashboardTimeRange)}
-              canMutate={canMutateBackend}
+              canMutate={rbac.canRunBenchmarks}
               onToast={(msg, tone) =>
                 pushToast(msg, tone === 'success' ? 'primary' : tone === 'error' ? 'warning' : (tone ?? 'info'))
               }
@@ -1192,8 +1264,12 @@ export default function App() {
             <AuditTrailView
               entries={auditLog}
               dataOrigin={dataOrigin}
+              databaseBackend={systemStatus.databaseBackend}
               authSupported={authSupported}
-              isAuthenticated={Boolean(authSession) && authSupported}
+              isAuthenticated={rbac.isAuthenticated}
+              canReadAudit={rbac.canReadAudit}
+              auditError={auditError}
+              onRetry={() => void synchronizeFromBackend(true, dashboardTimeRange)}
               onOpenAuth={() => setAuthModalOpen(true)}
             />
           )}
@@ -1216,6 +1292,7 @@ export default function App() {
               authSession={authSession}
               authStatus={authStatus}
               authSupported={authSupported}
+              rbac={rbac}
               mlSupported={mlSupported}
               mlTraining={mlTraining}
               onOpenAuth={() => setAuthModalOpen(true)}

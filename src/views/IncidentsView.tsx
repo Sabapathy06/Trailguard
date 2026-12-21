@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { DataOrigin, Incident, IncidentStatus, Severity, SystemStatus } from '../types/soc';
+import { formatDatabaseLabel } from '../utils/socAnalytics';
 
 interface IncidentsViewProps {
   incidents: Incident[];
@@ -1074,7 +1075,7 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
                           ? 'Sign in with an Analyst or Admin account to update incident status or stage SOAR containment dry-runs.'
                           : 'Connected FastAPI deployment does not expose incident mutation, /api/auth, or /api/soar endpoints.'
                         : isBackendConnected
-                          ? 'Incident status patches persist to SQLite; containment actions stage safely as dry-run proposals in /api/soar/queue.'
+                          ? `Incident status patches persist to ${formatDatabaseLabel(systemStatus.databaseBackend)}; containment actions stage safely in /api/soar/queue.`
                           : 'Connect the backend to save incident and response actions.'}
                     </span>
                   </div>

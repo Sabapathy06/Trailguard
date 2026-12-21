@@ -1,10 +1,21 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { AlertEvent, AuthSession, DataOrigin, Incident, NavSection, SystemStatus } from '../types/soc';
+import {
+  AlertEvent,
+  AuthSession,
+  DataOrigin,
+  Incident,
+  NavSection,
+  StreamConnectionState,
+  SystemStatus,
+} from '../types/soc';
+import { formatDisplayTimestamp } from '../utils/socAnalytics';
 
 interface TopHeaderProps {
   activeSection: NavSection;
   systemStatus: SystemStatus;
   dataOrigin: DataOrigin;
+  streamState?: StreamConnectionState;
+  lastSuccessfulSync?: string | null;
   authSession?: AuthSession | null;
   authSupported?: boolean;
   theme: 'dark' | 'light';
@@ -132,6 +143,8 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
   activeSection,
   systemStatus,
   dataOrigin,
+  streamState = 'disconnected',
+  lastSuccessfulSync = null,
   authSession = null,
   authSupported = false,
   theme,
@@ -510,35 +523,51 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
           </span>
         </button>
 
-        <button
-          type="button"
-          onClick={() => onNavigate('performance')}
-          title={systemStatus.message}
-          className={`hidden sm:flex items-center gap-1.5 px-2.5 py-1 rounded-full transition-opacity hover:opacity-90 ${
-            systemStatus.connectionState === 'connected' && dataOrigin === 'backend'
-              ? 'bg-status-operational/10'
-              : 'bg-severity-medium/10'
-          }`}
-        >
-          <span
-            className={`h-2 w-2 rounded-full inline-block ${
-              systemStatus.connectionState === 'connected' && dataOrigin === 'backend'
-                ? 'bg-status-operational animate-pulse'
-                : 'bg-severity-medium'
-            }`}
-          />
-          <span
-            className={`font-mono text-[11px] font-medium whitespace-nowrap ${
-              systemStatus.connectionState === 'connected' && dataOrigin === 'backend'
-                ? 'text-status-operational'
-                : 'text-severity-medium'
-            }`}
-          >
-            {dataOrigin === 'backend' && systemStatus.connectionState === 'connected'
-              ? 'Live Backend'
-              : 'Disconnected · No Live Data'}
-          </span>
-        </button>
+        {(() => {
+          const backendUp = systemStatus.connectionState === 'connected' && dataOrigin === 'backend';
+          const effectiveStream: StreamConnectionState = backendUp ? streamState : 'disconnected';
+          const statusLabel =
+            effectiveStream === 'connected'
+              ? 'SSE Live'
+              : effectiveStream === 'reconnecting'
+                ? 'Reconnecting'
+                : effectiveStream === 'polling'
+                  ? 'Polling fallback'
+                  : 'Disconnected';
+          const badgeClass =
+            effectiveStream === 'connected'
+              ? 'bg-status-operational/10 text-status-operational'
+              : effectiveStream === 'reconnecting'
+                ? 'bg-severity-high/10 text-severity-high'
+                : effectiveStream === 'polling'
+                  ? 'bg-primary/10 text-primary'
+                  : 'bg-severity-medium/10 text-severity-medium';
+          const dotClass =
+            effectiveStream === 'connected'
+              ? 'bg-status-operational animate-pulse'
+              : effectiveStream === 'reconnecting'
+                ? 'bg-severity-high animate-pulse'
+                : effectiveStream === 'polling'
+                  ? 'bg-primary'
+                  : 'bg-severity-medium';
+          const syncText = lastSuccessfulSync
+            ? `Last sync: ${formatDisplayTimestamp(lastSuccessfulSync)}`
+            : 'No successful sync yet';
+          return (
+            <button
+              type="button"
+              onClick={() => onNavigate('performance')}
+              aria-label={`Connection status: ${statusLabel}. ${syncText}`}
+              title={`${systemStatus.message} · ${syncText}`}
+              className={`hidden sm:flex items-center gap-1.5 px-2.5 py-1 rounded-full transition-opacity hover:opacity-90 ${badgeClass}`}
+            >
+              <span className={`h-2 w-2 rounded-full inline-block ${dotClass}`} />
+              <span className="font-mono text-[11px] font-medium whitespace-nowrap">
+                {statusLabel}
+              </span>
+            </button>
+          );
+        })()}
 
         <button
           type="button"
@@ -561,7 +590,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                 </span>
                 {dataOrigin !== 'backend' && (
                   <span className="font-mono text-[9px] text-severity-medium uppercase">
-                    No Live Signals
+                    Backend Disconnected
                   </span>
                 )}
               </div>
@@ -577,43 +606,51 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
               </button>
             </div>
             <div className="flex flex-col gap-1.5 max-h-72 overflow-y-auto">
-              {criticalAlerts.slice(0, 4).map((item) => (
-                <button
-                  key={item.event_id}
-                  type="button"
-                  onClick={() => {
-                    setNotifOpen(false);
-                    onInspectAlert(item.event_id);
-                  }}
-                  className="p-2.5 rounded-lg bg-surface-container-low hover:bg-surface-hover text-left transition-colors flex flex-col gap-1"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-mono text-[11px] font-semibold text-primary">
-                      {item.alert_id ?? item.event_id}
+              {criticalAlerts.length === 0 ? (
+                <div className="py-5 px-3 text-center rounded-lg bg-surface-container-low font-mono text-[11px] text-text-muted">
+                  {dataOrigin === 'backend'
+                    ? 'No critical or high-severity priority signals right now.'
+                    : 'No live signals loaded while backend is disconnected.'}
+                </div>
+              ) : (
+                criticalAlerts.slice(0, 4).map((item) => (
+                  <button
+                    key={item.event_id}
+                    type="button"
+                    onClick={() => {
+                      setNotifOpen(false);
+                      onInspectAlert(item.event_id);
+                    }}
+                    className="p-2.5 rounded-lg bg-surface-container-low hover:bg-surface-hover text-left transition-colors flex flex-col gap-1"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono text-[11px] font-semibold text-primary">
+                        {item.alert_id ?? item.event_id}
+                      </span>
+                      <span
+                        className={`font-mono text-[10px] font-semibold uppercase ${
+                          item.severity === 'critical'
+                            ? 'text-severity-critical'
+                            : 'text-severity-high'
+                        }`}
+                      >
+                        {item.severity}
+                      </span>
+                    </div>
+                    <span className="text-[12px] font-medium text-text-primary truncate">
+                      {item.title}
                     </span>
-                    <span
-                      className={`font-mono text-[10px] font-semibold uppercase ${
-                        item.severity === 'critical'
-                          ? 'text-severity-critical'
-                          : 'text-severity-high'
-                      }`}
-                    >
-                      {item.severity}
+                    <span className="font-mono text-[10px] text-text-muted truncate">
+                      {item.host} · {item.relativeTime}
                     </span>
-                  </div>
-                  <span className="text-[12px] font-medium text-text-primary truncate">
-                    {item.title}
-                  </span>
-                  <span className="font-mono text-[10px] text-text-muted truncate">
-                    {item.host} · {item.relativeTime}
-                  </span>
-                </button>
-              ))}
+                  </button>
+                ))
+              )}
             </div>
           </div>
         )}
 
-        {onOpenAuth && (
+        {onOpenAuth && (authSupported || authSession) && (
           <button
             type="button"
             onClick={onOpenAuth}
@@ -627,7 +664,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
             <span className="material-symbols-outlined text-[15px]">
               {authSession ? 'verified_user' : 'login'}
             </span>
-            <span>
+            <span className="hidden xs:inline sm:inline">
               {authSession ? `${authSession.user.username} (${authSession.user.role})` : 'Sign In'}
             </span>
           </button>

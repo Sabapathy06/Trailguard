@@ -217,12 +217,46 @@ export interface EndpointCapabilityStatus {
   lastSync?: string | null;
 }
 
+export type StreamConnectionState = 'connected' | 'reconnecting' | 'polling' | 'disconnected';
+
+export type CapabilityState =
+  | 'operational'
+  | 'degraded'
+  | 'unavailable'
+  | 'not_configured'
+  | 'auth_required'
+  | 'unknown';
+
+export interface CapabilityStatusItem {
+  id: string;
+  label: string;
+  state: CapabilityState;
+  detail: string;
+  category: 'core' | 'pipeline' | 'intelligence' | 'response' | 'realtime';
+  configured?: boolean;
+}
+
+export interface RbacPermissions {
+  isAuthenticated: boolean;
+  role: UserRole | 'anonymous';
+  canAnalystMutate: boolean;
+  canAdminMutate: boolean;
+  canApproveOrRejectSoar: boolean;
+  canRollbackSoar: boolean;
+  canTrainMl: boolean;
+  canReadAudit: boolean;
+  canReadSoar: boolean;
+  canRunBenchmarks: boolean;
+}
+
 export interface SystemStatus {
   service_name: string;
   connection_status: BackendConnectionState;
   last_updated: string;
   lastSuccessfulSync?: string | null;
   database?: string;
+  databaseBackend?: string;
+  streamState?: StreamConnectionState;
   connectionState: BackendConnectionState;
   apiBaseUrl: string;
   latencyMs: number | null;

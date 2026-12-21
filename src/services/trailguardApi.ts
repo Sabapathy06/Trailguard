@@ -17,6 +17,7 @@ import {
   Severity,
   SoarActiveResponseConfig,
   SoarTierSummary,
+  StreamConnectionState,
   SystemStatus,
   ThreatAnalysis,
   TimelineStep,
@@ -25,6 +26,7 @@ import {
 import {
   computeDashboardMetrics,
   computeRelativeTime,
+  formatDatabaseLabel,
   formatDisplayTimestamp,
   parseTimestampMs,
   sanitizeApiUrlForDisplay,
@@ -262,11 +264,11 @@ export async function checkHealth(): Promise<SystemStatus> {
       lastChecked: checkedAt,
       tools: [
         { name: 'FastAPI Core API', status: 'disconnected', detail: 'No VITE_API_BASE_URL set' },
-        { name: 'SQLite Telemetry Store', status: 'unavailable', detail: 'No backend data loaded' },
+        { name: 'Backend Database', status: 'unavailable', detail: 'No backend data loaded' },
         { name: 'Event Ingestion Pipeline', status: 'disconnected', detail: 'Backend not configured' },
         { name: 'Incident Read API', status: 'disconnected', detail: 'Backend not configured' },
         { name: 'ML & AI Investigation Service', status: 'unavailable', detail: 'Backend not configured' },
-        { name: 'SOAR & Incident Write API', status: 'unavailable', detail: 'Read-only UI · backend endpoints unavailable' },
+        { name: 'SOAR & Audit Ledger API', status: 'unavailable', detail: 'Backend endpoints not configured' },
       ],
     };
   }
@@ -274,6 +276,7 @@ export async function checkHealth(): Promise<SystemStatus> {
   const res = await fetchJsonWithTimeout<{
     status?: string;
     database?: string;
+    database_backend?: string;
     service_name?: string;
     connection_status?: BackendConnectionState;
     last_updated?: string;
@@ -285,12 +288,15 @@ export async function checkHealth(): Promise<SystemStatus> {
 
   if (!res.ok || res.data?.status === 'error') {
     const errDetail = res.ok ? 'Backend reported health error status' : res.error;
+    const errDbBackend = res.ok ? res.data?.database_backend : undefined;
+    const errDbLabel = formatDatabaseLabel(errDbBackend);
     return {
       service_name: 'TrailGuard FastAPI Backend',
       connection_status: 'disconnected',
       last_updated: isoTimestamp,
       lastSuccessfulSync: null,
       database: res.ok ? res.data?.database ?? 'error' : 'disconnected',
+      databaseBackend: errDbBackend,
       connectionState: 'disconnected',
       apiBaseUrl: safeBaseUrl,
       latencyMs: null,
@@ -300,11 +306,11 @@ export async function checkHealth(): Promise<SystemStatus> {
       lastChecked: checkedAt,
       tools: [
         { name: 'FastAPI Core API', status: 'disconnected', detail: errDetail },
-        { name: 'SQLite Telemetry Store', status: 'unavailable', detail: 'Backend unreachable' },
+        { name: errDbLabel, status: 'unavailable', detail: 'Backend unreachable' },
         { name: 'Event Ingestion Pipeline', status: 'disconnected', detail: 'Backend unreachable' },
         { name: 'Incident Read API', status: 'disconnected', detail: 'Backend unreachable' },
         { name: 'ML & AI Investigation Service', status: 'unavailable', detail: 'Backend unreachable' },
-        { name: 'SOAR & Incident Write API', status: 'unavailable', detail: 'Backend unreachable' },
+        { name: 'SOAR & Audit Ledger API', status: 'unavailable', detail: 'Backend unreachable' },
       ],
     };
   }
@@ -312,6 +318,8 @@ export async function checkHealth(): Promise<SystemStatus> {
   const serviceName = res.data?.service_name || 'TrailGuard API';
   const lastUpdated = res.data?.last_updated || isoTimestamp;
   const dbStatus = res.data?.database || 'connected';
+  const dbBackend = res.data?.database_backend;
+  const dbLabel = formatDatabaseLabel(dbBackend);
   let mlInfo = res.data?.ml;
   let aiInfo = res.data?.ai;
   const authInfo = res.data?.auth;
@@ -330,7 +338,7 @@ export async function checkHealth(): Promise<SystemStatus> {
   }
 
   const mlDetail = mlInfo
-    ? `${mlInfo.model_version}${mlInfo.is_provisional ? ' (provisional baseline)' : ` (${mlInfo.training_samples} samples)`} · AI: ${aiInfo?.configured ? aiInfo.model : 'local synthesis (GEMINI_API_KEY unset)'}`
+    ? `${mlInfo.model_version}${mlInfo.is_provisional ? ' (provisional baseline)' : ` (${mlInfo.training_samples} samples)`} · AI: ${aiInfo?.configured ? aiInfo.model : 'local synthesis (external LLM not configured)'}`
     : 'POST /api/events/{event_id}/analyze active';
 
   return {
@@ -339,6 +347,7 @@ export async function checkHealth(): Promise<SystemStatus> {
     last_updated: lastUpdated,
     lastSuccessfulSync: isoTimestamp,
     database: dbStatus,
+    databaseBackend: dbBackend,
     connectionState: 'connected',
     apiBaseUrl: safeBaseUrl,
     latencyMs: res.latencyMs,
@@ -346,15 +355,15 @@ export async function checkHealth(): Promise<SystemStatus> {
     ml: mlInfo,
     ai: aiInfo,
     auth: authInfo,
-    message: `Connected to ${serviceName} at ${safeBaseUrl} (${res.latencyMs}ms · DB ${dbStatus}).`,
+    message: `Connected to ${serviceName} at ${safeBaseUrl} (${res.latencyMs}ms · ${dbLabel} ${dbStatus}).`,
     error: null,
     lastChecked: checkedAt,
     tools: [
       { name: 'FastAPI Core API', status: 'connected', detail: `HTTP 200 · ${res.latencyMs}ms` },
       {
-        name: 'SQLite Telemetry Store',
+        name: dbLabel,
         status: dbStatus === 'connected' ? 'connected' : 'unavailable',
-        detail: `Database: ${dbStatus} (/api/alerts, /api/incidents, /api/metrics)`,
+        detail: `${dbLabel}: ${dbStatus} (/api/alerts, /api/incidents, /api/metrics)`,
       },
       {
         name: 'Event Ingestion Pipeline',
@@ -374,11 +383,11 @@ export async function checkHealth(): Promise<SystemStatus> {
         detail: mlDetail,
       },
       {
-        name: 'SOAR Dry-Run & Audit Ledger',
+        name: 'SOAR Active Response & Audit Ledger',
         status: hasSession ? 'connected' : 'disconnected',
         detail: hasSession
-          ? 'Authenticated RBAC session · Dry-run SOAR & /api/audit active'
-          : 'RBAC Sign-In required for SOAR proposals & /api/audit',
+          ? 'Authenticated RBAC session · Admin required for approve/reject/rollback'
+          : 'Sign in required for SOAR proposals & /api/audit',
       },
     ],
   };
@@ -2512,28 +2521,62 @@ export interface LiveStreamMessage {
   data?: Record<string, unknown>;
 }
 
+export interface LiveStreamOptions {
+  onStateChange?: (state: StreamConnectionState) => void;
+  onUnauthorized?: () => void;
+  maxBackoffMs?: number;
+  initialRetryDelayMs?: number;
+}
+
 /**
  * Subscribe to FastAPI GET /api/stream (SSE) using fetch + Authorization Bearer header
- * so session tokens are never leaked in query strings. Falls back gracefully if unsupported (404/401).
+ * so session tokens are never leaked in query strings. Reports explicit 4-state lifecycle:
+ * 'connected' | 'reconnecting' | 'polling' | 'disconnected'.
  */
 export function subscribeToLiveEvents(
   onEvent: (msg: LiveStreamMessage) => void,
-  onStatusChange?: (connected: boolean) => void
+  onStatusChange?: (connected: boolean) => void,
+  options?: LiveStreamOptions
 ): () => void {
+  const emitState = (state: StreamConnectionState) => {
+    options?.onStateChange?.(state);
+    onStatusChange?.(state === 'connected');
+  };
+
   const baseUrl = getApiBaseUrl();
   if (!baseUrl) {
-    onStatusChange?.(false);
+    emitState('disconnected');
     return () => {};
   }
 
   let closed = false;
   let controller: AbortController | null = null;
   let retryTimer: ReturnType<typeof setTimeout> | null = null;
-  let retryDelayMs = 2000;
+  const initialDelay = options?.initialRetryDelayMs ?? 2000;
+  const maxBackoff = options?.maxBackoffMs ?? 15000;
+  let retryDelayMs = initialDelay;
+  let consecutiveFailures = 0;
+
+  const scheduleReconnect = () => {
+    if (closed) return;
+    consecutiveFailures += 1;
+    // After 3 consecutive failures, report polling fallback while continuing gentle retry
+    emitState(consecutiveFailures >= 3 ? 'polling' : 'reconnecting');
+    const delay = consecutiveFailures >= 3 ? Math.max(maxBackoff, 15000) : retryDelayMs;
+    retryTimer = setTimeout(() => {
+      retryTimer = null;
+      void connect();
+    }, delay);
+    retryDelayMs = Math.min(retryDelayMs * 2, maxBackoff);
+  };
 
   const connect = async () => {
     if (closed) return;
-    controller = new AbortController();
+    if (controller) {
+      controller.abort();
+    }
+    const localController = new AbortController();
+    controller = localController;
     const headers: Record<string, string> = { Accept: 'text/event-stream' };
     const session = getAuthSession();
     if (session?.token) {
@@ -2544,26 +2587,34 @@ export function subscribeToLiveEvents(
       const response = await fetch(`${baseUrl}/api/stream`, {
         method: 'GET',
         headers,
-        signal: controller.signal,
+        signal: localController.signal,
         cache: 'no-store',
       });
-      if (response.status === 404 || response.status === 401 || response.status === 403) {
-        // Endpoint unavailable or unauthenticated; let fallback polling handle updates cleanly.
-        onStatusChange?.(false);
+      if (closed || controller !== localController) return;
+
+      if (response.status === 401) {
+        emitState('polling');
+        options?.onUnauthorized?.();
+        return;
+      }
+      if (response.status === 403 || response.status === 404 || response.status === 405) {
+        // Endpoint unsupported or forbidden; fall back to polling cleanly without retry spam.
+        emitState('polling');
         return;
       }
       if (!response.ok || !response.body) {
         throw new Error(`HTTP ${response.status}`);
       }
 
-      onStatusChange?.(true);
-      retryDelayMs = 2000;
+      consecutiveFailures = 0;
+      retryDelayMs = initialDelay;
+      emitState('connected');
 
       const reader = response.body.getReader();
       const decoder = new TextDecoder();
       let buffer = '';
 
-      while (!closed) {
+      while (!closed && controller === localController) {
         const { done, value } = await reader.read();
         if (done) break;
         buffer += decoder.decode(value, { stream: true });
@@ -2586,13 +2637,11 @@ export function subscribeToLiveEvents(
         }
       }
     } catch {
-      if (closed) return;
+      if (closed || controller !== localController) return;
     }
 
-    onStatusChange?.(false);
-    if (!closed) {
-      retryTimer = setTimeout(() => void connect(), retryDelayMs);
-      retryDelayMs = Math.min(retryDelayMs * 2, 15000);
+    if (!closed && controller === localController) {
+      scheduleReconnect();
     }
   };
 
@@ -2600,9 +2649,15 @@ export function subscribeToLiveEvents(
 
   return () => {
     closed = true;
-    onStatusChange?.(false);
-    if (retryTimer) clearTimeout(retryTimer);
-    if (controller) controller.abort();
+    if (retryTimer) {
+      clearTimeout(retryTimer);
+      retryTimer = null;
+    }
+    if (controller) {
+      controller.abort();
+      controller = null;
+    }
+    emitState('disconnected');
   };
 }
 

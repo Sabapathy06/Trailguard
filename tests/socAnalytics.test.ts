@@ -4,11 +4,15 @@ import http from 'node:http';
 import { INITIAL_ALERTS, INITIAL_INCIDENTS } from '../src/data/mockSocData';
 import {
   buildAlertsCsvContent,
+  buildCapabilityMatrix,
   buildSystemEndpointStatuses,
   computeDashboardMetrics,
+  computeRbacPermissions,
   computeRelativeTime,
+  deduplicateAlerts,
   filterAlerts,
   filterAlertsByTimeRange,
+  formatDatabaseLabel,
   formatDisplayTimestamp,
   pruneStaleInvestigationCache,
   sanitizeApiUrlForDisplay,
@@ -44,6 +48,7 @@ import {
   normalizeThreatAnalysisFromApi,
   setAuthSession,
   setRuntimeApiBaseUrl,
+  subscribeToLiveEvents,
   trainMlModelApi,
   updateAlertStatusApi,
   updateIncidentApi,
@@ -1991,3 +1996,339 @@ test('verifyAuthSession validates with /api/auth/me, clears on 401, preserves on
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });
+
+test('Production Readiness: formatDatabaseLabel returns accurate engine name or neutral fallback', () => {
+  assert.equal(formatDatabaseLabel('postgresql'), 'PostgreSQL');
+  assert.equal(formatDatabaseLabel('PostgreSQL 16'), 'PostgreSQL');
+  assert.equal(formatDatabaseLabel('postgres'), 'PostgreSQL');
+  assert.equal(formatDatabaseLabel('sqlite'), 'SQLite');
+  assert.equal(formatDatabaseLabel('SQLite3'), 'SQLite');
+  assert.equal(formatDatabaseLabel(''), 'Backend Database');
+  assert.equal(formatDatabaseLabel(undefined), 'Backend Database');
+  assert.equal(formatDatabaseLabel(null), 'Backend Database');
+  assert.equal(formatDatabaseLabel('unknown_engine'), 'Backend Database');
+});
+
+test('Production Readiness: computeRbacPermissions enforces strict backend Analyst vs Admin separation', () => {
+  const mkSession = (role: 'admin' | 'analyst' | 'viewer') => ({
+    token: 'tok-test',
+    user: { user_id: 'U-1', username: role, display_name: role, role },
+  });
+
+  // Anonymous
+  const anon = computeRbacPermissions({ session: null, authSupported: true, backendConnected: true });
+  assert.equal(anon.isAuthenticated, false);
+  assert.equal(anon.canAnalystMutate, false);
+  assert.equal(anon.canAdminMutate, false);
+  assert.equal(anon.canReadAudit, false);
+  assert.equal(anon.canReadSoar, false);
+  assert.equal(anon.canApproveOrRejectSoar, false);
+  assert.equal(anon.canRollbackSoar, false);
+  assert.equal(anon.canTrainMl, false);
+
+  // Viewer
+  const viewer = computeRbacPermissions({ session: mkSession('viewer'), authSupported: true, backendConnected: true });
+  assert.equal(viewer.isAuthenticated, true);
+  assert.equal(viewer.canAnalystMutate, false);
+  assert.equal(viewer.canReadAudit, false);
+  assert.equal(viewer.canReadSoar, false);
+  assert.equal(viewer.canApproveOrRejectSoar, false);
+  assert.equal(viewer.canRollbackSoar, false);
+  assert.equal(viewer.canTrainMl, false);
+
+  // Analyst: can triage, read audit/SOAR, run benchmarks — CANNOT approve/reject/rollback SOAR or train ML
+  const analyst = computeRbacPermissions({ session: mkSession('analyst'), authSupported: true, backendConnected: true });
+  assert.equal(analyst.canAnalystMutate, true);
+  assert.equal(analyst.canReadAudit, true);
+  assert.equal(analyst.canReadSoar, true);
+  assert.equal(analyst.canRunBenchmarks, true);
+  assert.equal(analyst.canAdminMutate, false);
+  assert.equal(analyst.canApproveOrRejectSoar, false);
+  assert.equal(analyst.canRollbackSoar, false);
+  assert.equal(analyst.canTrainMl, false);
+
+  // Admin: full permissions when connected & authSupported
+  const admin = computeRbacPermissions({ session: mkSession('admin'), authSupported: true, backendConnected: true });
+  assert.equal(admin.canAnalystMutate, true);
+  assert.equal(admin.canAdminMutate, true);
+  assert.equal(admin.canApproveOrRejectSoar, true);
+  assert.equal(admin.canRollbackSoar, true);
+  assert.equal(admin.canTrainMl, true);
+
+  // Admin while disconnected: all mutations locked
+  const offlineAdmin = computeRbacPermissions({ session: mkSession('admin'), authSupported: true, backendConnected: false });
+  assert.equal(offlineAdmin.canAnalystMutate, false);
+  assert.equal(offlineAdmin.canApproveOrRejectSoar, false);
+  assert.equal(offlineAdmin.canRollbackSoar, false);
+  assert.equal(offlineAdmin.canTrainMl, false);
+
+  // Admin while auth unsupported: locked
+  const unsupported = computeRbacPermissions({ session: mkSession('admin'), authSupported: false, backendConnected: true });
+  assert.equal(unsupported.isAuthenticated, false);
+  assert.equal(unsupported.canAdminMutate, false);
+});
+
+test('Production Readiness: buildCapabilityMatrix reports all 10 capabilities honestly across states', () => {
+  // Unconfigured offline
+  const unconfigured = buildCapabilityMatrix({
+    health: {
+      connectionState: 'disconnected',
+      database: undefined,
+      databaseBackend: undefined,
+      latencyMs: null,
+      error: 'VITE_API_BASE_URL unset',
+      apiBaseUrl: 'Not configured',
+    },
+    authSupported: false,
+    isAuthenticated: false,
+    alertsOk: null,
+    incidentsOk: null,
+    soarSupported: false,
+    streamState: 'disconnected',
+  });
+  assert.equal(unconfigured.length, 10);
+  assert.ok(unconfigured.every((c) => c.state === 'not_configured'));
+  assert.ok(unconfigured.some((c) => c.label === 'Backend Database Connectivity'));
+
+  // Connected PostgreSQL, provisional ML, no external LLM, unauthenticated, polling fallback
+  const partial = buildCapabilityMatrix({
+    health: {
+      connectionState: 'connected',
+      database: 'connected',
+      databaseBackend: 'postgresql',
+      latencyMs: 18,
+      error: null,
+      apiBaseUrl: 'https://api.example.com',
+      ml: { model_version: 'iforest-v1', is_provisional: true, training_samples: 0 },
+      ai: { configured: false, provider: 'local', model: 'local' },
+      auth: { configured: true, persistent_secret: true },
+    },
+    authSupported: true,
+    isAuthenticated: false,
+    alertsOk: true,
+    incidentsOk: true,
+    soarSupported: true,
+    streamState: 'polling',
+  });
+  const byId = Object.fromEntries(partial.map((c) => [c.id, c]));
+  assert.equal(byId.database.label, 'PostgreSQL Connectivity');
+  assert.equal(byId.database.state, 'operational');
+  assert.equal(byId.auth.state, 'auth_required');
+  assert.equal(byId.soar.state, 'auth_required');
+  assert.equal(byId.anomaly.state, 'degraded');
+  assert.equal(byId.ai.state, 'degraded');
+  assert.equal(byId.sse.state, 'degraded');
+  assert.equal(byId.ingestion.state, 'operational');
+  assert.equal(byId.normalization.state, 'operational');
+  assert.equal(byId.detection.state, 'operational');
+  assert.equal(byId.correlation.state, 'operational');
+
+  // Connected live SSE + trained ML + configured AI + authenticated live Wazuh SOAR
+  const full = buildCapabilityMatrix({
+    health: {
+      connectionState: 'connected',
+      database: 'connected',
+      databaseBackend: 'postgresql',
+      latencyMs: 12,
+      error: null,
+      apiBaseUrl: 'https://api.example.com',
+      ml: { model_version: 'iforest-v2', is_provisional: false, training_samples: 2500 },
+      ai: { configured: true, provider: 'gemini', model: 'gemini-2.5-flash' },
+      auth: { configured: true, persistent_secret: true },
+    },
+    authSupported: true,
+    isAuthenticated: true,
+    userRole: 'admin',
+    alertsOk: true,
+    incidentsOk: true,
+    soarSupported: true,
+    soarConfig: {
+      mode: 'live',
+      wazuh_api_configured: true,
+      default_agent_id_set: true,
+      verify_ssl: true,
+      supported_actions: ['firewall-drop'],
+      allowlist_counts: { ips: 2, users: 1, hosts: 1 },
+      allow_private_ip_block: false,
+    },
+    streamState: 'connected',
+  });
+  assert.ok(full.every((c) => c.state === 'operational'));
+});
+
+test('Production Readiness: deduplicateAlerts merges records without duplicates and preserves latest state', () => {
+  const existing = INITIAL_ALERTS.slice(0, 2);
+  const updatedFirst = { ...existing[0], status: 'triaged' as const };
+  const brandNew = INITIAL_ALERTS[2];
+  const merged = deduplicateAlerts(existing, [updatedFirst, brandNew]);
+  assert.equal(merged.length, 3);
+  const foundUpdated = merged.find((a) => a.event_id === existing[0].event_id);
+  assert.equal(foundUpdated?.status, 'triaged');
+});
+
+test('Production Readiness: checkHealth reads database_backend dynamically without hardcoded SQLite label', async () => {
+  let backendField: string | undefined = 'postgresql';
+  const server = http.createServer((req, res) => {
+    res.setHeader('Content-Type', 'application/json');
+    if (req.url === '/health') {
+      res.writeHead(200);
+      res.end(
+        JSON.stringify({
+          status: 'ok',
+          database: 'connected',
+          ...(backendField ? { database_backend: backendField } : {}),
+        })
+      );
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const addr = server.address();
+  assert.ok(addr && typeof addr !== 'string');
+  setRuntimeApiBaseUrl(`http://127.0.0.1:${addr.port}`);
+
+  try {
+    const pgHealth = await checkHealth();
+    assert.equal(pgHealth.databaseBackend, 'postgresql');
+    assert.ok(pgHealth.message.includes('PostgreSQL'));
+    assert.ok(pgHealth.tools.some((t) => t.name === 'PostgreSQL'));
+
+    backendField = undefined;
+    const unknownHealth = await checkHealth();
+    assert.ok(unknownHealth.message.includes('Backend Database'));
+    assert.ok(unknownHealth.tools.some((t) => t.name === 'Backend Database'));
+  } finally {
+    setRuntimeApiBaseUrl('');
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test('Production Readiness (Mocked SSE): subscribeToLiveEvents handles connected, Bearer header, 401 expiry, 404 fallback, reconnect recovery, and cleanup', async () => {
+  let mode: 'stream' | '401' | '404' | 'flaky_503' = 'stream';
+  let requestCount = 0;
+  let seenAuthHeader = '';
+  let seenUrl = '';
+  let flakyHits = 0;
+
+  const server = http.createServer((req, res) => {
+    requestCount += 1;
+    seenUrl = req.url || '';
+    seenAuthHeader = String(req.headers.authorization || '');
+
+    if (mode === '401') {
+      res.writeHead(401, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ detail: 'Unauthorized' }));
+      return;
+    }
+    if (mode === '404') {
+      res.writeHead(404, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ detail: 'Not Found' }));
+      return;
+    }
+    if (mode === 'flaky_503') {
+      flakyHits += 1;
+      if (flakyHits === 1) {
+        res.writeHead(503, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ detail: 'Temporary restart' }));
+        return;
+      }
+    }
+
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream',
+      'Cache-Control': 'no-cache',
+      Connection: 'keep-alive',
+    });
+    res.write(`data: ${JSON.stringify({ type: 'alert_created', data: { event_id: 'EVT-SSE-1' } })}\n\n`);
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const addr = server.address();
+  assert.ok(addr && typeof addr !== 'string');
+  setRuntimeApiBaseUrl(`http://127.0.0.1:${addr.port}`);
+  setAuthSession({
+    token: 'secret-bearer-token-sse',
+    user: { user_id: 'U-9', username: 'admin', display_name: 'Admin', role: 'admin' },
+  });
+
+  const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+  try {
+    // 1. Connected SSE receives event and sends Bearer token in header (not query string)
+    const states1: string[] = [];
+    const events1: string[] = [];
+    const unsub1 = subscribeToLiveEvents(
+      (msg) => events1.push(msg.type),
+      undefined,
+      { onStateChange: (s) => states1.push(s), initialRetryDelayMs: 50, maxBackoffMs: 120 }
+    );
+    await wait(120);
+    unsub1();
+    assert.equal(seenUrl, '/api/stream');
+    assert.equal(seenUrl.includes('token='), false);
+    assert.equal(seenAuthHeader, 'Bearer secret-bearer-token-sse');
+    assert.ok(states1.includes('connected'));
+    assert.equal(states1[states1.length - 1], 'disconnected');
+    assert.deepEqual(events1, ['alert_created']);
+
+    // 2. 401 triggers onUnauthorized, enters polling fallback, and stops retrying
+    mode = '401';
+    requestCount = 0;
+    let unauthorizedCalled = false;
+    const states2: string[] = [];
+    const unsub2 = subscribeToLiveEvents(
+      () => {},
+      undefined,
+      {
+        onStateChange: (s) => states2.push(s),
+        onUnauthorized: () => {
+          unauthorizedCalled = true;
+        },
+        initialRetryDelayMs: 40,
+        maxBackoffMs: 80,
+      }
+    );
+    await wait(180);
+    unsub2();
+    assert.equal(unauthorizedCalled, true);
+    assert.equal(requestCount, 1);
+    assert.ok(states2.includes('polling'));
+
+    // 3. 404 enters polling fallback without retrying
+    mode = '404';
+    requestCount = 0;
+    const states3: string[] = [];
+    const unsub3 = subscribeToLiveEvents(
+      () => {},
+      undefined,
+      { onStateChange: (s) => states3.push(s), initialRetryDelayMs: 40, maxBackoffMs: 80 }
+    );
+    await wait(180);
+    unsub3();
+    assert.equal(requestCount, 1);
+    assert.ok(states3.includes('polling'));
+
+    // 4. Transient 503 emits reconnecting then recovers to connected
+    mode = 'flaky_503';
+    flakyHits = 0;
+    const states4: string[] = [];
+    const unsub4 = subscribeToLiveEvents(
+      () => {},
+      undefined,
+      { onStateChange: (s) => states4.push(s), initialRetryDelayMs: 50, maxBackoffMs: 120 }
+    );
+    await wait(240);
+    unsub4();
+    assert.ok(states4.includes('reconnecting'));
+    assert.ok(states4.includes('connected'));
+    assert.equal(states4[states4.length - 1], 'disconnected');
+  } finally {
+    clearAuthSession();
+    setRuntimeApiBaseUrl('');
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+

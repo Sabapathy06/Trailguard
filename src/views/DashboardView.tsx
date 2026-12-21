@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import {
   AlertEvent,
+  CapabilityStatusItem,
   DashboardMetrics,
   DataOrigin,
   Incident,
@@ -10,6 +11,7 @@ import {
   TimeRangeFilter,
 } from '../types/soc';
 import { filterAlertsByTimeRange } from '../utils/socAnalytics';
+import { CapabilityStatusPanel } from '../components/CapabilityStatusPanel';
 
 interface DashboardViewProps {
   alerts: AlertEvent[];
@@ -34,6 +36,8 @@ interface DashboardViewProps {
   authSupported?: boolean;
   onOpenAuth?: () => void;
   onInspectAlert: (alertId: string) => void;
+  capabilities?: CapabilityStatusItem[];
+  lastSuccessfulSync?: string | null;
 }
 
 const TIME_RANGES: Array<{ id: TimeRangeFilter; label: string }> = [
@@ -65,6 +69,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   authSupported = false,
   onOpenAuth,
   onInspectAlert,
+  capabilities = [],
+  lastSuccessfulSync = null,
 }) => {
   const effectiveAlertsOrigin = alertsOrigin ?? metrics.dataOrigin;
   const [refreshing, setRefreshing] = useState(false);
@@ -83,14 +89,16 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   );
 
   const pipelineStages = useMemo(() => {
-    const ingestConnected = isBackendConnected;
+    const ingestConnected = isBackendConnected && systemStatus.database === 'connected';
+    const alertsSynced = isBackendConnected && effectiveAlertsOrigin === 'backend' && !alertsError;
+    const incidentsSynced = isBackendConnected && (incidentsOrigin ?? 'none') === 'backend';
     const aiTool = systemStatus.tools.find((t) => t.name.includes('AI'));
-    const soarTool = systemStatus.tools.find((t) => t.name.includes('SOAR'));
+    const soarCap = capabilities.find((c) => c.id === 'soar');
     return [
       {
         id: 'collect',
         label: 'Collect',
-        status: ingestConnected ? 'CONNECTED' : 'UNAVAILABLE',
+        status: ingestConnected ? 'OPERATIONAL' : isBackendConnected ? 'DEGRADED' : 'UNAVAILABLE',
         icon: 'sensors',
         colorClass: ingestConnected
           ? 'text-primary bg-surface-container-high shadow-[0_0_12px_rgba(70,239,207,0.3)]'
@@ -103,63 +111,99 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       {
         id: 'normalize',
         label: 'Normalize',
-        status: 'SCHEMA OK',
+        status: !isBackendConnected ? 'UNAVAILABLE' : alertsSynced ? 'OPERATIONAL' : 'DEGRADED',
         icon: 'database',
-        colorClass: 'text-primary bg-surface-container-high',
-        statusClass: 'text-status-operational',
-        detail: `Validating ${metrics.totalEvents} scoped events against SecurityEvent schema (low/medium/high/critical).`,
+        colorClass: alertsSynced
+          ? 'text-primary bg-surface-container-high'
+          : 'text-text-muted bg-surface-container',
+        statusClass: alertsSynced ? 'text-status-operational' : 'text-severity-medium',
+        detail: isBackendConnected
+          ? `Validating ${metrics.totalEvents} scoped events against SecurityEvent schema (low/medium/high/critical).`
+          : 'Schema normalization requires an active FastAPI backend connection.',
       },
       {
         id: 'detect',
         label: 'Detect',
-        status: `${metrics.totalAlerts} ALERTS`,
+        status: !isBackendConnected ? 'UNAVAILABLE' : alertsSynced ? `${metrics.totalAlerts} ALERTS` : 'DEGRADED',
         icon: 'fingerprint',
-        colorClass: 'text-primary bg-surface-container-high',
-        statusClass: 'text-status-operational',
-        detail: `${metrics.severityCounts.critical} critical, ${metrics.severityCounts.high} high, ${metrics.severityCounts.medium} medium, ${metrics.severityCounts.low} low in ${timeRange}.`,
+        colorClass: alertsSynced
+          ? 'text-primary bg-surface-container-high'
+          : 'text-text-muted bg-surface-container',
+        statusClass: alertsSynced ? 'text-status-operational' : 'text-severity-medium',
+        detail: isBackendConnected
+          ? `${metrics.severityCounts.critical} critical, ${metrics.severityCounts.high} high, ${metrics.severityCounts.medium} medium, ${metrics.severityCounts.low} low in ${timeRange}.`
+          : 'MITRE ATT&CK detection engine is unavailable while backend is disconnected.',
       },
       {
         id: 'correlate',
         label: 'Correlate',
-        status: `${metrics.activeIncidents} ACTIVE`,
+        status: !isBackendConnected ? 'UNAVAILABLE' : incidentsSynced ? `${metrics.activeIncidents} ACTIVE` : 'DEGRADED',
         icon: 'hub',
-        colorClass: 'text-secondary bg-surface-container-high',
-        statusClass: 'text-secondary',
-        detail: `Grouping related telemetry into ${metrics.activeIncidents} active and ${metrics.resolvedIncidents} resolved incident dossiers.`,
+        colorClass: incidentsSynced
+          ? 'text-secondary bg-surface-container-high'
+          : 'text-text-muted bg-surface-container',
+        statusClass: incidentsSynced ? 'text-secondary' : 'text-severity-medium',
+        detail: isBackendConnected
+          ? `Grouping related telemetry into ${metrics.activeIncidents} active and ${metrics.resolvedIncidents} resolved incident dossiers.`
+          : 'Incident correlation requires an active FastAPI backend connection.',
       },
       {
         id: 'investigate',
         label: 'Investigate',
         status: isBackendConnected
           ? aiTool?.status === 'connected'
-            ? 'ANALYZE API'
+            ? systemStatus.ai?.configured
+              ? 'HYBRID AI'
+              : 'LOCAL SYNTHESIS'
             : 'UNAVAILABLE'
           : 'UNAVAILABLE',
         icon: 'auto_awesome',
-        colorClass: 'text-text-secondary bg-surface-container',
+        colorClass:
+          isBackendConnected && aiTool?.status === 'connected'
+            ? 'text-primary bg-surface-container-high'
+            : 'text-text-secondary bg-surface-container',
         statusClass:
           isBackendConnected && aiTool?.status === 'connected'
-            ? 'text-status-operational'
+            ? systemStatus.ai?.configured
+              ? 'text-status-operational'
+              : 'text-severity-high'
             : 'text-text-muted',
         detail:
           isBackendConnected && aiTool?.status === 'connected'
             ? systemStatus.ml
-              ? `${systemStatus.ml.model_version} + hybrid rules active via /api/events/{id}/analyze${systemStatus.ai?.configured ? ' (Gemini AI enabled)' : ' (local synthesis)'}.`
-              : 'RuleBasedInvestigator (severity-priority-v1) active via /api/events/{id}/analyze; external LLM/ML pending.'
-            : 'Separates severity classification, anomaly/priority score, and investigation explanation.',
+              ? `${systemStatus.ml.model_version} + hybrid rules active via /api/events/{id}/analyze (${systemStatus.ai?.configured ? `AI: ${systemStatus.ai.model}` : 'local deterministic synthesis'}).`
+              : 'Hybrid threat investigation active via /api/events/{id}/analyze.'
+            : 'Connect the backend to run anomaly scoring and hybrid investigation explanations.',
       },
       {
         id: 'respond',
         label: 'Respond',
-        status: soarTool?.status === 'connected' ? 'SOAR GATE' : 'UNAVAILABLE',
+        status: !isBackendConnected
+          ? 'UNAVAILABLE'
+          : soarCap?.state === 'operational'
+            ? 'SOAR READY'
+            : soarCap?.state === 'auth_required'
+              ? 'AUTH REQUIRED'
+              : soarCap?.state === 'degraded'
+                ? 'DEGRADED'
+                : 'UNAVAILABLE',
         icon: 'shield',
-        colorClass: 'text-text-muted bg-surface-container',
-        statusClass: 'text-text-muted',
+        colorClass:
+          soarCap?.state === 'operational'
+            ? 'text-primary bg-surface-container-high'
+            : 'text-text-muted bg-surface-container',
+        statusClass:
+          soarCap?.state === 'operational'
+            ? 'text-status-operational'
+            : soarCap?.state === 'auth_required' || soarCap?.state === 'degraded'
+              ? 'text-severity-medium'
+              : 'text-text-muted',
         detail:
-          'No automatic firewall blocking runs in-browser; response proposals are staged pending FastAPI SOAR integration.',
+          soarCap?.detail ??
+          'Tiered SOAR active response: Admin approval and rollback enforced server-side in /api/soar/*.',
       },
     ];
-  }, [isBackendConnected, systemStatus, metrics, timeRange]);
+  }, [isBackendConnected, effectiveAlertsOrigin, alertsError, incidentsOrigin, systemStatus, metrics, timeRange, capabilities]);
 
   const activeStage =
     pipelineStages.find((s) => s.id === selectedStageId) ?? pipelineStages[3];
@@ -1169,6 +1213,16 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </button>
         </div>
       </div>
+
+      {capabilities.length > 0 && (
+        <CapabilityStatusPanel
+          capabilities={capabilities}
+          compact
+          isLoading={isLoading}
+          onRefresh={onRefreshTelemetry}
+          lastSynced={lastSuccessfulSync ? systemStatus.lastChecked : null}
+        />
+      )}
 
       {/* Bottom Provenance Stamp */}
       <div className="flex flex-col sm:flex-row items-center justify-between gap-2 pt-1 pb-4 text-text-muted font-mono text-[11px]">
