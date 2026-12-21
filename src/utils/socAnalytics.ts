@@ -1,10 +1,16 @@
 import {
   Alert,
+  AuthSession,
+  CapabilityState,
+  CapabilityStatusItem,
   DashboardMetrics,
   DataOrigin,
   EndpointCapabilityStatus,
   Incident,
+  RbacPermissions,
   Severity,
+  SoarActiveResponseConfig,
+  StreamConnectionState,
   SystemStatus,
   ThreatAnalysis,
   TimeRangeFilter,
@@ -409,10 +415,281 @@ export function sanitizeApiUrlForDisplay(rawUrl: string): string {
   }
 }
 
+export function formatDatabaseLabel(databaseBackend?: string | null): string {
+  const normalized = (databaseBackend ?? '').trim().toLowerCase();
+  if (normalized === 'postgresql' || normalized === 'postgres' || normalized.startsWith('postgres')) {
+    return 'PostgreSQL';
+  }
+  if (normalized === 'sqlite' || normalized.startsWith('sqlite')) {
+    return 'SQLite';
+  }
+  return 'Backend Database';
+}
+
+export function computeRbacPermissions(params: {
+  session: AuthSession | null;
+  authSupported: boolean;
+  backendConnected: boolean;
+}): RbacPermissions {
+  const role = params.session?.user.role ?? 'anonymous';
+  const isAuthenticated = Boolean(params.session?.token) && params.authSupported;
+  const active = params.backendConnected && isAuthenticated;
+  const isAnalystOrAdmin = active && (role === 'analyst' || role === 'admin');
+  const isAdmin = active && role === 'admin';
+
+  return {
+    isAuthenticated,
+    role,
+    // Matches backend/app/main.py: require_analyst_or_admin
+    canAnalystMutate: isAnalystOrAdmin,
+    canReadAudit: isAnalystOrAdmin,
+    canReadSoar: isAnalystOrAdmin,
+    canRunBenchmarks: isAnalystOrAdmin,
+    // Matches backend/app/main.py: require_admin (SOAR approve/reject/rollback & ML train)
+    canAdminMutate: isAdmin,
+    canApproveOrRejectSoar: isAdmin,
+    canRollbackSoar: isAdmin,
+    canTrainMl: isAdmin,
+  };
+}
+
+export function deduplicateAlerts(existing: Alert[], incoming: Alert[]): Alert[] {
+  if (incoming.length === 0) return existing;
+  const map = new Map<string, Alert>();
+  for (const alert of existing) {
+    map.set(alert.event_id || alert.id, alert);
+  }
+  for (const alert of incoming) {
+    map.set(alert.event_id || alert.id, alert);
+  }
+  return Array.from(map.values());
+}
+
+export function buildCapabilityMatrix(params: {
+  health: Pick<
+    SystemStatus,
+    'connectionState' | 'database' | 'databaseBackend' | 'latencyMs' | 'error' | 'ml' | 'ai' | 'auth' | 'apiBaseUrl'
+  >;
+  authSupported: boolean;
+  isAuthenticated: boolean;
+  userRole?: string | null;
+  alertsOk: boolean | null;
+  incidentsOk: boolean | null;
+  soarSupported: boolean;
+  soarConfig?: SoarActiveResponseConfig | null;
+  streamState: StreamConnectionState;
+}): CapabilityStatusItem[] {
+  const {
+    health,
+    authSupported,
+    isAuthenticated,
+    alertsOk,
+    incidentsOk,
+    soarSupported,
+    soarConfig,
+    streamState,
+  } = params;
+  const isUp = health.connectionState === 'connected';
+  const dbLabel = formatDatabaseLabel(health.databaseBackend);
+  const dbConnected = isUp && health.database === 'connected';
+  const dbError = isUp && health.database && health.database !== 'connected';
+
+  const notConfigured = !isUp && (!health.apiBaseUrl || health.apiBaseUrl === 'Not configured');
+
+  const offlineState = (): CapabilityState => (notConfigured ? 'not_configured' : 'unavailable');
+
+  // 1. Authentication
+  const authState: CapabilityState = !isUp
+    ? offlineState()
+    : !authSupported
+      ? 'unavailable'
+      : health.auth?.configured === false
+        ? 'not_configured'
+        : isAuthenticated
+          ? 'operational'
+          : health.auth?.persistent_secret === false
+            ? 'degraded'
+            : 'auth_required';
+  const authDetail = !isUp
+    ? notConfigured
+      ? 'Set VITE_API_BASE_URL to connect to authentication endpoints'
+      : 'Backend unreachable'
+    : !authSupported
+      ? '/api/auth endpoints not mounted on active backend'
+      : isAuthenticated
+        ? `Session active (${params.userRole ? params.userRole.toUpperCase() : 'authenticated'})${
+            health.auth?.persistent_secret === false ? ' · ephemeral token secret' : ''
+          }`
+        : 'Sign in required for analyst/admin actions, SOAR, and audit logs';
+
+  // 2. Database connectivity
+  const dbState: CapabilityState = !isUp
+    ? offlineState()
+    : dbConnected
+      ? 'operational'
+      : dbError
+        ? 'degraded'
+        : 'unknown';
+  const dbDetail = !isUp
+    ? notConfigured
+      ? 'Backend URL not configured'
+      : health.error || 'Database unreachable'
+    : `${dbLabel} · status: ${health.database ?? 'unknown'}${
+        health.latencyMs !== null ? ` (${health.latencyMs}ms)` : ''
+      }`;
+
+  // 3. Telemetry ingestion
+  const ingestState: CapabilityState = !isUp ? offlineState() : dbConnected ? 'operational' : 'degraded';
+  const ingestDetail = !isUp
+    ? 'Live event ingestion unavailable while backend is disconnected'
+    : dbConnected
+      ? 'POST /api/events/ingest, /wazuh & /telemetry ready'
+      : `Ingestion degraded while ${dbLabel} is ${health.database ?? 'unavailable'}`;
+
+  // 4. Event normalization
+  const normState: CapabilityState = !isUp
+    ? offlineState()
+    : alertsOk === true
+      ? 'operational'
+      : alertsOk === false
+        ? 'degraded'
+        : 'unknown';
+  const normDetail = !isUp
+    ? 'Schema normalization requires active backend connection'
+    : alertsOk === true
+      ? 'Normalizing SecurityEvent payloads across source adapters'
+      : alertsOk === false
+        ? 'Unable to verify live normalized events from /api/alerts'
+        : 'Waiting for first /api/alerts verification';
+
+  // 5. Detection engine (10 MITRE rules)
+  const detectState: CapabilityState = !isUp
+    ? offlineState()
+    : alertsOk === true
+      ? 'operational'
+      : alertsOk === false
+        ? 'degraded'
+        : 'unknown';
+  const detectDetail = !isUp
+    ? 'Detection rule engine offline'
+    : alertsOk === true
+      ? 'MITRE ATT&CK-mapped rule engine synced via /api/alerts'
+      : alertsOk === false
+        ? 'Detection output could not be retrieved from /api/alerts'
+        : 'Waiting for detection feed sync';
+
+  // 6. Event correlation
+  const corrState: CapabilityState = !isUp
+    ? offlineState()
+    : incidentsOk === true
+      ? 'operational'
+      : incidentsOk === false
+        ? 'degraded'
+        : 'unknown';
+  const corrDetail = !isUp
+    ? 'Incident correlation offline'
+    : incidentsOk === true
+      ? 'Correlating alerts into incident timelines via /api/incidents'
+      : incidentsOk === false
+        ? 'Unable to retrieve correlated incidents from /api/incidents'
+        : 'Waiting for incident feed sync';
+
+  // 7. Anomaly detection (ML IsolationForest)
+  const mlState: CapabilityState = !isUp
+    ? offlineState()
+    : !health.ml
+      ? 'unknown'
+      : health.ml.is_provisional
+        ? 'degraded'
+        : 'operational';
+  const mlDetail = !isUp
+    ? 'Anomaly scoring unavailable offline'
+    : !health.ml
+      ? 'ML status not reported by backend (/api/ml/status)'
+      : health.ml.is_provisional
+        ? `${health.ml.model_version} · provisional baseline (${health.ml.training_samples} samples)`
+        : `${health.ml.model_version} · trained on ${health.ml.training_samples} samples`;
+
+  // 8. Hybrid AI investigation
+  const aiState: CapabilityState = !isUp
+    ? offlineState()
+    : !health.ai
+      ? 'unknown'
+      : health.ai.configured
+        ? 'operational'
+        : 'degraded';
+  const aiDetail = !isUp
+    ? 'Hybrid AI investigation unavailable offline'
+    : !health.ai
+      ? 'AI provider status not reported (/api/ml/status)'
+      : health.ai.configured
+        ? `Hybrid live provider active (${health.ai.model})`
+        : 'Local deterministic synthesis active (external LLM not configured)';
+
+  // 9. SOAR active response
+  const soarState: CapabilityState = !isUp
+    ? offlineState()
+    : !soarSupported
+      ? 'unavailable'
+      : !isAuthenticated
+        ? 'auth_required'
+        : soarConfig?.mode === 'live' && !soarConfig.wazuh_api_configured
+          ? 'degraded'
+          : soarConfig?.mode === 'live' && soarConfig.wazuh_api_configured
+            ? 'operational'
+            : 'operational';
+  const soarDetail = !isUp
+    ? 'SOAR active response unavailable offline'
+    : !soarSupported
+      ? '/api/soar endpoints not mounted on active backend'
+      : !isAuthenticated
+        ? 'Authentication required to inspect queue (Admin required to approve/reject/rollback)'
+        : soarConfig?.mode === 'live' && soarConfig.wazuh_api_configured
+          ? 'LIVE Wazuh Active Response enabled · Admin confirmation required'
+          : soarConfig?.mode === 'live'
+            ? 'Live mode requested, but Wazuh API is not configured (safely degraded)'
+            : 'Safe DRY-RUN mode active · no host changes executed';
+
+  // 10. Real-time SSE connection
+  const sseState: CapabilityState = !isUp
+    ? offlineState()
+    : streamState === 'connected'
+      ? 'operational'
+      : streamState === 'reconnecting'
+        ? 'degraded'
+        : streamState === 'polling'
+          ? 'degraded'
+          : 'unavailable';
+  const sseDetail = !isUp
+    ? 'Real-time stream disconnected'
+    : streamState === 'connected'
+      ? 'GET /api/stream (SSE) connected via Bearer header'
+      : streamState === 'reconnecting'
+        ? 'SSE interrupted — attempting exponential backoff reconnect'
+        : streamState === 'forbidden'
+          ? 'Access denied to GET /api/stream (HTTP 403)'
+          : streamState === 'polling'
+            ? 'Polling fallback active (10s interval while SSE unavailable)'
+            : 'Real-time stream inactive';
+
+  return [
+    { id: 'auth', label: 'Authentication', state: authState, detail: authDetail, category: 'core', configured: authSupported },
+    { id: 'database', label: `${dbLabel} Connectivity`, state: dbState, detail: dbDetail, category: 'core', configured: !notConfigured },
+    { id: 'ingestion', label: 'Telemetry Ingestion', state: ingestState, detail: ingestDetail, category: 'pipeline', configured: isUp },
+    { id: 'normalization', label: 'Event Normalization', state: normState, detail: normDetail, category: 'pipeline', configured: isUp },
+    { id: 'detection', label: 'Detection Engine', state: detectState, detail: detectDetail, category: 'pipeline', configured: isUp },
+    { id: 'correlation', label: 'Event Correlation', state: corrState, detail: corrDetail, category: 'pipeline', configured: isUp },
+    { id: 'anomaly', label: 'Anomaly Detection', state: mlState, detail: mlDetail, category: 'intelligence', configured: Boolean(health.ml) },
+    { id: 'ai', label: 'Hybrid AI Investigation', state: aiState, detail: aiDetail, category: 'intelligence', configured: Boolean(health.ai?.configured) },
+    { id: 'soar', label: 'SOAR Active Response', state: soarState, detail: soarDetail, category: 'response', configured: soarSupported },
+    { id: 'sse', label: 'Real-Time SSE Stream', state: sseState, detail: sseDetail, category: 'realtime', configured: isUp },
+  ];
+}
+
 export function buildSystemEndpointStatuses(params: {
   health: Pick<
     SystemStatus,
-    'connectionState' | 'database' | 'latencyMs' | 'error' | 'lastChecked' | 'ml' | 'ai' | 'auth'
+    'connectionState' | 'database' | 'databaseBackend' | 'latencyMs' | 'error' | 'lastChecked' | 'ml' | 'ai' | 'auth' | 'streamState'
   >;
   alertsOk: boolean | null;
   alertsError?: string | null;
@@ -426,11 +703,13 @@ export function buildSystemEndpointStatuses(params: {
   lastSuccessfulSync?: string | null;
 }): EndpointCapabilityStatus[] {
   const isUp = params.health.connectionState === 'connected';
+  const dbLabel = formatDatabaseLabel(params.health.databaseBackend);
   const syncStamp = params.lastSuccessfulSync ?? null;
   const mlSummary = params.health.ml
-    ? `${params.health.ml.model_version}${params.health.ml.is_provisional ? ' (provisional baseline)' : ` (${params.health.ml.training_samples} samples)`} · AI: ${params.health.ai?.provider ?? 'local'}`
-    : 'Rule-based analysis active (POST /api/events/{event_id}/analyze · severity-priority-v1; external ML/AI pending)';
+    ? `${params.health.ml.model_version}${params.health.ml.is_provisional ? ' (provisional baseline)' : ` (${params.health.ml.training_samples} samples)`} · AI: ${params.health.ai?.configured ? params.health.ai.model : 'local synthesis'}`
+    : 'Rule-based analysis active (POST /api/events/{event_id}/analyze; ML status unavailable)';
   const writeReady = isUp && params.soarOk === true;
+  const auditReady = isUp && params.auditOk === true;
 
   return [
     {
@@ -439,7 +718,7 @@ export function buildSystemEndpointStatuses(params: {
       category: 'core',
       status: isUp ? 'connected' : 'disconnected',
       detail: isUp
-        ? `HTTP 200 · database: ${params.health.database ?? 'unknown'} (${params.health.latencyMs ?? 0}ms)`
+        ? `HTTP 200 · ${dbLabel}: ${params.health.database ?? 'unknown'} (${params.health.latencyMs ?? 0}ms)`
         : params.health.error || 'FastAPI /health unreachable or disconnected',
       lastSync: isUp ? params.health.lastChecked : null,
     },
@@ -493,7 +772,7 @@ export function buildSystemEndpointStatuses(params: {
       detail: !isUp
         ? 'Requires active backend connection'
         : params.metricsOk === true
-          ? 'Synced database event, alert, and incident aggregates'
+          ? `Synced ${dbLabel} event, alert, and incident aggregates`
           : params.metricsError || 'Metrics query pending or failed',
       lastSync: isUp && params.metricsOk ? syncStamp : null,
     },
@@ -520,6 +799,46 @@ export function buildSystemEndpointStatuses(params: {
       lastSync: isUp ? params.health.lastChecked : null,
     },
     {
+      endpoint: '/api/stream',
+      method: 'GET (SSE)',
+      category: 'core',
+      status: !isUp
+        ? 'disconnected'
+        : params.health.streamState === 'connected'
+          ? 'connected'
+          : 'unavailable',
+      detail: !isUp
+        ? 'Requires active backend connection'
+        : params.health.streamState === 'connected'
+          ? 'Real-time Server-Sent Events stream active'
+          : params.health.streamState === 'reconnecting'
+            ? 'SSE reconnecting with exponential backoff'
+            : params.health.streamState === 'forbidden'
+              ? 'HTTP 403 access denied on /api/stream'
+              : 'SSE unavailable — polling fallback active',
+      lastSync: params.health.streamState === 'connected' ? syncStamp : null,
+    },
+    {
+      endpoint: '/api/audit',
+      method: 'GET',
+      category: 'operations',
+      status: !isUp
+        ? 'disconnected'
+        : auditReady
+          ? 'connected'
+          : params.authAuthenticated
+            ? 'unavailable'
+            : 'disconnected',
+      detail: !isUp
+        ? 'Requires active backend connection'
+        : auditReady
+          ? `Hash-chained audit ledger synced from ${dbLabel}`
+          : params.authAuthenticated
+            ? 'Requires Analyst/Admin role or /api/audit unavailable'
+            : 'Sign in as Analyst or Admin to read /api/audit',
+      lastSync: auditReady ? syncStamp : null,
+    },
+    {
       endpoint: '/api/incidents & /api/soar/*',
       method: 'POST/PATCH',
       category: 'soar',
@@ -533,8 +852,8 @@ export function buildSystemEndpointStatuses(params: {
         : !writeReady
           ? 'Not mounted on active FastAPI deployment (/api/soar/* returned 404 or unavailable)'
           : params.authAuthenticated
-            ? 'Authenticated analyst/admin write operations & dry-run SOAR active'
-            : 'Endpoints active — sign in via Analyst Session to unlock write/SOAR mutations',
+            ? 'Authenticated writes active (Admin required for SOAR approve/reject/rollback)'
+            : 'Endpoints active — sign in to propose or review containment actions',
       lastSync: writeReady ? syncStamp : null,
     },
   ];

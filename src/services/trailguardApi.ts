@@ -1,30 +1,35 @@
 import {
+  AgentHealthStatus,
   Alert,
+  AttackScenario,
   AuditEntry,
   AuthSession,
   AuthStatus,
   AuthUser,
   BackendConnectionState,
+  BenchmarkReport,
   DashboardMetrics,
   DataOrigin,
+  FileCaptureRecord,
   Incident,
   IncidentNote,
   IncidentStatus,
-  NotificationChannelStatus,
   ResponseQueueItem,
-  RestrictedFolder,
-  RestrictedFolderHistoryEntry,
-  RestrictedFolderUnlockResult,
   SecurityEvent,
   Severity,
+  SoarActiveResponseConfig,
+  SoarTierSummary,
+  StreamConnectionState,
   SystemStatus,
   ThreatAnalysis,
   TimelineStep,
   TimeRangeFilter,
+  UserRole,
 } from '../types/soc';
 import {
   computeDashboardMetrics,
   computeRelativeTime,
+  formatDatabaseLabel,
   formatDisplayTimestamp,
   parseTimestampMs,
   sanitizeApiUrlForDisplay,
@@ -36,97 +41,90 @@ export interface ApiResult<T> {
   connectionState: BackendConnectionState;
   statusCode?: number;
   totalCount?: number;
+  hasMore?: boolean;
   error?: string;
 }
 
-const AUTH_SESSION_STORAGE_KEY = 'trailguard-auth-session';
-const API_BASE_URL_STORAGE_KEY = 'trailguard-api-base-url';
-const DEFAULT_REQUEST_TIMEOUT_MS = 15000;
-const HEALTH_REQUEST_TIMEOUT_MS = 25000;
+const AUTH_SESSION_STORAGE_KEY = 'trailguard.auth_session';
+const API_BASE_URL_STORAGE_KEY = 'trailguard.api_base_url';
+
+export const DEFAULT_API_TIMEOUT_MS = 15_000;
+export const COLD_START_API_TIMEOUT_MS = 25_000;
 
 let runtimeApiBaseUrlOverride: string | null = null;
 let inMemoryAuthSession: AuthSession | null = null;
-let storageHydrated = false;
 
-function isValidHttpUrl(value: string): boolean {
+function readStorage(storageKind: 'session' | 'local', key: string): string | null {
   try {
-    const parsed = new URL(value);
-    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+    const store =
+      storageKind === 'session'
+        ? typeof sessionStorage !== 'undefined'
+          ? sessionStorage
+          : null
+        : typeof localStorage !== 'undefined'
+          ? localStorage
+          : null;
+    return store ? store.getItem(key) : null;
   } catch {
-    return false;
+    return null;
   }
 }
 
-function hydrateBrowserStorageOnce(): void {
-  if (storageHydrated || typeof window === 'undefined') {
-    return;
-  }
-  storageHydrated = true;
-
+function writeStorage(storageKind: 'session' | 'local', key: string, value: string | null): void {
   try {
-    const rawSession = window.sessionStorage?.getItem(AUTH_SESSION_STORAGE_KEY);
-    if (rawSession) {
-      const parsed = JSON.parse(rawSession) as Partial<AuthSession> | null;
-      if (
-        parsed &&
-        typeof parsed.token === 'string' &&
-        parsed.token.trim().length > 0 &&
-        parsed.user &&
-        typeof parsed.user.user_id === 'string' &&
-        typeof parsed.user.username === 'string' &&
-        (parsed.user.role === 'admin' ||
-          parsed.user.role === 'analyst' ||
-          parsed.user.role === 'viewer') &&
-        typeof parsed.user.display_name === 'string'
-      ) {
-        inMemoryAuthSession = {
-          token: parsed.token,
-          user: {
-            user_id: parsed.user.user_id,
-            username: parsed.user.username,
-            role: parsed.user.role,
-            display_name: parsed.user.display_name,
-            created_at:
-              typeof parsed.user.created_at === 'string' ? parsed.user.created_at : undefined,
-          },
-        };
-      } else {
-        window.sessionStorage?.removeItem(AUTH_SESSION_STORAGE_KEY);
-      }
+    const store =
+      storageKind === 'session'
+        ? typeof sessionStorage !== 'undefined'
+          ? sessionStorage
+          : null
+        : typeof localStorage !== 'undefined'
+          ? localStorage
+          : null;
+    if (!store) return;
+    if (value === null) {
+      store.removeItem(key);
+    } else {
+      store.setItem(key, value);
     }
   } catch {
-    // Ignore storage read/parse errors in restricted browsing contexts
+    // Ignore unavailable or quota-restricted Web Storage
   }
+}
 
+function parseStoredAuthSession(raw: string | null): AuthSession | null {
+  if (!raw) return null;
   try {
-    const savedBaseUrl = window.localStorage?.getItem(API_BASE_URL_STORAGE_KEY);
-    if (savedBaseUrl && isValidHttpUrl(savedBaseUrl.trim())) {
-      runtimeApiBaseUrlOverride = savedBaseUrl.trim();
+    const parsed = JSON.parse(raw) as Partial<AuthSession>;
+    if (
+      parsed &&
+      typeof parsed.token === 'string' &&
+      parsed.token.trim().length > 0 &&
+      parsed.user &&
+      typeof parsed.user.username === 'string' &&
+      typeof parsed.user.role === 'string'
+    ) {
+      return parsed as AuthSession;
     }
   } catch {
-    // Ignore storage read errors
+    // Ignore malformed JSON in sessionStorage
   }
+  return null;
 }
 
 export function getAuthSession(): AuthSession | null {
-  hydrateBrowserStorageOnce();
+  if (inMemoryAuthSession) {
+    return inMemoryAuthSession;
+  }
+  const restored = parseStoredAuthSession(readStorage('session', AUTH_SESSION_STORAGE_KEY));
+  if (restored) {
+    inMemoryAuthSession = restored;
+  }
   return inMemoryAuthSession;
 }
 
 export function setAuthSession(session: AuthSession | null): void {
-  hydrateBrowserStorageOnce();
   inMemoryAuthSession = session;
-  if (typeof window !== 'undefined') {
-    try {
-      if (session) {
-        window.sessionStorage?.setItem(AUTH_SESSION_STORAGE_KEY, JSON.stringify(session));
-      } else {
-        window.sessionStorage?.removeItem(AUTH_SESSION_STORAGE_KEY);
-      }
-    } catch {
-      // Ignore storage write errors
-    }
-  }
+  writeStorage('session', AUTH_SESSION_STORAGE_KEY, session ? JSON.stringify(session) : null);
 }
 
 export function clearAuthSession(): void {
@@ -134,9 +132,12 @@ export function clearAuthSession(): void {
 }
 
 export function getApiBaseUrl(): string {
-  hydrateBrowserStorageOnce();
   if (runtimeApiBaseUrlOverride !== null) {
     return runtimeApiBaseUrlOverride.replace(/\/+$/, '');
+  }
+  const saved = readStorage('local', API_BASE_URL_STORAGE_KEY);
+  if (saved && saved.trim()) {
+    return saved.trim().replace(/\/+$/, '');
   }
   const envBase =
     typeof import.meta !== 'undefined' && import.meta.env?.VITE_API_BASE_URL
@@ -146,20 +147,9 @@ export function getApiBaseUrl(): string {
 }
 
 export function setRuntimeApiBaseUrl(url: string): void {
-  hydrateBrowserStorageOnce();
-  const trimmed = url.trim();
+  const trimmed = url.trim().replace(/\/+$/, '');
   runtimeApiBaseUrlOverride = trimmed;
-  if (typeof window !== 'undefined') {
-    try {
-      if (trimmed && isValidHttpUrl(trimmed)) {
-        window.localStorage?.setItem(API_BASE_URL_STORAGE_KEY, trimmed);
-      } else {
-        window.localStorage?.removeItem(API_BASE_URL_STORAGE_KEY);
-      }
-    } catch {
-      // Ignore storage write errors
-    }
-  }
+  writeStorage('local', API_BASE_URL_STORAGE_KEY, trimmed ? trimmed : null);
 }
 
 function extractFastApiError(
@@ -175,6 +165,38 @@ function extractFastApiError(
       const msg = typeof errObj.message === 'string' ? errObj.message : statusText;
       return { code, message: `${code}: ${msg}` };
     }
+    // FastAPI HTTPException(detail={"status": "error", "error": {"code", "message"}})
+    // Used by backend/app/auth.py AuthError.
+    if (obj.detail && typeof obj.detail === 'object' && !Array.isArray(obj.detail)) {
+      const detailObj = obj.detail as Record<string, unknown>;
+      if (detailObj.error && typeof detailObj.error === 'object') {
+        const nested = detailObj.error as Record<string, unknown>;
+        const code = typeof nested.code === 'string' ? nested.code : `HTTP_${status}`;
+        const msg = typeof nested.message === 'string' ? nested.message : statusText;
+        return { code, message: `${code}: ${msg}` };
+      }
+      if (typeof detailObj.message === 'string') {
+        return { code: `HTTP_${status}`, message: `HTTP ${status}: ${detailObj.message}` };
+      }
+    }
+    // FastAPI / Pydantic HTTP 422 validation error array: detail: [{ loc, msg, type }]
+    if (Array.isArray(obj.detail) && obj.detail.length > 0) {
+      const messages = obj.detail
+        .map((item) => {
+          if (!item || typeof item !== 'object') return null;
+          const entry = item as { loc?: unknown; msg?: unknown };
+          const msg = typeof entry.msg === 'string' ? entry.msg : null;
+          if (!msg) return null;
+          const locParts = Array.isArray(entry.loc)
+            ? entry.loc.filter((part) => part !== 'body').map(String)
+            : [];
+          return locParts.length > 0 ? `${locParts.join('.')}: ${msg}` : msg;
+        })
+        .filter((m): m is string => Boolean(m));
+      if (messages.length > 0) {
+        return { code: 'validation_error', message: messages.join('; ') };
+      }
+    }
     if (typeof obj.detail === 'string') {
       return { code: `HTTP_${status}`, message: `HTTP ${status}: ${obj.detail}` };
     }
@@ -188,7 +210,7 @@ function extractFastApiError(
 async function fetchJsonWithTimeout<T>(
   path: string,
   options: RequestInit = {},
-  timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS
+  timeoutMs = DEFAULT_API_TIMEOUT_MS
 ): Promise<
   | { ok: true; data: T; latencyMs: number; status: number; headers: Headers }
   | { ok: false; error: string; errorCode?: string; status?: number }
@@ -244,12 +266,10 @@ async function fetchJsonWithTimeout<T>(
     return { ok: true, data, latencyMs, status: response.status, headers: response.headers };
   } catch (err) {
     const isAbort = err instanceof Error && err.name === 'AbortError';
-    const timeoutLabel =
-      timeoutMs % 1000 === 0 ? `${timeoutMs / 1000}s` : `${(timeoutMs / 1000).toFixed(1)}s`;
     const message =
       err instanceof Error
         ? isAbort
-          ? `Backend request timed out after ${timeoutLabel}.`
+          ? `Backend request timed out after ${timeoutMs % 1000 === 0 ? timeoutMs / 1000 : (timeoutMs / 1000).toFixed(1)}s.`
           : err.message
         : 'Unable to reach FastAPI backend.';
     return { ok: false, errorCode: isAbort ? 'TIMEOUT' : 'NETWORK_ERROR', error: message };
@@ -279,11 +299,11 @@ export async function checkHealth(): Promise<SystemStatus> {
       lastChecked: checkedAt,
       tools: [
         { name: 'FastAPI Core API', status: 'disconnected', detail: 'No VITE_API_BASE_URL set' },
-        { name: 'SQLite Telemetry Store', status: 'unavailable', detail: 'No backend data loaded' },
+        { name: 'Backend Database', status: 'unavailable', detail: 'No backend data loaded' },
         { name: 'Event Ingestion Pipeline', status: 'disconnected', detail: 'Backend not configured' },
         { name: 'Incident Read API', status: 'disconnected', detail: 'Backend not configured' },
         { name: 'ML & AI Investigation Service', status: 'unavailable', detail: 'Backend not configured' },
-        { name: 'SOAR & Incident Write API', status: 'unavailable', detail: 'Read-only UI · backend endpoints unavailable' },
+        { name: 'SOAR & Audit Ledger API', status: 'unavailable', detail: 'Backend endpoints not configured' },
       ],
     };
   }
@@ -291,6 +311,7 @@ export async function checkHealth(): Promise<SystemStatus> {
   const res = await fetchJsonWithTimeout<{
     status?: string;
     database?: string;
+    database_backend?: string;
     service_name?: string;
     connection_status?: BackendConnectionState;
     last_updated?: string;
@@ -298,16 +319,19 @@ export async function checkHealth(): Promise<SystemStatus> {
     ml?: SystemStatus['ml'];
     ai?: SystemStatus['ai'];
     auth?: SystemStatus['auth'];
-  }>('/health', {}, HEALTH_REQUEST_TIMEOUT_MS);
+  }>('/health', {}, COLD_START_API_TIMEOUT_MS);
 
   if (!res.ok || res.data?.status === 'error') {
     const errDetail = res.ok ? 'Backend reported health error status' : res.error;
+    const errDbBackend = res.ok ? res.data?.database_backend : undefined;
+    const errDbLabel = formatDatabaseLabel(errDbBackend);
     return {
       service_name: 'TrailGuard FastAPI Backend',
       connection_status: 'disconnected',
       last_updated: isoTimestamp,
       lastSuccessfulSync: null,
       database: res.ok ? res.data?.database ?? 'error' : 'disconnected',
+      databaseBackend: errDbBackend,
       connectionState: 'disconnected',
       apiBaseUrl: safeBaseUrl,
       latencyMs: null,
@@ -317,11 +341,11 @@ export async function checkHealth(): Promise<SystemStatus> {
       lastChecked: checkedAt,
       tools: [
         { name: 'FastAPI Core API', status: 'disconnected', detail: errDetail },
-        { name: 'SQLite Telemetry Store', status: 'unavailable', detail: 'Backend unreachable' },
+        { name: errDbLabel, status: 'unavailable', detail: 'Backend unreachable' },
         { name: 'Event Ingestion Pipeline', status: 'disconnected', detail: 'Backend unreachable' },
         { name: 'Incident Read API', status: 'disconnected', detail: 'Backend unreachable' },
         { name: 'ML & AI Investigation Service', status: 'unavailable', detail: 'Backend unreachable' },
-        { name: 'SOAR & Incident Write API', status: 'unavailable', detail: 'Backend unreachable' },
+        { name: 'SOAR & Audit Ledger API', status: 'unavailable', detail: 'Backend unreachable' },
       ],
     };
   }
@@ -329,13 +353,27 @@ export async function checkHealth(): Promise<SystemStatus> {
   const serviceName = res.data?.service_name || 'TrailGuard API';
   const lastUpdated = res.data?.last_updated || isoTimestamp;
   const dbStatus = res.data?.database || 'connected';
-  const mlInfo = res.data?.ml;
-  const aiInfo = res.data?.ai;
+  const dbBackend = res.data?.database_backend;
+  const dbLabel = formatDatabaseLabel(dbBackend);
+  let mlInfo = res.data?.ml;
+  let aiInfo = res.data?.ai;
   const authInfo = res.data?.auth;
-  const hasSession = Boolean(inMemoryAuthSession?.token);
+  const currentSession = getAuthSession();
+  const hasSession = Boolean(currentSession?.token);
+
+  if (!mlInfo || !aiInfo) {
+    const mlRes = await fetchJsonWithTimeout<{
+      ml?: SystemStatus['ml'];
+      ai?: SystemStatus['ai'];
+    }>('/api/ml/status');
+    if (mlRes.ok) {
+      mlInfo = mlInfo ?? mlRes.data?.ml;
+      aiInfo = aiInfo ?? mlRes.data?.ai;
+    }
+  }
 
   const mlDetail = mlInfo
-    ? `${mlInfo.model_version}${mlInfo.is_provisional ? ' (provisional baseline)' : ` (${mlInfo.training_samples} samples)`} · AI: ${aiInfo?.configured ? aiInfo.model : 'local synthesis (GEMINI_API_KEY unset)'}`
+    ? `${mlInfo.model_version}${mlInfo.is_provisional ? ' (provisional baseline)' : ` (${mlInfo.training_samples} samples)`} · AI: ${aiInfo?.configured ? aiInfo.model : 'local synthesis (external LLM not configured)'}`
     : 'POST /api/events/{event_id}/analyze active';
 
   return {
@@ -344,6 +382,7 @@ export async function checkHealth(): Promise<SystemStatus> {
     last_updated: lastUpdated,
     lastSuccessfulSync: isoTimestamp,
     database: dbStatus,
+    databaseBackend: dbBackend,
     connectionState: 'connected',
     apiBaseUrl: safeBaseUrl,
     latencyMs: res.latencyMs,
@@ -351,15 +390,15 @@ export async function checkHealth(): Promise<SystemStatus> {
     ml: mlInfo,
     ai: aiInfo,
     auth: authInfo,
-    message: `Connected to ${serviceName} at ${safeBaseUrl} (${res.latencyMs}ms · DB ${dbStatus}).`,
+    message: `Connected to ${serviceName} at ${safeBaseUrl} (${res.latencyMs}ms · ${dbLabel} ${dbStatus}).`,
     error: null,
     lastChecked: checkedAt,
     tools: [
       { name: 'FastAPI Core API', status: 'connected', detail: `HTTP 200 · ${res.latencyMs}ms` },
       {
-        name: 'SQLite Telemetry Store',
+        name: dbLabel,
         status: dbStatus === 'connected' ? 'connected' : 'unavailable',
-        detail: `Database: ${dbStatus} (/api/alerts, /api/incidents, /api/metrics)`,
+        detail: `${dbLabel}: ${dbStatus} (/api/alerts, /api/incidents, /api/metrics)`,
       },
       {
         name: 'Event Ingestion Pipeline',
@@ -370,7 +409,7 @@ export async function checkHealth(): Promise<SystemStatus> {
         name: 'Incident & Operations API',
         status: dbStatus === 'connected' ? 'connected' : 'unavailable',
         detail: hasSession
-          ? `Signed in (${inMemoryAuthSession?.user.username} · ${inMemoryAuthSession?.user.role})`
+          ? `Signed in (${currentSession?.user.username} · ${currentSession?.user.role})`
           : 'GET /api/incidents active · Sign in for write triage',
       },
       {
@@ -379,11 +418,11 @@ export async function checkHealth(): Promise<SystemStatus> {
         detail: mlDetail,
       },
       {
-        name: 'SOAR Dry-Run & Audit Ledger',
+        name: 'SOAR Active Response & Audit Ledger',
         status: hasSession ? 'connected' : 'disconnected',
         detail: hasSession
-          ? 'Authenticated RBAC session · Dry-run SOAR & /api/audit active'
-          : 'RBAC Sign-In required for SOAR proposals & /api/audit',
+          ? 'Authenticated RBAC session · Admin required for approve/reject/rollback'
+          : 'Sign in required for SOAR proposals & /api/audit',
       },
     ],
   };
@@ -1111,10 +1150,10 @@ function deduplicateByKey<T>(items: T[], getKey: (item: T) => string): T[] {
   return out;
 }
 
-export async function fetchAlerts(options?: {
+async function fetchAlertsPage(options?: {
   limit?: number;
   offset?: number;
-}): Promise<ApiResult<Alert[]>> {
+}): Promise<ApiResult<Alert[]> & { hasHeaderTotal?: boolean }> {
   const params = new URLSearchParams();
   if (options?.limit !== undefined) {
     params.set('limit', String(options.limit));
@@ -1129,7 +1168,7 @@ export async function fetchAlerts(options?: {
     return {
       data: [],
       dataOrigin: 'none',
-      connectionState: 'disconnected',
+      connectionState: res.status !== undefined ? 'connected' : 'disconnected',
       statusCode: res.status,
       error: res.error,
     };
@@ -1139,56 +1178,99 @@ export async function fetchAlerts(options?: {
   const uniqueAlerts = deduplicateByKey(normalized, (a) => a.event_id);
   const rawTotalHeader = res.headers.get('X-Total-Count');
   const parsedTotal = rawTotalHeader !== null ? Number(rawTotalHeader) : NaN;
+  const hasHeaderTotal = Number.isFinite(parsedTotal) && parsedTotal >= 0;
   return {
     data: uniqueAlerts,
     dataOrigin: 'backend',
     connectionState: 'connected',
     statusCode: res.status,
-    totalCount: Number.isFinite(parsedTotal) && parsedTotal >= 0 ? parsedTotal : uniqueAlerts.length,
+    totalCount: hasHeaderTotal ? parsedTotal : uniqueAlerts.length,
+    hasHeaderTotal,
   };
+}
+
+export async function fetchAlerts(options?: {
+  limit?: number;
+  offset?: number;
+}): Promise<ApiResult<Alert[]>> {
+  const page = await fetchAlertsPage(options);
+  const { hasHeaderTotal: _unused, ...result } = page;
+  return result;
 }
 
 export async function fetchAllAlerts(options?: {
   pageSize?: number;
   maxAlerts?: number;
-  startOffset?: number;
+  offset?: number;
 }): Promise<ApiResult<Alert[]>> {
-  const pageSize = Math.max(1, Math.min(100, options?.pageSize ?? 100));
-  const maxAlerts = Math.max(pageSize, options?.maxAlerts ?? 500);
-  const startOffset = Math.max(0, options?.startOffset ?? 0);
+  const pageSize = Math.min(100, Math.max(1, Math.floor(options?.pageSize ?? 100)));
+  const maxAlerts = Math.max(1, Math.floor(options?.maxAlerts ?? 500));
+  const startOffset = Math.max(0, Math.floor(options?.offset ?? 0));
 
-  const firstPage = await fetchAlerts({ limit: pageSize, offset: startOffset });
-  if (firstPage.dataOrigin !== 'backend') {
-    return firstPage;
-  }
+  let offset = startOffset;
+  let collected: Alert[] = [];
+  let knownTotal: number | undefined;
+  let hasExactTotal = false;
+  let lastStatusCode: number | undefined;
 
-  const totalCount = firstPage.totalCount ?? firstPage.data.length;
-  const combined: Alert[] = [...firstPage.data];
-  let nextOffset = startOffset + pageSize;
+  while (collected.length < maxAlerts) {
+    const requestedLimit = Math.min(pageSize, maxAlerts - collected.length);
+    const page = await fetchAlertsPage({ limit: requestedLimit, offset });
+    if (page.dataOrigin !== 'backend') {
+      if (collected.length === 0) {
+        return {
+          data: [],
+          dataOrigin: 'none',
+          connectionState: page.connectionState,
+          statusCode: page.statusCode,
+          error: page.error,
+        };
+      }
+      return {
+        data: collected,
+        dataOrigin: 'backend',
+        connectionState: 'connected',
+        statusCode: page.statusCode ?? lastStatusCode,
+        totalCount: knownTotal ?? collected.length,
+        hasMore: hasExactTotal ? startOffset + collected.length < (knownTotal ?? 0) : true,
+        error: page.error,
+      };
+    }
 
-  while (
-    combined.length < maxAlerts &&
-    nextOffset < totalCount &&
-    firstPage.data.length === pageSize
-  ) {
-    const page = await fetchAlerts({ limit: pageSize, offset: nextOffset });
-    if (page.dataOrigin !== 'backend' || page.data.length === 0) {
+    lastStatusCode = page.statusCode;
+    if (page.hasHeaderTotal && page.totalCount !== undefined) {
+      knownTotal = page.totalCount;
+      hasExactTotal = true;
+    }
+
+    if (page.data.length === 0) {
       break;
     }
-    combined.push(...page.data);
-    nextOffset += pageSize;
-    if (page.data.length < pageSize) {
+
+    collected = deduplicateByKey([...collected, ...page.data], (a) => a.event_id);
+    offset += page.data.length;
+
+    if (page.data.length < requestedLimit) {
+      break;
+    }
+    if (hasExactTotal && knownTotal !== undefined && offset >= knownTotal) {
       break;
     }
   }
 
-  const uniqueAlerts = deduplicateByKey(combined, (a) => a.event_id);
+  const finalAlerts = collected.slice(0, maxAlerts);
+  const totalCount = hasExactTotal && knownTotal !== undefined ? knownTotal : startOffset + finalAlerts.length;
+  const hasMore = hasExactTotal && knownTotal !== undefined
+    ? startOffset + finalAlerts.length < knownTotal
+    : finalAlerts.length >= maxAlerts;
+
   return {
-    data: uniqueAlerts,
+    data: finalAlerts,
     dataOrigin: 'backend',
     connectionState: 'connected',
-    statusCode: firstPage.statusCode,
-    totalCount: Math.max(totalCount, uniqueAlerts.length),
+    statusCode: lastStatusCode ?? 200,
+    totalCount,
+    hasMore,
   };
 }
 
@@ -1366,6 +1448,15 @@ export interface BackendThreatAnalysisPayload extends Partial<ThreatAnalysis> {
     detail?: string;
     color?: 'secondary' | 'high' | 'critical';
   }> | null;
+  evidence_claims?: Array<{
+    statement?: string;
+    evidence_ids?: string[];
+    rejected_evidence_ids?: string[];
+    verified?: boolean;
+  }> | null;
+  prompt_injection_detected?: boolean | null;
+  prompt_injection_signals?: string[] | null;
+  uncertain_flags?: string[] | null;
 }
 
 function parseNarrativeParagraphs(
@@ -1652,6 +1743,23 @@ export function normalizeThreatAnalysisFromApi(
     modelName: modelVersion ?? 'Unavailable',
     modelVersion,
     analysisConfidence,
+    evidenceClaims: Array.isArray(raw.evidence_claims)
+      ? raw.evidence_claims
+          .filter((c) => c && typeof c.statement === 'string')
+          .map((c) => ({
+            statement: String(c.statement ?? ''),
+            evidenceIds: Array.isArray(c.evidence_ids) ? c.evidence_ids.map(String) : [],
+            rejectedEvidenceIds: Array.isArray(c.rejected_evidence_ids)
+              ? c.rejected_evidence_ids.map(String)
+              : [],
+            verified: Boolean(c.verified),
+          }))
+      : [],
+    promptInjectionDetected: Boolean(raw.prompt_injection_detected),
+    promptInjectionSignals: Array.isArray(raw.prompt_injection_signals)
+      ? raw.prompt_injection_signals.map(String)
+      : [],
+    uncertainFlags: Array.isArray(raw.uncertain_flags) ? raw.uncertain_flags.map(String) : [],
     generatedAgo:
       (typeof raw.generatedAgo === 'string' && raw.generatedAgo.trim()) ||
       (typeof raw.analyzed_at === 'string' && raw.analyzed_at.trim()
@@ -1815,7 +1923,7 @@ export async function fetchAuthStatus(): Promise<ApiResult<AuthStatus | null>> {
   const res = await fetchJsonWithTimeout<AuthStatus>(
     '/api/auth/status',
     {},
-    HEALTH_REQUEST_TIMEOUT_MS
+    COLD_START_API_TIMEOUT_MS
   );
   if (!res.ok) {
     return {
@@ -1835,24 +1943,28 @@ export async function fetchAuthStatus(): Promise<ApiResult<AuthStatus | null>> {
 }
 
 export async function verifyAuthSession(): Promise<ApiResult<AuthUser | null>> {
-  const active = getAuthSession();
-  if (!active?.token) {
+  const session = getAuthSession();
+  if (!session?.token) {
     return {
       data: null,
       dataOrigin: 'none',
-      connectionState: 'connected',
+      connectionState: 'disconnected',
     };
   }
-  const res = await fetchJsonWithTimeout<AuthUser>('/api/auth/me', {}, DEFAULT_REQUEST_TIMEOUT_MS);
+  const res = await fetchJsonWithTimeout<AuthUser>('/api/auth/me');
   if (!res.ok) {
+    if (res.status === 401) {
+      clearAuthSession();
+    }
     return {
       data: null,
-      dataOrigin: 'none',
+      dataOrigin: res.status !== undefined ? 'backend' : 'none',
       connectionState: res.status !== undefined ? 'connected' : 'disconnected',
       statusCode: res.status,
       error: res.error,
     };
   }
+  setAuthSession({ token: session.token, user: res.data });
   return {
     data: res.data,
     dataOrigin: 'backend',
@@ -1880,6 +1992,22 @@ export async function bootstrapAdmin(payload: {
       connectionState: res.status !== undefined ? 'connected' : 'disconnected',
       statusCode: res.status,
       error: res.error,
+    };
+  }
+  if (
+    !res.data ||
+    typeof res.data.access_token !== 'string' ||
+    res.data.access_token.trim().length === 0 ||
+    !res.data.user ||
+    typeof res.data.user.username !== 'string' ||
+    typeof res.data.user.role !== 'string'
+  ) {
+    return {
+      data: null,
+      dataOrigin: 'backend',
+      connectionState: 'connected',
+      statusCode: res.status,
+      error: 'Authentication response was missing a valid access_token or user profile.',
     };
   }
   const session: AuthSession = { token: res.data.access_token, user: res.data.user };
@@ -1912,10 +2040,57 @@ export async function loginUser(payload: {
       error: res.error,
     };
   }
+  if (
+    !res.data ||
+    typeof res.data.access_token !== 'string' ||
+    res.data.access_token.trim().length === 0 ||
+    !res.data.user ||
+    typeof res.data.user.username !== 'string' ||
+    typeof res.data.user.role !== 'string'
+  ) {
+    return {
+      data: null,
+      dataOrigin: 'backend',
+      connectionState: 'connected',
+      statusCode: res.status,
+      error: 'Login response was missing a valid access_token or user profile.',
+    };
+  }
   const session: AuthSession = { token: res.data.access_token, user: res.data.user };
   setAuthSession(session);
   return {
     data: session,
+    dataOrigin: 'backend',
+    connectionState: 'connected',
+    statusCode: res.status,
+  };
+}
+
+/**
+ * Calls the existing Admin-only POST /api/auth/users endpoint defined in
+ * backend/app/auth.py. Does NOT send unsupported fields (e.g., email).
+ */
+export async function createUserApi(payload: {
+  username: string;
+  password: string;
+  role: UserRole;
+  display_name: string;
+}): Promise<ApiResult<AuthUser | null>> {
+  const res = await fetchJsonWithTimeout<AuthUser>('/api/auth/users', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    return {
+      data: null,
+      dataOrigin: res.status !== undefined ? 'backend' : 'none',
+      connectionState: res.status !== undefined ? 'connected' : 'disconnected',
+      statusCode: res.status,
+      error: res.error,
+    };
+  }
+  return {
+    data: res.data,
     dataOrigin: 'backend',
     connectionState: 'connected',
     statusCode: res.status,
@@ -2055,6 +2230,11 @@ interface BackendSoarRow {
   reviewed_by?: string | null;
   review_note?: string | null;
   execution_mode?: string;
+  action_kind?: string | null;
+  execution_detail?: string | null;
+  can_rollback?: boolean;
+  rolled_back_at?: string | null;
+  rolled_back_by?: string | null;
   risk: 'HIGH' | 'MEDIUM' | 'LOW';
   status: 'PENDING' | 'APPROVED_DRY_RUN' | 'EXECUTED' | 'REJECTED';
   created_at: string;
@@ -2077,6 +2257,11 @@ function normalizeSoarItem(row: BackendSoarRow): ResponseQueueItem {
     risk: row.risk,
     status: statusMap[row.status] ?? 'PENDING BACKEND SOAR',
     executionMode: row.execution_mode ?? 'dry_run',
+    actionKind: row.action_kind ?? null,
+    executionDetail: row.execution_detail ?? null,
+    canRollback: Boolean(row.can_rollback),
+    rolledBackAt: row.rolled_back_at ? formatDisplayTimestamp(row.rolled_back_at) : null,
+    rolledBackBy: row.rolled_back_by ?? null,
     reviewedBy: row.reviewed_by ?? null,
     reviewNote: row.review_note ?? null,
     dataOrigin: 'backend',
@@ -2187,6 +2372,53 @@ export async function rejectSoarActionApi(
   };
 }
 
+export async function fetchSoarConfigApi(): Promise<ApiResult<SoarActiveResponseConfig | null>> {
+  const res = await fetchJsonWithTimeout<SoarActiveResponseConfig>('/api/soar/config');
+  if (!res.ok) {
+    return {
+      data: null,
+      dataOrigin: 'none',
+      connectionState: res.status !== undefined ? 'connected' : 'disconnected',
+      statusCode: res.status,
+      error: res.error,
+    };
+  }
+  return {
+    data: res.data,
+    dataOrigin: 'backend',
+    connectionState: 'connected',
+    statusCode: res.status,
+  };
+}
+
+export async function rollbackSoarActionApi(
+  actionId: string,
+  note?: string
+): Promise<ApiResult<ResponseQueueItem | null>> {
+  const res = await fetchJsonWithTimeout<BackendSoarRow>(
+    `/api/soar/${encodeURIComponent(actionId)}/rollback`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ note: note ?? 'Rolled back via TrailGuard SOC Console' }),
+    }
+  );
+  if (!res.ok) {
+    return {
+      data: null,
+      dataOrigin: 'backend',
+      connectionState: res.status !== undefined ? 'connected' : 'disconnected',
+      statusCode: res.status,
+      error: res.error,
+    };
+  }
+  return {
+    data: normalizeSoarItem(res.data),
+    dataOrigin: 'backend',
+    connectionState: 'connected',
+    statusCode: res.status,
+  };
+}
+
 export async function fetchAuditLogsApi(): Promise<ApiResult<AuditEntry[]>> {
   const res = await fetchJsonWithTimeout<
     Array<{
@@ -2238,7 +2470,7 @@ export async function trainMlModelApi(): Promise<
       method: 'POST',
       body: JSON.stringify({ include_synthetic_baseline: false }),
     },
-    8000
+    COLD_START_API_TIMEOUT_MS
   );
   if (!res.ok) {
     return {
@@ -2257,8 +2489,133 @@ export async function trainMlModelApi(): Promise<
   };
 }
 
-export async function fetchRestrictedFoldersApi(): Promise<ApiResult<RestrictedFolder[]>> {
-  const res = await fetchJsonWithTimeout<RestrictedFolder[]>('/api/restricted-folders');
+export async function fetchLatestBenchmarkApi(): Promise<
+  ApiResult<{
+    available: boolean;
+    benchmark: BenchmarkReport | null;
+    ml_status?: Record<string, unknown> | null;
+  } | null>
+> {
+  const res = await fetchJsonWithTimeout<{
+    available: boolean;
+    benchmark: BenchmarkReport | null;
+    ml_status?: Record<string, unknown> | null;
+  }>('/api/benchmarks/latest');
+  if (!res.ok) {
+    return {
+      data: null,
+      dataOrigin: 'none',
+      connectionState: res.status !== undefined ? 'connected' : 'disconnected',
+      statusCode: res.status,
+      error: res.error,
+    };
+  }
+  return {
+    data: res.data,
+    dataOrigin: 'backend',
+    connectionState: 'connected',
+    statusCode: res.status,
+  };
+}
+
+export async function runBenchmarkApi(): Promise<ApiResult<BenchmarkReport | null>> {
+  const res = await fetchJsonWithTimeout<BenchmarkReport>(
+    '/api/benchmarks/run',
+    { method: 'POST', body: JSON.stringify({}) },
+    COLD_START_API_TIMEOUT_MS
+  );
+  if (!res.ok) {
+    return {
+      data: null,
+      dataOrigin: 'backend',
+      connectionState: res.status !== undefined ? 'connected' : 'disconnected',
+      statusCode: res.status,
+      error: res.error,
+    };
+  }
+  return {
+    data: res.data,
+    dataOrigin: 'backend',
+    connectionState: 'connected',
+    statusCode: res.status,
+  };
+}
+
+export async function fetchScenariosApi(): Promise<ApiResult<AttackScenario[]>> {
+  const res = await fetchJsonWithTimeout<{ scenarios: AttackScenario[] }>('/api/scenarios');
+  if (!res.ok) {
+    return {
+      data: [],
+      dataOrigin: 'none',
+      connectionState: res.status !== undefined ? 'connected' : 'disconnected',
+      statusCode: res.status,
+      error: res.error,
+    };
+  }
+  return {
+    data: Array.isArray(res.data?.scenarios) ? res.data.scenarios : [],
+    dataOrigin: 'backend',
+    connectionState: 'connected',
+    statusCode: res.status,
+  };
+}
+
+export async function runScenarioApi(scenarioId: string): Promise<
+  ApiResult<{
+    scenario_id: string;
+    events_ingested: number;
+    alerts_created: number;
+    incident_ids: string[];
+  } | null>
+> {
+  const res = await fetchJsonWithTimeout<{
+    scenario_id: string;
+    events_ingested: number;
+    alerts_created: number;
+    incident_ids: string[];
+  }>(
+    '/api/scenarios/run',
+    { method: 'POST', body: JSON.stringify({ scenario_id: scenarioId }) },
+    COLD_START_API_TIMEOUT_MS
+  );
+  if (!res.ok) {
+    return {
+      data: null,
+      dataOrigin: 'backend',
+      connectionState: res.status !== undefined ? 'connected' : 'disconnected',
+      statusCode: res.status,
+      error: res.error,
+    };
+  }
+  return {
+    data: res.data,
+    dataOrigin: 'backend',
+    connectionState: 'connected',
+    statusCode: res.status,
+  };
+}
+
+export async function fetchSoarTiersApi(): Promise<ApiResult<SoarTierSummary | null>> {
+  const res = await fetchJsonWithTimeout<SoarTierSummary>('/api/soar/tiers');
+  if (!res.ok) {
+    return {
+      data: null,
+      dataOrigin: 'none',
+      connectionState: res.status !== undefined ? 'connected' : 'disconnected',
+      statusCode: res.status,
+      error: res.error,
+    };
+  }
+  return {
+    data: res.data,
+    dataOrigin: 'backend',
+    connectionState: 'connected',
+    statusCode: res.status,
+  };
+}
+
+export async function fetchAgentHealthApi(): Promise<ApiResult<AgentHealthStatus[]>> {
+  const res = await fetchJsonWithTimeout<AgentHealthStatus[]>('/api/agents/health');
   if (!res.ok) {
     return {
       data: [],
@@ -2276,26 +2633,30 @@ export async function fetchRestrictedFoldersApi(): Promise<ApiResult<RestrictedF
   };
 }
 
-export async function createRestrictedFolderApi(payload: {
-  name: string;
-  folder_path: string;
-  description?: string;
-  password: string;
-  write_password?: string;
-  severity_on_fail: 'medium' | 'high' | 'critical';
-  notify_phone: boolean;
-}): Promise<ApiResult<RestrictedFolder | null>> {
-  const res = await fetchJsonWithTimeout<RestrictedFolder>('/api/restricted-folders', {
+export async function checkStaleAgentsApi(): Promise<
+  ApiResult<{
+    checked_at: string;
+    total_agents: number;
+    newly_offline_alerts: number;
+    agents: AgentHealthStatus[];
+  } | null>
+> {
+  const res = await fetchJsonWithTimeout<{
+    checked_at: string;
+    total_agents: number;
+    newly_offline_alerts: number;
+    agents: AgentHealthStatus[];
+  }>('/api/agents/check-stale', {
     method: 'POST',
-    body: JSON.stringify(payload),
+    body: JSON.stringify({}),
   });
   if (!res.ok) {
     return {
       data: null,
-      dataOrigin: 'none',
+      dataOrigin: 'backend',
       connectionState: res.status !== undefined ? 'connected' : 'disconnected',
       statusCode: res.status,
-      error: res.error ?? 'Failed to create restricted folder.',
+      error: res.error,
     };
   }
   return {
@@ -2306,63 +2667,9 @@ export async function createRestrictedFolderApi(payload: {
   };
 }
 
-export async function updateRestrictedFolderWritePasswordApi(
-  folderId: string,
-  writePassword: string | null
-): Promise<ApiResult<RestrictedFolder | null>> {
-  const res = await fetchJsonWithTimeout<RestrictedFolder>(
-    `/api/restricted-folders/${encodeURIComponent(folderId)}/write-password`,
-    {
-      method: 'PATCH',
-      body: JSON.stringify({ write_password: writePassword }),
-    }
-  );
-  if (!res.ok) {
-    return {
-      data: null,
-      dataOrigin: 'none',
-      connectionState: res.status !== undefined ? 'connected' : 'disconnected',
-      statusCode: res.status,
-      error: res.error ?? 'Failed to update write password.',
-    };
-  }
-  return {
-    data: res.data,
-    dataOrigin: 'backend',
-    connectionState: 'connected',
-    statusCode: res.status,
-  };
-}
-
-export async function deleteRestrictedFolderApi(
-  folderId: string
-): Promise<ApiResult<{ deleted: boolean } | null>> {
-  const res = await fetchJsonWithTimeout<{ deleted: boolean }>(
-    `/api/restricted-folders/${encodeURIComponent(folderId)}`,
-    { method: 'DELETE' }
-  );
-  if (!res.ok) {
-    return {
-      data: null,
-      dataOrigin: 'none',
-      connectionState: res.status !== undefined ? 'connected' : 'disconnected',
-      statusCode: res.status,
-      error: res.error ?? 'Failed to remove restricted folder.',
-    };
-  }
-  return {
-    data: res.data ?? { deleted: true },
-    dataOrigin: 'backend',
-    connectionState: 'connected',
-    statusCode: res.status,
-  };
-}
-
-export async function fetchRestrictedFolderHistoryApi(): Promise<
-  ApiResult<RestrictedFolderHistoryEntry[]>
-> {
-  const res = await fetchJsonWithTimeout<RestrictedFolderHistoryEntry[]>(
-    '/api/restricted-folders/history?limit=150'
+export async function fetchFileCapturesApi(limit = 50): Promise<ApiResult<FileCaptureRecord[]>> {
+  const res = await fetchJsonWithTimeout<FileCaptureRecord[]>(
+    `/api/files/captures?limit=${encodeURIComponent(String(limit))}`
   );
   if (!res.ok) {
     return {
@@ -2381,150 +2688,157 @@ export async function fetchRestrictedFolderHistoryApi(): Promise<
   };
 }
 
-export async function unlockRestrictedFolderApi(
-  folderId: string,
-  password: string,
-  actor?: string,
-  scope: 'view' | 'write' = 'view'
-): Promise<ApiResult<RestrictedFolderUnlockResult | null>> {
+export interface LiveStreamMessage {
+  type: string;
+  data?: Record<string, unknown>;
+}
+
+export interface LiveStreamOptions {
+  onStateChange?: (state: StreamConnectionState) => void;
+  onUnauthorized?: () => void;
+  onForbidden?: () => void;
+  maxBackoffMs?: number;
+  initialRetryDelayMs?: number;
+}
+
+/**
+ * Subscribe to FastAPI GET /api/stream (SSE) using fetch + Authorization Bearer header
+ * so session tokens are never leaked in query strings. Reports explicit 5-state lifecycle:
+ * 'connected' | 'reconnecting' | 'polling' | 'forbidden' | 'disconnected'.
+ */
+export function subscribeToLiveEvents(
+  onEvent: (msg: LiveStreamMessage) => void,
+  onStatusChange?: (connected: boolean) => void,
+  options?: LiveStreamOptions
+): () => void {
+  const emitState = (state: StreamConnectionState) => {
+    options?.onStateChange?.(state);
+    onStatusChange?.(state === 'connected');
+  };
+
   const baseUrl = getApiBaseUrl();
   if (!baseUrl) {
-    return {
-      data: null,
-      dataOrigin: 'none',
-      connectionState: 'disconnected',
-      error: 'Connect the FastAPI backend to verify restricted folder passwords.',
-    };
+    emitState('disconnected');
+    return () => {};
   }
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), DEFAULT_REQUEST_TIMEOUT_MS);
-  try {
+  let closed = false;
+  let controller: AbortController | null = null;
+  let retryTimer: ReturnType<typeof setTimeout> | null = null;
+  const initialDelay = options?.initialRetryDelayMs ?? 2000;
+  const maxBackoff = options?.maxBackoffMs ?? 15000;
+  let retryDelayMs = initialDelay;
+  let consecutiveFailures = 0;
+
+  const scheduleReconnect = () => {
+    if (closed) return;
+    consecutiveFailures += 1;
+    // After 3 consecutive failures, report polling fallback while continuing gentle retry
+    emitState(consecutiveFailures >= 3 ? 'polling' : 'reconnecting');
+    const delay = consecutiveFailures >= 3 ? Math.max(maxBackoff, 15000) : retryDelayMs;
+    retryTimer = setTimeout(() => {
+      retryTimer = null;
+      void connect();
+    }, delay);
+    retryDelayMs = Math.min(retryDelayMs * 2, maxBackoff);
+  };
+
+  const connect = async () => {
+    if (closed) return;
+    if (controller) {
+      controller.abort();
+    }
+    const localController = new AbortController();
+    controller = localController;
+    const headers: Record<string, string> = { Accept: 'text/event-stream' };
     const session = getAuthSession();
-    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
     if (session?.token) {
       headers.Authorization = `Bearer ${session.token}`;
     }
-    const response = await fetch(
-      `${baseUrl.replace(/\/+$/, '')}/api/restricted-folders/${encodeURIComponent(folderId)}/unlock`,
-      {
-        method: 'POST',
+
+    try {
+      const response = await fetch(`${baseUrl}/api/stream`, {
+        method: 'GET',
         headers,
-        body: JSON.stringify({ password, actor, scope }),
-        signal: controller.signal,
+        signal: localController.signal,
+        cache: 'no-store',
+      });
+      if (closed || controller !== localController) return;
+
+      if (response.status === 401) {
+        emitState('polling');
+        options?.onUnauthorized?.();
+        return;
       }
-    );
-    const body = (await response.json().catch(() => ({}))) as {
-      granted?: boolean;
-      access_id?: string;
-      message?: string;
-      alert?: Record<string, unknown> | null;
-      notification_summary?: string | null;
-      accessed_at?: string;
-      error?: { message?: string };
-    };
+      if (response.status === 403) {
+        // Explicit access denied — do not silently treat as unsupported SSE.
+        emitState('forbidden');
+        options?.onForbidden?.();
+        return;
+      }
+      if (response.status === 404 || response.status === 405) {
+        // Endpoint unsupported; fall back to polling cleanly without retry spam.
+        emitState('polling');
+        return;
+      }
+      if (!response.ok || !response.body) {
+        throw new Error(`HTTP ${response.status}`);
+      }
 
-    if (response.status === 401 && body && body.granted === false) {
-      const normalizedAlert = body.alert ? normalizeAlertFromApi(body.alert, 0) : null;
-      return {
-        data: {
-          granted: false,
-          access_id: body.access_id,
-          message: body.message ?? 'Wrong password! Security alert triggered immediately.',
-          alert: normalizedAlert,
-          notification_summary: body.notification_summary ?? null,
-          accessed_at: body.accessed_at,
-        },
-        dataOrigin: 'backend',
-        connectionState: 'connected',
-        statusCode: 401,
-      };
+      consecutiveFailures = 0;
+      retryDelayMs = initialDelay;
+      emitState('connected');
+
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+
+      while (!closed && controller === localController) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const chunks = buffer.split('\n\n');
+        buffer = chunks.pop() ?? '';
+        for (const chunk of chunks) {
+          for (const line of chunk.split('\n')) {
+            if (!line.startsWith('data:')) continue;
+            const jsonText = line.slice(5).trim();
+            if (!jsonText) continue;
+            try {
+              const parsed = JSON.parse(jsonText) as LiveStreamMessage;
+              if (parsed && typeof parsed.type === 'string') {
+                onEvent(parsed);
+              }
+            } catch {
+              // Ignore malformed heartbeat/data chunks safely
+            }
+          }
+        }
+      }
+    } catch {
+      if (closed || controller !== localController) return;
     }
 
-    if (!response.ok) {
-      return {
-        data: null,
-        dataOrigin: 'none',
-        connectionState: 'connected',
-        statusCode: response.status,
-        error: body.error?.message ?? body.message ?? `HTTP ${response.status}`,
-      };
+    if (!closed && controller === localController) {
+      scheduleReconnect();
     }
+  };
 
-    return {
-      data: {
-        granted: Boolean(body.granted),
-        access_id: body.access_id,
-        message: body.message ?? 'Access granted and recorded in history.',
-        alert: null,
-        notification_summary: null,
-        accessed_at: body.accessed_at,
-      },
-      dataOrigin: 'backend',
-      connectionState: 'connected',
-      statusCode: response.status,
-    };
-  } catch (err) {
-    return {
-      data: null,
-      dataOrigin: 'none',
-      connectionState: 'disconnected',
-      error:
-        err instanceof Error && err.name === 'AbortError'
-          ? 'Request timed out while contacting TrailGuard backend.'
-          : 'Network error while verifying folder password.',
-    };
-  } finally {
-    clearTimeout(timer);
-  }
-}
+  void connect();
 
-export async function fetchNotificationStatusApi(): Promise<
-  ApiResult<NotificationChannelStatus | null>
-> {
-  const res = await fetchJsonWithTimeout<NotificationChannelStatus>('/api/notifications/status');
-  if (!res.ok) {
-    return {
-      data: null,
-      dataOrigin: 'none',
-      connectionState: res.status !== undefined ? 'connected' : 'disconnected',
-      statusCode: res.status,
-      error: res.error,
-    };
-  }
-  return {
-    data: res.data,
-    dataOrigin: 'backend',
-    connectionState: 'connected',
-    statusCode: res.status,
+  return () => {
+    closed = true;
+    if (retryTimer) {
+      clearTimeout(retryTimer);
+      retryTimer = null;
+    }
+    if (controller) {
+      controller.abort();
+      controller = null;
+    }
+    emitState('disconnected');
   };
 }
 
-export async function sendTestNotificationApi(
-  message?: string
-): Promise<ApiResult<{ summary: string; any_sent: boolean } | null>> {
-  const res = await fetchJsonWithTimeout<{ summary: string; any_sent: boolean }>(
-    '/api/notifications/test',
-    {
-      method: 'POST',
-      body: JSON.stringify(message ? { message } : {}),
-    }
-  );
-  if (!res.ok) {
-    return {
-      data: null,
-      dataOrigin: 'none',
-      connectionState: res.status !== undefined ? 'connected' : 'disconnected',
-      statusCode: res.status,
-      error: res.error ?? 'Failed to dispatch test phone alert.',
-    };
-  }
-  return {
-    data: res.data,
-    dataOrigin: 'backend',
-    connectionState: 'connected',
-    statusCode: res.status,
-  };
-}
 
 

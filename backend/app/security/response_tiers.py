@@ -33,6 +33,8 @@ RULE_TAG_MAP = {
     "RULE-TG-008": "lateral-movement",
     "RULE-TG-009": "removable-media-insert",
     "RULE-TG-010": "removable-media-remove",
+    "RULE-TG-011": "sensor-tampering",
+    "RULE-TG-012": "restricted-file-capture",
 }
 
 
