@@ -545,25 +545,31 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
               ? 'SSE Live'
               : effectiveStream === 'reconnecting'
                 ? 'Reconnecting'
-                : effectiveStream === 'polling'
-                  ? 'Polling fallback'
-                  : 'Disconnected';
+                : effectiveStream === 'forbidden'
+                  ? 'Access denied'
+                  : effectiveStream === 'polling'
+                    ? 'Polling fallback'
+                    : 'Disconnected';
           const badgeClass =
             effectiveStream === 'connected'
               ? 'bg-status-operational/10 text-status-operational'
               : effectiveStream === 'reconnecting'
                 ? 'bg-severity-high/10 text-severity-high'
-                : effectiveStream === 'polling'
-                  ? 'bg-primary/10 text-primary'
-                  : 'bg-severity-medium/10 text-severity-medium';
+                : effectiveStream === 'forbidden'
+                  ? 'bg-severity-critical/10 text-severity-critical'
+                  : effectiveStream === 'polling'
+                    ? 'bg-primary/10 text-primary'
+                    : 'bg-severity-medium/10 text-severity-medium';
           const dotClass =
             effectiveStream === 'connected'
               ? 'bg-status-operational animate-pulse'
               : effectiveStream === 'reconnecting'
                 ? 'bg-severity-high animate-pulse'
-                : effectiveStream === 'polling'
-                  ? 'bg-primary'
-                  : 'bg-severity-medium';
+                : effectiveStream === 'forbidden'
+                  ? 'bg-severity-critical'
+                  : effectiveStream === 'polling'
+                    ? 'bg-primary'
+                    : 'bg-severity-medium';
           const syncText = lastSuccessfulSync
             ? `Last sync: ${formatDisplayTimestamp(lastSuccessfulSync)}`
             : 'No successful sync yet';

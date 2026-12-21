@@ -217,7 +217,12 @@ export interface EndpointCapabilityStatus {
   lastSync?: string | null;
 }
 
-export type StreamConnectionState = 'connected' | 'reconnecting' | 'polling' | 'disconnected';
+export type StreamConnectionState =
+  | 'connected'
+  | 'reconnecting'
+  | 'polling'
+  | 'forbidden'
+  | 'disconnected';
 
 export type CapabilityState =
   | 'operational'

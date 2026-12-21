@@ -2524,14 +2524,15 @@ export interface LiveStreamMessage {
 export interface LiveStreamOptions {
   onStateChange?: (state: StreamConnectionState) => void;
   onUnauthorized?: () => void;
+  onForbidden?: () => void;
   maxBackoffMs?: number;
   initialRetryDelayMs?: number;
 }
 
 /**
  * Subscribe to FastAPI GET /api/stream (SSE) using fetch + Authorization Bearer header
- * so session tokens are never leaked in query strings. Reports explicit 4-state lifecycle:
- * 'connected' | 'reconnecting' | 'polling' | 'disconnected'.
+ * so session tokens are never leaked in query strings. Reports explicit 5-state lifecycle:
+ * 'connected' | 'reconnecting' | 'polling' | 'forbidden' | 'disconnected'.
  */
 export function subscribeToLiveEvents(
   onEvent: (msg: LiveStreamMessage) => void,
@@ -2597,8 +2598,14 @@ export function subscribeToLiveEvents(
         options?.onUnauthorized?.();
         return;
       }
-      if (response.status === 403 || response.status === 404 || response.status === 405) {
-        // Endpoint unsupported or forbidden; fall back to polling cleanly without retry spam.
+      if (response.status === 403) {
+        // Explicit access denied — do not silently treat as unsupported SSE.
+        emitState('forbidden');
+        options?.onForbidden?.();
+        return;
+      }
+      if (response.status === 404 || response.status === 405) {
+        // Endpoint unsupported; fall back to polling cleanly without retry spam.
         emitState('polling');
         return;
       }

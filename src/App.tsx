@@ -593,6 +593,9 @@ export default function App() {
           setAuthSession(null);
           pushToast('Session expired while connecting to live stream — please sign in again.', 'warning');
         },
+        onForbidden: () => {
+          pushToast('Access denied to real-time stream (HTTP 403) — check your role permissions.', 'warning');
+        },
       }
     );
 

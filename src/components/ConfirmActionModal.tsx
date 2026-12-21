@@ -95,42 +95,65 @@ export const ConfirmActionModal: React.FC<ConfirmActionModalProps> = ({
             Please review the details below before continuing. Nothing changes until you confirm.
           </p>
 
-          <dl className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-4 rounded-lg bg-surface-container-low border border-border-subtle text-[13px]">
-            <div className="sm:col-span-2">
-              <dt className="text-text-muted text-[12px]">1. What action will occur?</dt>
-              <dd className="text-text-primary font-semibold mt-0.5 break-words">
+          <dl className="flex flex-col divide-y divide-border-subtle/70 rounded-lg bg-surface-container-low border border-border-subtle text-[13px] overflow-hidden">
+            <div className="px-4 py-3 flex flex-col gap-1">
+              <dt className="text-text-muted text-[12px] font-medium">
+                1. What action will occur?
+              </dt>
+              <dd className="text-text-primary font-semibold break-words">
                 {operationLabel}
               </dd>
             </div>
-            <div>
-              <dt className="text-text-muted text-[12px]">2. Which target is affected?</dt>
-              <dd className="text-secondary font-mono text-[12px] font-semibold mt-0.5 break-words">
+            <div className="px-4 py-3 flex flex-col gap-1">
+              <dt className="text-text-muted text-[12px] font-medium">
+                2. Which target will be affected?
+              </dt>
+              <dd className="text-secondary font-mono text-[12px] font-semibold break-words">
                 {target}
               </dd>
             </div>
-            <div>
-              <dt className="text-text-muted text-[12px]">4. Execution mode</dt>
-              <dd
-                className={`font-semibold text-[12px] mt-0.5 ${
-                  isCritical ? 'text-severity-critical' : 'text-severity-high'
-                }`}
-              >
-                {modeLabel}
-              </dd>
-            </div>
-            <div className="sm:col-span-2 pt-2 border-t border-border-subtle/70">
-              <dt className="text-text-muted text-[12px]">3. Expected consequence</dt>
-              <dd className="text-text-secondary text-[13px] leading-relaxed mt-0.5">
+            <div className="px-4 py-3 flex flex-col gap-1">
+              <dt className="text-text-muted text-[12px] font-medium">
+                3. What are the expected consequences?
+              </dt>
+              <dd className="text-text-secondary text-[13px] leading-relaxed">
                 {consequences}
               </dd>
             </div>
-            <div>
-              <dt className="text-text-muted text-[12px]">5. Can it be reversed?</dt>
-              <dd className="text-text-primary text-[12px] mt-0.5">{reversibleLabel}</dd>
+            <div className="px-4 py-3 flex flex-col gap-1">
+              <dt className="text-text-muted text-[12px] font-medium">
+                4. What is the execution mode?
+              </dt>
+              <dd>
+                <span
+                  className={`inline-flex items-center gap-1.5 text-[12px] font-semibold ${
+                    isCritical ? 'text-severity-critical' : 'text-severity-high'
+                  }`}
+                >
+                  <span
+                    className={`h-2 w-2 rounded-full ${
+                      isCritical ? 'bg-severity-critical' : 'bg-severity-high'
+                    }`}
+                  />
+                  {modeLabel}
+                </span>
+              </dd>
             </div>
-            <div>
-              <dt className="text-text-muted text-[12px]">6. Required permission</dt>
-              <dd className="text-text-primary text-[12px] mt-0.5">{requiredPermissionLabel}</dd>
+            <div className="px-4 py-3 flex flex-col gap-1 bg-surface-container/50">
+              <dt className="text-text-muted text-[12px] font-medium">
+                5. Can the action be reversed?
+              </dt>
+              <dd className="text-text-primary text-[13px] font-medium leading-relaxed">
+                {reversibleLabel}
+              </dd>
+            </div>
+            <div className="px-4 py-3 flex flex-col gap-1">
+              <dt className="text-text-muted text-[12px] font-medium">
+                6. What role is required?
+              </dt>
+              <dd className="text-text-primary text-[12px] font-semibold">
+                {requiredPermissionLabel}
+              </dd>
             </div>
           </dl>
 

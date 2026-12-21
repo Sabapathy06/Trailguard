@@ -666,9 +666,11 @@ export function buildCapabilityMatrix(params: {
       ? 'GET /api/stream (SSE) connected via Bearer header'
       : streamState === 'reconnecting'
         ? 'SSE interrupted — attempting exponential backoff reconnect'
-        : streamState === 'polling'
-          ? 'Polling fallback active (10s interval while SSE unavailable)'
-          : 'Real-time stream inactive';
+        : streamState === 'forbidden'
+          ? 'Access denied to GET /api/stream (HTTP 403)'
+          : streamState === 'polling'
+            ? 'Polling fallback active (10s interval while SSE unavailable)'
+            : 'Real-time stream inactive';
 
   return [
     { id: 'auth', label: 'Authentication', state: authState, detail: authDetail, category: 'core', configured: authSupported },
@@ -811,7 +813,9 @@ export function buildSystemEndpointStatuses(params: {
           ? 'Real-time Server-Sent Events stream active'
           : params.health.streamState === 'reconnecting'
             ? 'SSE reconnecting with exponential backoff'
-            : 'SSE unavailable — polling fallback active',
+            : params.health.streamState === 'forbidden'
+              ? 'HTTP 403 access denied on /api/stream'
+              : 'SSE unavailable — polling fallback active',
       lastSync: params.health.streamState === 'connected' ? syncStamp : null,
     },
     {

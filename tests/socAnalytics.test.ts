@@ -2448,4 +2448,100 @@ test('UX helpers: getOnboardingStorageKey scopes onboarding completion per user 
   assert.equal(getOnboardingStorageKey(undefined), 'trailguard-onboarding-done:default');
 });
 
+test('SSE 403 emits forbidden + onForbidden distinctly from 405 polling fallback and surfaces access-denied capability copy', async () => {
+  let mode: '403' | '405' = '403';
+  let hits = 0;
+
+  const server = http.createServer((req, res) => {
+    if (req.url === '/api/stream') {
+      hits += 1;
+      res.writeHead(mode === '403' ? 403 : 405, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ detail: mode === '403' ? 'Forbidden' : 'Method Not Allowed' }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const addr = server.address();
+  assert.ok(addr && typeof addr !== 'string');
+  setRuntimeApiBaseUrl(`http://127.0.0.1:${addr.port}`);
+  setAuthSession({
+    token: 'role-limited-token',
+    user: {
+      user_id: 'u-1',
+      username: 'analyst1',
+      display_name: 'Analyst One',
+      role: 'analyst',
+    },
+  });
+
+  const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+  try {
+    const states403: string[] = [];
+    let forbiddenCalls = 0;
+    const unsub403 = subscribeToLiveEvents(
+      () => {},
+      undefined,
+      {
+        onStateChange: (s) => states403.push(s),
+        onForbidden: () => {
+          forbiddenCalls += 1;
+        },
+        initialRetryDelayMs: 40,
+        maxBackoffMs: 80,
+      }
+    );
+    await wait(160);
+    unsub403();
+    assert.equal(hits, 1);
+    assert.equal(forbiddenCalls, 1);
+    assert.ok(states403.includes('forbidden'));
+    assert.equal(states403.includes('polling'), false);
+
+    mode = '405';
+    hits = 0;
+    const states405: string[] = [];
+    const unsub405 = subscribeToLiveEvents(
+      () => {},
+      undefined,
+      {
+        onStateChange: (s) => states405.push(s),
+        initialRetryDelayMs: 40,
+        maxBackoffMs: 80,
+      }
+    );
+    await wait(160);
+    unsub405();
+    assert.equal(hits, 1);
+    assert.ok(states405.includes('polling'));
+
+    const caps = buildCapabilityMatrix({
+      health: {
+        connectionState: 'connected',
+        database: 'connected',
+        databaseBackend: 'postgresql',
+        latencyMs: 12,
+        apiBaseUrl: `http://127.0.0.1:${addr.port}`,
+      },
+      authSupported: true,
+      isAuthenticated: true,
+      userRole: 'analyst',
+      alertsOk: true,
+      incidentsOk: true,
+      soarSupported: true,
+      streamState: 'forbidden',
+    });
+    const sseCap = caps.find((c) => c.id === 'sse');
+    assert.equal(sseCap?.state, 'unavailable');
+    assert.ok(sseCap?.detail.includes('403'));
+  } finally {
+    clearAuthSession();
+    setRuntimeApiBaseUrl('');
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
 
